@@ -230,4 +230,64 @@ export class PreferencesStore {
     this.queue = run.catch(() => {});
     return run;
   }
+
+  async patchInboxState({
+    settle = {},
+    unsettle = [],
+    followUp = {},
+    unfollowUp = [],
+    snooze = {},
+    unsnooze = [],
+  } = {}) {
+    const run = this.queue.then(async () => {
+      const current = await this.get();
+      const nextSettled = { ...(current.inboxSettled || {}) };
+      const nextFollow = { ...(current.inboxFollowUp || {}) };
+      const nextSnoozed = { ...(current.inboxSnoozed || {}) };
+
+      for (const id of Array.isArray(unsettle) ? unsettle : []) {
+        if (typeof id === 'string' && id) delete nextSettled[id];
+      }
+      if (settle && typeof settle === 'object' && !Array.isArray(settle)) {
+        for (const [id, entry] of Object.entries(settle)) {
+          if (typeof id !== 'string' || !id || id.length > 128) continue;
+          const parsed = parseSettledEntry(entry);
+          if (parsed) nextSettled[id] = parsed;
+        }
+      }
+
+      for (const id of Array.isArray(unfollowUp) ? unfollowUp : []) {
+        if (typeof id === 'string' && id) delete nextFollow[id];
+      }
+      if (followUp && typeof followUp === 'object' && !Array.isArray(followUp)) {
+        for (const [id, val] of Object.entries(followUp)) {
+          if (typeof id !== 'string' || !id || id.length > 128) continue;
+          const ts = toNonNegInt(val, 0);
+          if (ts > 0) nextFollow[id] = ts;
+        }
+      }
+
+      for (const id of Array.isArray(unsnooze) ? unsnooze : []) {
+        if (typeof id === 'string' && id) delete nextSnoozed[id];
+      }
+      if (snooze && typeof snooze === 'object' && !Array.isArray(snooze)) {
+        for (const [id, entry] of Object.entries(snooze)) {
+          if (typeof id !== 'string' || !id || id.length > 128) continue;
+          const parsed = parseSnoozedEntry(entry);
+          if (parsed) nextSnoozed[id] = parsed;
+        }
+      }
+
+      const merged = normalizePreferences({
+        ...current,
+        inboxSettled: nextSettled,
+        inboxFollowUp: nextFollow,
+        inboxSnoozed: nextSnoozed,
+      }, current);
+      await atomicWriteJson(this.file, merged);
+      return merged;
+    });
+    this.queue = run.catch(() => {});
+    return run;
+  }
 }

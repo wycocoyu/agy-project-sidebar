@@ -177,6 +177,7 @@ function rendererBridge(binding) {
     getTree: input => call('tree', input),
     getPreferences: () => call('preferences', {}),
     setPreferences: input => call('preferences', input),
+    patchInbox: input => call('inboxPatch', input),
   };
 }
 
@@ -315,6 +316,9 @@ export class RuntimeUi {
       } else if (req.type === 'preferences') {
         const patch = req.input && typeof req.input === 'object' ? req.input : {};
         result = Object.keys(patch).length ? await this.preferences.set(patch) : await this.preferences.get();
+      } else if (req.type === 'inboxPatch') {
+        const delta = req.input && typeof req.input === 'object' ? req.input : {};
+        result = await this.preferences.patchInboxState(delta);
       } else {
         return;
       }

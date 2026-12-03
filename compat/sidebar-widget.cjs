@@ -2429,53 +2429,132 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     });
   }
 
-  function settleConversation(id) {
-    if (!id) return;
-    const prev = cloneInboxSnapshot();
-    const conv = state.convById.get(id);
-    const nowMs = Date.now();
+  async function applyInboxDelta(delta = {}) {
+    state.prefsSeq += 1;
+    const seq = state.prefsSeq;
     const nextSettled = { ...(state.prefs.inboxSettled || {}) };
     const nextFollow = { ...(state.prefs.inboxFollowUp || {}) };
     const nextSnoozed = { ...(state.prefs.inboxSnoozed || {}) };
-    nextSettled[id] = {
+
+    for (const id of delta.unsettle || []) delete nextSettled[id];
+    for (const [id, entry] of Object.entries(delta.settle || {})) nextSettled[id] = entry;
+    for (const id of delta.unfollowUp || []) delete nextFollow[id];
+    for (const [id, ts] of Object.entries(delta.followUp || {})) nextFollow[id] = ts;
+    for (const id of delta.unsnooze || []) delete nextSnoozed[id];
+    for (const [id, entry] of Object.entries(delta.snooze || {})) nextSnoozed[id] = entry;
+
+    state.prefs = {
+      ...state.prefs,
+      inboxSettled: nextSettled,
+      inboxFollowUp: nextFollow,
+      inboxSnoozed: nextSnoozed,
+    };
+    syncOfficialMenus();
+    requestReactRefresh();
+    requestAnimationFrame(() => syncRowInboxControls());
+
+    const host = window.__agyProjectSidebarHost;
+    if (typeof host?.patchInbox !== 'function') {
+      void updatePrefs({ inboxSettled: nextSettled, inboxFollowUp: nextFollow, inboxSnoozed: nextSnoozed });
+      return;
+    }
+
+    // Chunk deltas to stay well under Electron/Chromium's 8192-byte Runtime.addBinding payload cap
+    const CHUNK = 25;
+    const chunks = [];
+    const pushObjChunks = (field, obj) => {
+      const entries = Object.entries(obj || {});
+      for (let i = 0; i < entries.length; i += CHUNK) {
+        chunks.push({ [field]: Object.fromEntries(entries.slice(i, i + CHUNK)) });
+      }
+    };
+    const pushArrChunks = (field, arr) => {
+      const list = Array.isArray(arr) ? arr : [];
+      for (let i = 0; i < list.length; i += CHUNK) {
+        chunks.push({ [field]: list.slice(i, i + CHUNK) });
+      }
+    };
+    pushArrChunks('unsettle', delta.unsettle);
+    pushArrChunks('unfollowUp', delta.unfollowUp);
+    pushArrChunks('unsnooze', delta.unsnooze);
+    pushObjChunks('settle', delta.settle);
+    pushObjChunks('followUp', delta.followUp);
+    pushObjChunks('snooze', delta.snooze);
+
+    try {
+      let lastSaved = null;
+      for (const ch of chunks) {
+        const saved = await host.patchInbox(ch);
+        if (saved && typeof saved === 'object' && !saved.offline) lastSaved = saved;
+      }
+      if (state.prefsSeq === seq && lastSaved) {
+        state.prefs = { ...state.prefs, ...lastSaved };
+        syncOfficialMenus();
+        requestReactRefresh();
+        requestAnimationFrame(() => syncRowInboxControls());
+      }
+    } catch { /* ignore optimistic fallback */ }
+  }
+
+  function settleConversation(id) {
+    if (!id) return;
+    const prevSettled = state.prefs.inboxSettled?.[id];
+    const prevFollow = state.prefs.inboxFollowUp?.[id];
+    const prevSnoozed = state.prefs.inboxSnoozed?.[id];
+    const conv = state.convById.get(id);
+    const nowMs = Date.now();
+    const entry = {
       atMs: nowMs,
       updatedMs: Number(conv?.updatedAtMs || 0),
       ...(conv?.markedAsUnread ? { settledMarkedUnread: true } : {}),
     };
-    delete nextFollow[id];
-    delete nextSnoozed[id];
     closeSnoozePopover();
     const t = getI18n(state.prefs.language);
-    showUndoToast(t.toastSettled, prev);
-    void updatePrefs({
-      inboxSettled: nextSettled,
-      inboxFollowUp: nextFollow,
-      inboxSnoozed: nextSnoozed,
+    showUndoToast(t.toastSettled, () => {
+      void applyInboxDelta({
+        ...(prevSettled ? { settle: { [id]: prevSettled } } : { unsettle: [id] }),
+        ...(prevFollow ? { followUp: { [id]: prevFollow } } : {}),
+        ...(prevSnoozed ? { snooze: { [id]: prevSnoozed } } : {}),
+      });
+    });
+    void applyInboxDelta({
+      settle: { [id]: entry },
+      unfollowUp: [id],
+      unsnooze: [id],
     });
   }
 
   function settleAllInboxConversations(ids = []) {
     const cleanIds = [...new Set((ids || []).filter(Boolean))];
     if (!cleanIds.length) return;
-    const prev = cloneInboxSnapshot();
     const nowMs = Date.now();
-    const nextSettled = { ...(state.prefs.inboxSettled || {}) };
-    const nextSnoozed = { ...(state.prefs.inboxSnoozed || {}) };
+    const settleMap = {};
+    const restoreSettled = {};
+    const unsettleOnUndo = [];
+    const restoreSnoozed = {};
     for (const id of cleanIds) {
       const conv = state.convById.get(id);
-      nextSettled[id] = {
+      settleMap[id] = {
         atMs: nowMs,
         updatedMs: Number(conv?.updatedAtMs || 0),
         ...(conv?.markedAsUnread ? { settledMarkedUnread: true } : {}),
       };
-      delete nextSnoozed[id];
+      if (state.prefs.inboxSettled?.[id]) restoreSettled[id] = state.prefs.inboxSettled[id];
+      else unsettleOnUndo.push(id);
+      if (state.prefs.inboxSnoozed?.[id]) restoreSnoozed[id] = state.prefs.inboxSnoozed[id];
     }
     closeSnoozePopover();
     const t = getI18n(state.prefs.language);
-    showUndoToast(t.toastSettledAll.replace('{n}', String(cleanIds.length)), prev);
-    void updatePrefs({
-      inboxSettled: nextSettled,
-      inboxSnoozed: nextSnoozed,
+    showUndoToast(t.toastSettledAll.replace('{n}', String(cleanIds.length)), () => {
+      void applyInboxDelta({
+        settle: restoreSettled,
+        unsettle: unsettleOnUndo,
+        snooze: restoreSnoozed,
+      });
+    });
+    void applyInboxDelta({
+      settle: settleMap,
+      unsnooze: cleanIds,
     });
   }
 
@@ -2484,46 +2563,45 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const meta = state.inboxMetaById.get(id);
     const nextEnable = typeof forceValue === 'boolean' ? forceValue : !Boolean(meta?.isFollowUp);
     const nowMs = Date.now();
-    const nextFollow = { ...(state.prefs.inboxFollowUp || {}) };
-    const nextSettled = { ...(state.prefs.inboxSettled || {}) };
-    const nextSnoozed = { ...(state.prefs.inboxSnoozed || {}) };
-    if (nextEnable) {
-      nextFollow[id] = nowMs;
-      delete nextSettled[id];
-      delete nextSnoozed[id];
-    } else {
-      delete nextFollow[id];
-    }
     closeSnoozePopover();
-    void updatePrefs({
-      inboxFollowUp: nextFollow,
-      inboxSettled: nextSettled,
-      inboxSnoozed: nextSnoozed,
-    });
+    if (nextEnable) {
+      const t = getI18n(state.prefs.language);
+      showSidebarToast(t.toastFollowUp, null, 2400);
+      void applyInboxDelta({
+        followUp: { [id]: nowMs },
+        unsettle: [id],
+        unsnooze: [id],
+      });
+    } else {
+      void applyInboxDelta({ unfollowUp: [id] });
+    }
   }
 
   function snoozeConversation(id, untilMs) {
     if (!id || !(untilMs > 0)) return;
-    const prev = cloneInboxSnapshot();
+    const prevSettled = state.prefs.inboxSettled?.[id];
+    const prevFollow = state.prefs.inboxFollowUp?.[id];
+    const prevSnoozed = state.prefs.inboxSnoozed?.[id];
     const conv = state.convById.get(id);
     const nowMs = Date.now();
-    const nextSnoozed = { ...(state.prefs.inboxSnoozed || {}) };
-    const nextSettled = { ...(state.prefs.inboxSettled || {}) };
-    const nextFollow = { ...(state.prefs.inboxFollowUp || {}) };
-    nextSnoozed[id] = {
+    const entry = {
       untilMs,
       setAtMs: nowMs,
       updatedMs: Number(conv?.updatedAtMs || 0),
     };
-    delete nextSettled[id];
-    delete nextFollow[id];
     closeSnoozePopover();
     const t = getI18n(state.prefs.language);
-    showUndoToast(t.toastSnoozed.replace('{time}', formatShortUntil(untilMs, nowMs)), prev);
-    void updatePrefs({
-      inboxSnoozed: nextSnoozed,
-      inboxSettled: nextSettled,
-      inboxFollowUp: nextFollow,
+    showUndoToast(t.toastSnoozed.replace('{time}', formatShortUntil(untilMs, nowMs)), () => {
+      void applyInboxDelta({
+        ...(prevSnoozed ? { snooze: { [id]: prevSnoozed } } : { unsnooze: [id] }),
+        ...(prevSettled ? { settle: { [id]: prevSettled } } : {}),
+        ...(prevFollow ? { followUp: { [id]: prevFollow } } : {}),
+      });
+    });
+    void applyInboxDelta({
+      snooze: { [id]: entry },
+      unsettle: [id],
+      unfollowUp: [id],
     });
   }
 
@@ -2531,18 +2609,16 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     if (!id) return;
     const conv = state.convById.get(id);
     const nowMs = Date.now();
-    const nextSnoozed = { ...(state.prefs.inboxSnoozed || {}) };
-    const nextSettled = { ...(state.prefs.inboxSettled || {}) };
-    nextSnoozed[id] = {
-      untilMs: nowMs,
-      setAtMs: nowMs - 1,
-      updatedMs: Number(conv?.updatedAtMs || 0),
-    };
-    delete nextSettled[id];
     closeSnoozePopover();
-    void updatePrefs({
-      inboxSnoozed: nextSnoozed,
-      inboxSettled: nextSettled,
+    void applyInboxDelta({
+      snooze: {
+        [id]: {
+          untilMs: nowMs,
+          setAtMs: nowMs - 1,
+          updatedMs: Number(conv?.updatedAtMs || 0),
+        },
+      },
+      unsettle: [id],
     });
   }
 
