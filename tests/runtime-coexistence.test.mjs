@@ -561,6 +561,18 @@ test('2.35.0 additive mode yields to native single-dim/None, respects subtitleCo
   assert.equal(topicHdr?.label, '侧边栏双视图');
   assert.equal(topicHdr?.count, 2);
 
+  // Inbox header exposes _agySettleableIds excluding pinned follow-up items
+  const inboxViewItems = buildVirtualItemsForDims([
+    { id: 'ib-1', title: 'Normal inbox', statusGroup: 'idle', updatedAtMs: nowMs - 60_000, projectKey: 'p1' },
+    { id: 'ib-pin', title: 'Pinned follow-up', statusGroup: 'idle', updatedAtMs: nowMs - 120_000, projectKey: 'p1' },
+  ], ['status'], {
+    explicitTopicsOnly: true,
+    inbox: { enabled: true, enabledAtMs: nowMs - 3600_000, autoRetireHours: 24, settled: {}, followUp: { 'ib-pin': nowMs - 1000 }, snoozed: {} },
+    nowMs,
+  });
+  const inboxHdr = inboxViewItems.find(it => it.id === 'header-inbox');
+  assert.deepEqual(inboxHdr?._agySettleableIds, ['ib-1']);
+
   // 2) estimateItemTopPx switches row height dynamically between 49px (subtitle on) and 33px (subtitle off)
   const mixedItems = [
     { type: 'section-header' }, // 24
@@ -836,7 +848,8 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(customRow.pullRequestOverflow, '+2');
     const customHdr = customOut.props.items.find(x => x.id === 'header-status-idle');
     const hdrEl = customOut.props.customHeaderRenderer(customHdr);
-    const markBtn = hdrEl.props.children.find(c => c?.props?.['data-testid'] === 'agy-group-mark-read');
+    const actionsWrap = hdrEl.props.children.find(c => typeof c?.props?.className === 'string' && c.props.className.includes('agy-group-header-actions'));
+    const markBtn = (actionsWrap ? [actionsWrap.props.children].flat() : hdrEl.props.children).find(c => c?.props?.['data-testid'] === 'agy-group-mark-read');
     assert.ok(markBtn);
     markBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
     assert.equal(calls.length, 3);

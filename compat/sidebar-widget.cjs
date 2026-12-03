@@ -829,6 +829,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       .filter(e => Boolean(e.conv.isUnread) || Boolean(e.cls.isWoke) || Boolean(e.cls.isManualUnread))
       .map(e => e.conv.id)
       .filter(Boolean);
+    const inboxSettleableIds = inboxEntries
+      .filter(e => !e.cls.isFollowUp)
+      .map(e => e.conv.id)
+      .filter(Boolean);
     const inboxUnreadCount = inboxUnreadIds.length;
 
     out.push({
@@ -844,6 +848,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       _agyToggleKey: inboxToggleKey,
       _agyUnread: inboxUnreadCount,
       _agyUnreadIds: inboxUnreadIds,
+      _agySettleableIds: inboxSettleableIds,
     });
 
     if (!isInboxCollapsed && inboxEntries.length > 0) {
@@ -1819,6 +1824,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       markGroupRead: raw.markGroupRead || '本组全部标为已读',
       toastMarkedGroupRead: raw.toastMarkedGroupRead || '已将「{group}」{n} 条会话标为已读',
       markReadUnavailable: raw.markReadUnavailable || '原生已读接口暂不可用',
+      settleAllInbox: raw.settleAllInbox || '一键全部完成（清空收件箱，保留📌待续）',
+      toastSettledAll: raw.toastSettledAll || '已清空收件箱 {n} 条会话至 Idle',
     };
   };
 
@@ -1943,11 +1950,30 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   background: #3b82f6;
   flex-shrink: 0;
 }
-.agy-group-mark-read-btn {
+.agy-group-header-actions {
   position: absolute;
   right: 6px;
   top: 50%;
   transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 3;
+  transition: opacity 120ms ease;
+}
+.agy-group-header:hover .agy-group-header-actions,
+.agy-group-header:focus-within .agy-group-header-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.agy-group-header:has(.agy-group-header-actions):hover .agy-header-right-meta,
+.agy-group-header:has(.agy-group-header-actions):focus-within .agy-header-right-meta {
+  opacity: 0;
+  pointer-events: none;
+}
+.agy-group-mark-read-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1959,24 +1985,14 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   color: var(--muted-foreground, #71717a);
   cursor: pointer;
   padding: 0;
-  opacity: 0;
-  pointer-events: none;
-  z-index: 3;
-  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
-}
-.agy-group-header:hover .agy-group-mark-read-btn,
-.agy-group-header:focus-within .agy-group-mark-read-btn {
-  opacity: 1;
-  pointer-events: auto;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .agy-group-mark-read-btn:hover {
   background: var(--secondary, rgba(10,10,12,0.08));
   color: #2563eb;
 }
-.agy-group-header:has(.agy-group-mark-read-btn):hover .agy-header-right-meta,
-.agy-group-header:has(.agy-group-mark-read-btn):focus-within .agy-header-right-meta {
-  opacity: 0;
-  pointer-events: none;
+.agy-group-settle-all-btn:hover {
+  color: #16a34a;
 }
 .agy-inbox-controls {
   display: inline-flex;
@@ -2434,6 +2450,31 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     void updatePrefs({
       inboxSettled: nextSettled,
       inboxFollowUp: nextFollow,
+      inboxSnoozed: nextSnoozed,
+    });
+  }
+
+  function settleAllInboxConversations(ids = []) {
+    const cleanIds = [...new Set((ids || []).filter(Boolean))];
+    if (!cleanIds.length) return;
+    const prev = cloneInboxSnapshot();
+    const nowMs = Date.now();
+    const nextSettled = { ...(state.prefs.inboxSettled || {}) };
+    const nextSnoozed = { ...(state.prefs.inboxSnoozed || {}) };
+    for (const id of cleanIds) {
+      const conv = state.convById.get(id);
+      nextSettled[id] = {
+        atMs: nowMs,
+        updatedMs: Number(conv?.updatedAtMs || 0),
+        ...(conv?.markedAsUnread ? { settledMarkedUnread: true } : {}),
+      };
+      delete nextSnoozed[id];
+    }
+    closeSnoozePopover();
+    const t = getI18n(state.prefs.language);
+    showUndoToast(t.toastSettledAll.replace('{n}', String(cleanIds.length)), prev);
+    void updatePrefs({
+      inboxSettled: nextSettled,
       inboxSnoozed: nextSnoozed,
     });
   }
@@ -3183,35 +3224,65 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     );
   }
 
-  function makeMarkGroupReadAction(item, bgCls) {
-    const unreadIds = Array.isArray(item?._agyUnreadIds) ? item._agyUnreadIds : [];
-    if (!unreadIds.length) return null;
+  function makeHeaderActions(item, bgCls) {
     const t = getI18n(state.prefs.language);
-    return h(
-      'button',
-      {
-        type: 'button',
-        'data-testid': 'agy-group-mark-read',
-        'data-agy-group-id': item.id,
-        title: t.markGroupRead,
-        'aria-label': t.markGroupRead,
-        onPointerDown: ev => ev.stopPropagation(),
-        onMouseDown: ev => ev.stopPropagation(),
-        onClick: ev => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          handleMarkGroupAsRead(unreadIds, item.label);
+    const buttons = [];
+    const unreadIds = Array.isArray(item?._agyUnreadIds) ? item._agyUnreadIds : [];
+    if (unreadIds.length) {
+      buttons.push(h(
+        'button',
+        {
+          key: 'mark-read',
+          type: 'button',
+          'data-testid': 'agy-group-mark-read',
+          'data-agy-group-id': item.id,
+          title: t.markGroupRead,
+          'aria-label': t.markGroupRead,
+          onPointerDown: ev => ev.stopPropagation(),
+          onMouseDown: ev => ev.stopPropagation(),
+          onClick: ev => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            handleMarkGroupAsRead(unreadIds, item.label);
+          },
+          className: `agy-group-mark-read-btn ${bgCls}`,
         },
-        className: `agy-group-mark-read-btn ${bgCls}`,
-      },
-      svgReactIcon(ICON_PATHS.done_all, 14),
-    );
+        svgReactIcon(ICON_PATHS.done_all, 14),
+      ));
+    }
+    const settleableIds = item?._agyInboxKind === 'inbox' && Array.isArray(item?._agySettleableIds)
+      ? item._agySettleableIds
+      : [];
+    if (settleableIds.length) {
+      buttons.push(h(
+        'button',
+        {
+          key: 'settle-all',
+          type: 'button',
+          'data-testid': 'agy-inbox-settle-all',
+          'data-agy-group-id': item.id,
+          title: t.settleAllInbox,
+          'aria-label': t.settleAllInbox,
+          onPointerDown: ev => ev.stopPropagation(),
+          onMouseDown: ev => ev.stopPropagation(),
+          onClick: ev => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            settleAllInboxConversations(settleableIds);
+          },
+          className: `agy-group-mark-read-btn agy-group-settle-all-btn ${bgCls}`,
+        },
+        svgReactIcon(ICON_PATHS.check, 14),
+      ));
+    }
+    if (!buttons.length) return null;
+    return h('span', { className: `agy-group-header-actions ${bgCls}` }, ...buttons);
   }
 
   function renderCustomHeaderElement(item, surface) {
     const isBg = surface === 'background';
     const bgCls = isBg ? 'bg-background' : 'bg-sidebar';
-    const markReadBtn = makeMarkGroupReadAction(item, bgCls);
+    const markReadBtn = makeHeaderActions(item, bgCls);
 
     if (item._agyKind === 'req-header') {
       const padLeft = 4 + Math.min(item._agyDepth ?? 1, 4) * 14;

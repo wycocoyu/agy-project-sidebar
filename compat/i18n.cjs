@@ -49,6 +49,8 @@ module.exports = function createI18n(lang = 'zh-CN') {
       markGroupRead: '本组全部标为已读',
       toastMarkedGroupRead: '已将「{group}」{n} 条会话标为已读',
       markReadUnavailable: '原生已读接口暂不可用',
+      settleAllInbox: '一键全部完成（清空收件箱，保留📌待续）',
+      toastSettledAll: '已清空收件箱 {n} 条会话至 Idle',
     },
     en: {
       labels: {
@@ -99,6 +101,8 @@ module.exports = function createI18n(lang = 'zh-CN') {
       markGroupRead: 'Mark group as read',
       toastMarkedGroupRead: 'Marked {n} in {group} as read',
       markReadUnavailable: 'Native mark-as-read context unavailable',
+      settleAllInbox: 'Settle all in Inbox (keeps pinned follow-ups)',
+      toastSettledAll: 'Settled {n} Inbox items to Idle',
     },
   };
   return dict[lang] || dict['zh-CN'];
