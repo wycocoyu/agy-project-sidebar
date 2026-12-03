@@ -276,6 +276,18 @@ export function resolveRequirementOverrideDescriptor(overrideEntry, projectKey =
       };
     }
   }
+  m = rawKey.match(/^TOPIC:(.+)$/i);
+  if (m) {
+    const topicName = m[1].trim();
+    const key = `TOPIC:${topicName.toLowerCase()}`;
+    return {
+      kind: 'topic',
+      key,
+      effectiveKey: key,
+      label: cleanRequirementLabel(rawLabel, topicName),
+      scopeByProject: false,
+    };
+  }
   m = rawKey.match(/^THEME:(.+)$/i);
   if (m) {
     const themeName = m[1].trim();
@@ -339,7 +351,7 @@ export function resolveGroupIdDescriptor(groupId, groupLabel = '') {
   };
 }
 
-export function assignRequirements(convs = [], { requirementOverrides = {} } = {}) {
+export function assignRequirements(convs = [], { requirementOverrides = {}, explicitTopicsOnly = false } = {}) {
   const overrides = requirementOverrides && typeof requirementOverrides === 'object' ? requirementOverrides : {};
   const themeCounts = new Map();
 
@@ -347,7 +359,7 @@ export function assignRequirements(convs = [], { requirementOverrides = {} } = {
     const id = String(conv.id || conv.conversation_id || '').trim();
     const projectKey = conv.projectKey || '__unassigned__';
     const tier1 = id ? resolveRequirementOverrideDescriptor(overrides[id], projectKey) : null;
-    const tier2 = tier1 ? null : extractRequirementDescriptor(conv.title);
+    const tier2 = (tier1 || explicitTopicsOnly) ? null : extractRequirementDescriptor(conv.title);
     if (tier2?.kind === 'theme-candidate') {
       const scopeKey = `${projectKey}::${tier2.key}`;
       themeCounts.set(scopeKey, (themeCounts.get(scopeKey) || 0) + 1);
@@ -387,7 +399,7 @@ export function assignRequirements(convs = [], { requirementOverrides = {} } = {
       }
     }
 
-    if (effectiveKey === 'INBOX' && reqSource === 'inbox') {
+    if (!explicitTopicsOnly && effectiveKey === 'INBOX' && reqSource === 'inbox') {
       const tier3 = resolveGroupIdDescriptor(conv.groupId ?? conv.group_id, conv.groupLabel ?? conv.group_label ?? '');
       if (tier3) {
         reqSource = 'group_id';
@@ -440,6 +452,7 @@ export function buildSidebarSnapshot({
   archivedIds = new Set(),
   showArchived = false,
   requirementOverrides = {},
+  explicitTopicsOnly = false,
 } = {}) {
   const realProjects = filterRealProjects(rawProjects, sidecarProjectIds);
   const projectsById = new Map(realProjects.map(p => [p.id, p]));
@@ -519,7 +532,7 @@ export function buildSidebarSnapshot({
     if (item.updatedAtMs > pSum.latestMs) pSum.latestMs = item.updatedAtMs;
   }
 
-  const conversations = assignRequirements(items, { requirementOverrides });
+  const conversations = assignRequirements(items, { requirementOverrides, explicitTopicsOnly });
 
   conversations.sort((a, b) => {
     if (a.status !== b.status) return a.status === 'running' ? -1 : 1;
@@ -708,17 +721,30 @@ export class SidebarCollector {
     }
   }
 
-  async readRequirementOverrides() {
-    if (typeof this.paths?.preferences !== 'string' || !this.paths.preferences) return {};
+  async readTopicPreferences() {
+    if (typeof this.paths?.preferences !== 'string' || !this.paths.preferences) {
+      return { requirementOverrides: {}, explicitTopicsOnly: true };
+    }
     const prefs = await new PreferencesStore(this.paths.preferences).get();
-    return prefs.requirementOverrides || {};
+    return {
+      requirementOverrides: prefs.requirementOverrides || {},
+      explicitTopicsOnly: prefs.explicitTopicsOnly !== false,
+    };
   }
 
-  async snapshot({ force = false, showArchived = false, requirementOverrides } = {}) {
-    const resolvedOverrides = requirementOverrides && typeof requirementOverrides === 'object'
-      ? requirementOverrides
-      : await this.readRequirementOverrides();
-    const overridesKey = JSON.stringify(resolvedOverrides);
+  async snapshot({ force = false, showArchived = false, requirementOverrides, explicitTopicsOnly } = {}) {
+    let resolvedOverrides = requirementOverrides;
+    let resolvedExplicitOnly = explicitTopicsOnly;
+    if (!resolvedOverrides || typeof resolvedOverrides !== 'object' || typeof resolvedExplicitOnly !== 'boolean') {
+      const stored = await this.readTopicPreferences();
+      if (!resolvedOverrides || typeof resolvedOverrides !== 'object') {
+        resolvedOverrides = stored.requirementOverrides;
+      }
+      if (typeof resolvedExplicitOnly !== 'boolean') {
+        resolvedExplicitOnly = stored.explicitTopicsOnly;
+      }
+    }
+    const overridesKey = `${resolvedExplicitOnly ? '1' : '0'}:${JSON.stringify(resolvedOverrides)}`;
     const now = Date.now();
     if (
       !force
@@ -742,6 +768,7 @@ export class SidebarCollector {
       archivedIds,
       showArchived,
       requirementOverrides: resolvedOverrides,
+      explicitTopicsOnly: resolvedExplicitOnly,
     });
     this.snapshotCache = { fetchedAt: Date.now(), showArchived, overridesKey, data };
     return data;

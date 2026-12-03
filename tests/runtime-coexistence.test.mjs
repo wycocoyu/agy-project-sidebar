@@ -44,8 +44,9 @@ test('renderer source strictly isolates namespaces, removes custom bars, and sup
   }, 9222), false);
 
   const createI18n = require('../compat/i18n.cjs');
-  assert.equal(createI18n('zh-CN').labels.requirement, 'Requirement');
+  assert.equal(createI18n('zh-CN').labels.requirement, '话题');
   assert.equal(createI18n('zh-CN').markGroupRead, '本组全部标为已读');
+  assert.equal(createI18n('en').labels.requirement, 'Topics');
   assert.equal(createI18n('en').labels.status, 'Status');
   assert.equal(createI18n('en').markGroupRead, 'Mark group as read');
 });
@@ -67,6 +68,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       inboxSettled: {},
       inboxFollowUp: {},
       inboxSnoozed: {},
+      explicitTopicsOnly: true,
       requirementOverrides: {},
     });
 
@@ -528,15 +530,36 @@ test('2.35.0 additive mode yields to native single-dim/None, respects subtitleCo
     buildVirtualItemsForDims,
   } = widgetMount({ __unitTestOnly: true });
 
-  // 1) Additive mode gating: yield completely when None or single-dim native Group By (even when inboxEnabled is true)
+  // 1) Additive mode gating: yield when None/null/empty or single-dim non-inbox native Group By; enable flat Inbox on ['status'] + inboxEnabled
   assert.equal(shouldUseCustomGrouping({ prefs: { groupByDimensions: null, inboxEnabled: true }, detectedNativeDim: 'status' }), false);
   assert.equal(shouldUseCustomGrouping({ prefs: { groupByDimensions: null, inboxEnabled: true }, detectedNativeDim: 'project' }), false);
   assert.equal(shouldUseCustomGrouping({ prefs: { groupByDimensions: null, inboxEnabled: true }, detectedNativeDim: 'none' }), false);
   assert.equal(shouldUseCustomGrouping({ prefs: { groupByDimensions: [], inboxEnabled: true }, detectedNativeDim: 'status' }), false);
-  assert.equal(shouldUseCustomGrouping({ prefs: { groupByDimensions: ['status'], inboxEnabled: true }, detectedNativeDim: 'status' }), false);
+  assert.equal(shouldUseCustomGrouping({ prefs: { groupByDimensions: ['status'], inboxEnabled: false }, detectedNativeDim: 'status' }), false);
+  assert.equal(shouldUseCustomGrouping({ prefs: { groupByDimensions: ['status'], inboxEnabled: true }, detectedNativeDim: 'status' }), true);
   assert.equal(shouldUseCustomGrouping({ prefs: { groupByDimensions: ['requirement'], inboxEnabled: false }, detectedNativeDim: 'status' }), true);
   assert.equal(shouldUseCustomGrouping({ prefs: { groupByDimensions: ['status', 'requirement'], inboxEnabled: false }, detectedNativeDim: 'status' }), true);
   assert.equal(shouldUseCustomGrouping({ prefs: { groupByDimensions: ['project', 'status'], inboxEnabled: false }, detectedNativeDim: 'status' }), true);
+
+  // Pure Topics view (['requirement']) keeps all members of a topic unified without splitting Inbox items out
+  const nowMs = Date.parse('2026-12-02T12:00:00Z');
+  const topicViewItems = buildVirtualItemsForDims([
+    { id: 't-new', title: '1202 | 功能 | 话题新消息', statusGroup: 'idle', updatedAtMs: nowMs - 60_000, projectKey: 'p1' },
+    { id: 't-old', title: '1201 | 设计 | 话题旧消息', statusGroup: 'idle', updatedAtMs: nowMs - 72 * 3600_000, projectKey: 'p2' },
+    { id: 't-solo', title: '1202 | 杂项 | Issue 99 未归话题单会话', statusGroup: 'idle', updatedAtMs: nowMs - 30_000, projectKey: 'p1' },
+  ], ['requirement'], {
+    explicitTopicsOnly: true,
+    requirementOverrides: {
+      't-new': { key: 'TOPIC:侧边栏双视图', label: '侧边栏双视图' },
+      't-old': { key: 'TOPIC:侧边栏双视图', label: '侧边栏双视图' },
+    },
+    inbox: { enabled: true, enabledAtMs: nowMs - 3600_000, autoRetireHours: 24, settled: {}, followUp: {}, snoozed: {} },
+    nowMs,
+  });
+  assert.equal(topicViewItems.some(it => it.id === 'header-inbox'), false);
+  const topicHdr = topicViewItems.find(it => it._agyKind === 'req-header');
+  assert.equal(topicHdr?.label, '侧边栏双视图');
+  assert.equal(topicHdr?.count, 2);
 
   // 2) estimateItemTopPx switches row height dynamically between 49px (subtitle on) and 33px (subtitle off)
   const mixedItems = [

@@ -151,7 +151,11 @@ if (isHostSidecar) {
   app.api('/', () => new Response(auxPanelHtml(), { contentType: 'text/html; charset=utf-8', headers: { 'Cache-Control': 'no-store' } }), 'GET');
   app.api('/api/tree', async () => {
     const prefs = await preferences.get();
-    return collector.snapshot({ showArchived: prefs.showArchived, requirementOverrides: prefs.requirementOverrides });
+    return collector.snapshot({
+      showArchived: prefs.showArchived,
+      requirementOverrides: prefs.requirementOverrides,
+      explicitTopicsOnly: prefs.explicitTopicsOnly !== false,
+    });
   }, 'GET');
   app.api('/api/integration', () => integration.health, 'GET');
   app.api('/api/preferences', () => preferences.get(), 'GET');
@@ -187,6 +191,7 @@ if (isHostSidecar) {
         force: url.searchParams.get('force') === '1',
         showArchived: prefs.showArchived,
         requirementOverrides: prefs.requirementOverrides,
+        explicitTopicsOnly: prefs.explicitTopicsOnly !== false,
       });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(data));

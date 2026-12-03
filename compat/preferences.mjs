@@ -20,6 +20,7 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   inboxSettled: Object.freeze({}),
   inboxFollowUp: Object.freeze({}),
   inboxSnoozed: Object.freeze({}),
+  explicitTopicsOnly: true,
   requirementOverrides: Object.freeze({}),
 });
 
@@ -140,6 +141,10 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
   const rawSnoozed = 'inboxSnoozed' in raw ? raw.inboxSnoozed : base.inboxSnoozed;
   const inboxSnoozed = sanitizeIdMap(rawSnoozed, parseSnoozedEntry, v => v.setAtMs, 500);
 
+  const explicitTopicsOnly = typeof raw.explicitTopicsOnly === 'boolean'
+    ? raw.explicitTopicsOnly
+    : (typeof base.explicitTopicsOnly === 'boolean' ? base.explicitTopicsOnly : DEFAULT_PREFERENCES.explicitTopicsOnly);
+
   const rawOverrides = 'requirementOverrides' in raw ? raw.requirementOverrides : base.requirementOverrides;
   const requirementOverrides = sanitizeIdMap(rawOverrides, parseRequirementOverrideEntry, () => 0, 2000);
 
@@ -154,6 +159,7 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     inboxSettled,
     inboxFollowUp,
     inboxSnoozed,
+    explicitTopicsOnly,
     requirementOverrides,
   };
 }

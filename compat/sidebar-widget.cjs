@@ -171,6 +171,18 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         };
       }
     }
+    m = rawKey.match(/^TOPIC:(.+)$/i);
+    if (m) {
+      const topicName = m[1].trim();
+      const key = `TOPIC:${topicName.toLowerCase()}`;
+      return {
+        kind: 'topic',
+        key,
+        effectiveKey: key,
+        label: cleanRequirementLabel(rawLabel, topicName),
+        scopeByProject: false,
+      };
+    }
     m = rawKey.match(/^THEME:(.+)$/i);
     if (m) {
       const themeName = m[1].trim();
@@ -238,10 +250,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const overrides = opts?.requirementOverrides && typeof opts.requirementOverrides === 'object'
       ? opts.requirementOverrides
       : {};
+    const explicitTopicsOnly = opts?.explicitTopicsOnly === true;
     const prepared = (convs || []).map(c => {
       const projectKey = c.projectKey || '__unassigned__';
       const tier1 = c.id ? resolveRequirementOverrideDescriptor(overrides[c.id], projectKey) : null;
-      const desc = tier1 ? null : extractRequirementDescriptor(c.title);
+      const desc = (tier1 || explicitTopicsOnly) ? null : extractRequirementDescriptor(c.title);
       return { conv: c, projectKey, tier1, desc };
     });
 
@@ -284,7 +297,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         }
       }
 
-      if (reqKey === 'INBOX' && reqSource === 'inbox') {
+      if (!explicitTopicsOnly && reqKey === 'INBOX' && reqSource === 'inbox') {
         if (p.conv.reqSource === 'group_id' && p.conv.reqKey && p.conv.reqKey !== 'INBOX') {
           reqSource = 'group_id';
           reqKey = p.conv.reqKey;
@@ -1359,7 +1372,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       expandReadIdle: '▸ 展开其余 {n} 条已读空闲会话',
       collapseReadIdle: '▾ 收起 {n} 条已读空闲会话',
     };
-    const scoped = assignRequirements(convs || [], { requirementOverrides: opts.requirementOverrides });
+    const scoped = assignRequirements(convs || [], {
+      requirementOverrides: opts.requirementOverrides,
+      explicitTopicsOnly: opts.explicitTopicsOnly === true,
+    });
+    if (opts.outScopedById instanceof Map) {
+      for (const c of scoped) opts.outScopedById.set(c.id, c);
+    }
     const collapsedSet = opts.collapsedSet instanceof Set ? opts.collapsedSet : new Set(opts.collapsedKeys || []);
     const expandedReadIdleGroups = opts.expandedReadIdleGroups instanceof Set ? opts.expandedReadIdleGroups : new Set(opts.expandedReadIdleKeys || []);
     const expandedLimits = opts.expandedLimits || {};
@@ -1368,7 +1387,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const sortBy = opts.sortBy || 'last_updated';
     const dimList = dims || [];
 
-    const inboxPrefs = opts.inbox && opts.inbox.enabled !== false && !isHistory ? opts.inbox : null;
+    const isPureTopicsView = dimList.length === 1 && dimList[0] === 'requirement';
+    const inboxPrefs = opts.inbox && opts.inbox.enabled !== false && !isHistory && !isPureTopicsView ? opts.inbox : null;
     const sharedOpts = {
       collapsedSet,
       expandedReadIdleGroups,
@@ -1460,6 +1480,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const dims = getEffectiveDimsFromState(prefs, detectedNativeDim);
     if (dims.length === 0) return false;
     if (dims.length === 1 && dims[0] !== 'requirement') {
+      if (dims[0] === 'status' && Array.isArray(prefs?.groupByDimensions) && prefs?.inboxEnabled !== false) {
+        return true;
+      }
       return Boolean(detectedNativeDim && dims[0] !== detectedNativeDim);
     }
     return true;
@@ -1739,6 +1762,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const SNOOZE_POPOVER_ID = 'agy-inbox-snooze-popover';
   const INBOX_TOAST_ID = 'agy-inbox-toast';
   const REVEAL_BTN_ID = 'agy-reveal-sidebar-btn';
+  const VIEW_TOGGLE_BTN_ID = 'agy-view-toggle-btn';
   const REVEAL_FLASH_CLASS = 'agy-reveal-flash';
 
   const getI18n = lang => {
@@ -1783,6 +1807,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       expandReadIdle: raw.expandReadIdle || '▸ 展开其余 {n} 条已读空闲会话',
       collapseReadIdle: raw.collapseReadIdle || '▾ 收起 {n} 条已读空闲会话',
       revealLabel: raw.revealLabel || '定位',
+      viewInbox: raw.viewInbox || '收件箱',
+      viewTopics: raw.viewTopics || '话题',
+      switchToTopics: raw.switchToTopics || '切换到话题视图',
+      switchToInbox: raw.switchToInbox || '切换到收件箱视图',
       revealTooltip: raw.revealTooltip || '在左侧边栏定位当前会话',
       revealLocated: raw.revealLocated || '已定位：',
       revealPinned: raw.revealPinned || '当前会话位于顶部 Pinned 置顶区',
@@ -2003,8 +2031,28 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 .agy-inbox-badge[data-agy-kind="woke"] {
   color: #d97706;
 }
+.agy-topic-pill {
+  position: absolute;
+  right: 8px;
+  bottom: 4px;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--muted-foreground, #71717a);
+  background: var(--secondary, rgba(127,127,127,0.12));
+  border: 1px solid var(--border, rgba(127,127,127,0.18));
+  padding: 1px 6px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 2;
+}
 [data-testid="conversation-row-sidebar"]:hover .agy-inbox-badge,
-[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-inbox-badge {
+[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-inbox-badge,
+[data-testid="conversation-row-sidebar"]:hover .agy-topic-pill,
+[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-topic-pill {
   opacity: 0;
 }
 #${SNOOZE_POPOVER_ID} {
@@ -2187,6 +2235,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       inboxSettled: {},
       inboxFollowUp: {},
       inboxSnoozed: {},
+      explicitTopicsOnly: true,
       requirementOverrides: {},
     },
     detectedNativeDim: 'status',
@@ -2195,6 +2244,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     expandedReadIdleGroups: new Set(),
     localViewedMs: new Map(),
     inboxMetaById: new Map(),
+    scopedById: new Map(),
     convById: new Map(),
     nativeAnnotationsCtx: null,
     toastTimer: null,
@@ -2524,8 +2574,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   function syncRowInboxControls() {
     const enabled = shouldRenderCustomGrouping() && state.prefs.inboxEnabled !== false && !state.prefs.showArchived;
-    if (!enabled) {
-      for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge')) n.remove();
+    const dims = getEffectiveDims();
+    const showTopicPills = !dims.includes('requirement') && !state.prefs.showArchived;
+    if (!enabled && !showTopicPills) {
+      for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill')) n.remove();
       closeSnoozePopover();
       return;
     }
@@ -2538,14 +2590,26 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     for (const row of rows) {
       const id = row.getAttribute('data-cascade-id');
       if (!id) continue;
-      const meta = state.inboxMetaById.get(id);
+      const meta = enabled ? state.inboxMetaById.get(id) : null;
+      const scopedConv = showTopicPills ? state.scopedById.get(id) : null;
+      const topicLabel = (scopedConv && scopedConv.reqKind !== 'inbox' && scopedConv.reqLabel) ? scopedConv.reqLabel : '';
       const actions = row.querySelector('.agy-row-actions');
       const existingCtrl = row.querySelector('.agy-inbox-controls');
       const existingBadge = row.querySelector('.agy-inbox-badge');
+      const existingPill = row.querySelector('.agy-topic-pill');
 
       if (!meta || meta.bucket === 'active') {
         existingCtrl?.remove();
         existingBadge?.remove();
+        if (!topicLabel) {
+          existingPill?.remove();
+        } else if (!existingPill || existingPill.getAttribute('data-agy-tsig') !== topicLabel) {
+          existingPill?.remove();
+          const pill = el('span', 'agy-topic-pill', topicLabel);
+          pill.setAttribute('data-agy-tsig', topicLabel);
+          pill.title = `${t.viewTopics}: ${topicLabel}`;
+          row.appendChild(pill);
+        }
         continue;
       }
 
@@ -2619,13 +2683,25 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
       if (!badgeKind) {
         existingBadge?.remove();
-      } else if (!existingBadge || existingBadge.getAttribute('data-agy-bsig') !== `${badgeKind}:${badgeText}`) {
-        existingBadge?.remove();
-        const badge = el('span', 'agy-inbox-badge', badgeText);
-        badge.setAttribute('data-agy-kind', badgeKind);
-        badge.setAttribute('data-agy-bsig', `${badgeKind}:${badgeText}`);
-        if (badgeTitle) badge.title = badgeTitle;
-        row.appendChild(badge);
+        if (!topicLabel) {
+          existingPill?.remove();
+        } else if (!existingPill || existingPill.getAttribute('data-agy-tsig') !== topicLabel) {
+          existingPill?.remove();
+          const pill = el('span', 'agy-topic-pill', topicLabel);
+          pill.setAttribute('data-agy-tsig', topicLabel);
+          pill.title = `${t.viewTopics}: ${topicLabel}`;
+          row.appendChild(pill);
+        }
+      } else {
+        existingPill?.remove();
+        if (!existingBadge || existingBadge.getAttribute('data-agy-bsig') !== `${badgeKind}:${badgeText}`) {
+          existingBadge?.remove();
+          const badge = el('span', 'agy-inbox-badge', badgeText);
+          badge.setAttribute('data-agy-kind', badgeKind);
+          badge.setAttribute('data-agy-bsig', `${badgeKind}:${badgeText}`);
+          if (badgeTitle) badge.title = badgeTitle;
+          row.appendChild(badge);
+        }
       }
     }
   }
@@ -3317,6 +3393,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       const dims = getEffectiveDims();
       const collapsedSet = new Set(state.prefs.collapsedGroupKeys || []);
       const outMetaById = new Map();
+      const outScopedById = new Map();
       const useInbox = !archivedOnly && !isHistory && state.prefs.inboxEnabled !== false;
       const virtualItems = buildVirtualItemsForDims(liveConvs, dims, {
         collapsedSet,
@@ -3326,13 +3403,16 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         isHistory,
         sortBy: nativeSettings.sortBy,
         requirementOverrides: state.prefs.requirementOverrides,
+        explicitTopicsOnly: state.prefs.explicitTopicsOnly !== false,
         inbox: useInbox ? getInboxPrefsFromState(state.prefs) : undefined,
         nowMs: Date.now(),
         outMetaById,
+        outScopedById,
         t,
       });
       if (!isHistory) {
         state.inboxMetaById = outMetaById;
+        state.scopedById = outScopedById;
       }
 
       const styledItems = virtualItems.map(it => {
@@ -3737,6 +3817,56 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   const REVEAL_BTN_CLASS = 'agy-button inline-flex items-center justify-center font-medium transition-colors select-none outline-none cursor-pointer h-7 px-2 shrink-0 rounded-lg bg-transparent text-secondary-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary text-xs';
 
+  function syncViewToggleButton() {
+    const host = document.querySelector('.agy-layout-vars');
+    const existing = document.getElementById(VIEW_TOGGLE_BTN_ID);
+    if (!host) {
+      existing?.remove();
+      return;
+    }
+    const t = getI18n(state.prefs.language);
+    const dims = getEffectiveDims();
+    const isTopicsView = dims.length === 1 && dims[0] === 'requirement';
+    const labelText = isTopicsView ? t.viewInbox : t.viewTopics;
+    const tooltip = isTopicsView ? t.switchToInbox : t.switchToTopics;
+    if (existing) {
+      if (existing.className !== REVEAL_BTN_CLASS) existing.className = REVEAL_BTN_CLASS;
+      existing.setAttribute('aria-label', tooltip);
+      existing.setAttribute('title', tooltip);
+      existing.setAttribute('data-agy-view-mode', isTopicsView ? 'topics' : 'inbox');
+      const labelNode = existing.querySelector('[data-agy-view-label]');
+      if (labelNode && labelNode.textContent !== labelText) labelNode.textContent = labelText;
+      if (existing.parentElement !== host) host.appendChild(existing);
+      return;
+    }
+    const btn = el('button', REVEAL_BTN_CLASS);
+    btn.id = VIEW_TOGGLE_BTN_ID;
+    btn.type = 'button';
+    btn.style.webkitAppRegion = 'no-drag';
+    btn.setAttribute('data-testid', 'agy-view-toggle-button');
+    btn.setAttribute('data-agy-view-mode', isTopicsView ? 'topics' : 'inbox');
+    btn.setAttribute('aria-label', tooltip);
+    btn.setAttribute('title', tooltip);
+    const labelSpan = el('span', '', labelText);
+    labelSpan.setAttribute('data-agy-view-label', 'true');
+    btn.appendChild(labelSpan);
+    for (const evName of ['pointerdown', 'mousedown']) {
+      btn.addEventListener(evName, ev => ev.stopPropagation());
+    }
+    btn.addEventListener('click', ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const curDims = getEffectiveDims();
+      const curIsTopics = curDims.length === 1 && curDims[0] === 'requirement';
+      if (curIsTopics) {
+        void updatePrefs({ groupByDimensions: ['status'], inboxEnabled: true });
+      } else {
+        void updatePrefs({ groupByDimensions: ['requirement'] });
+      }
+    });
+    host.appendChild(btn);
+  }
+
   function syncRevealButton() {
     const activeId = currentChatId();
     const existing = document.getElementById(REVEAL_BTN_ID);
@@ -3793,6 +3923,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       ensureNativeListPatched();
       syncOfficialMenus();
       syncRowInboxControls();
+      syncViewToggleButton();
       syncRevealButton();
     });
   };
@@ -3802,6 +3933,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     requestReactRefresh();
     requestAnimationFrame(() => {
       syncRowInboxControls();
+      syncViewToggleButton();
       syncRevealButton();
     });
   };
@@ -3819,6 +3951,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   ensureNativeListPatched();
   syncOfficialMenus();
   syncRowInboxControls();
+  syncViewToggleButton();
   syncRevealButton();
   void pollTree(true);
 
@@ -3835,10 +3968,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     window.removeEventListener('popstate', onRouteChange);
     delete window.__agyProjectSidebarReveal;
     document.getElementById(REVEAL_BTN_ID)?.remove();
+    document.getElementById(VIEW_TOGGLE_BTN_ID)?.remove();
     document.getElementById(MENU_OPT_ID)?.remove();
     document.getElementById(MENU_INBOX_TOGGLE_ID)?.remove();
     document.getElementById(MENU_INBOX_RETIRE_ID)?.remove();
-    for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge')) n.remove();
+    for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill')) n.remove();
     for (const n of document.querySelectorAll('[data-agy-req-groupby]')) n.removeAttribute('data-agy-req-groupby');
     for (const n of document.querySelectorAll('[data-agy-checked]')) n.removeAttribute('data-agy-checked');
     for (const n of document.querySelectorAll('[data-agy-order]')) n.removeAttribute('data-agy-order');

@@ -162,12 +162,14 @@ export async function loadSidebarState({
   const collector = new SidebarCollector(paths);
   const prefs = await new PreferencesStore(paths.preferences).get();
 
+  const explicitTopicsOnly = prefs.explicitTopicsOnly !== false;
   let snapshot;
   if (useLs && !rawProjects) {
     snapshot = await collector.snapshot({
       force: true,
       showArchived,
       requirementOverrides: prefs.requirementOverrides || {},
+      explicitTopicsOnly,
     });
   } else {
     const { rows, archivedIds } = collector.readConversationsFromDb();
@@ -177,15 +179,22 @@ export async function loadSidebarState({
       archivedIds,
       showArchived,
       requirementOverrides: prefs.requirementOverrides || {},
+      explicitTopicsOnly,
     });
   }
 
   const inboxModel = toInboxModel(prefs);
-  const enriched = (snapshot.conversations || []).map(conv => ({
-    ...conv,
-    bucket: widgetTestApi.classifyInboxConversation(conv, inboxModel, nowMs).bucket,
-    updatedIso: conv.updatedAtMs ? new Date(conv.updatedAtMs).toISOString() : '',
-  }));
+  const enriched = (snapshot.conversations || []).map(conv => {
+    const cls = widgetTestApi.classifyInboxConversation(conv, inboxModel, nowMs);
+    return {
+      ...conv,
+      bucket: cls.bucket,
+      isFollowUp: Boolean(cls.isFollowUp),
+      isWoke: Boolean(cls.isWoke),
+      snoozedUntilMs: cls.snoozedUntilMs || 0,
+      updatedIso: conv.updatedAtMs ? new Date(conv.updatedAtMs).toISOString() : '',
+    };
+  });
 
   return { paths, prefs, inboxModel, nowMs, conversations: enriched };
 }
@@ -241,8 +250,8 @@ export function summarizeSearchFragmentation(hits = []) {
   };
 }
 
-/** Group items inside each status bucket and compute bucket-specific reqLabels using 3-tier resolution. */
-function summarizePerBucket(baseConvs, targetIdSet, inboxModel, nowMs, requirementOverrides = {}) {
+/** Group items inside each status bucket and compute bucket-specific reqLabels. */
+function summarizePerBucket(baseConvs, targetIdSet, inboxModel, nowMs, requirementOverrides = {}, explicitTopicsOnly = true) {
   const byBucket = new Map();
   for (const conv of baseConvs) {
     const bucket = widgetTestApi.classifyInboxConversation(conv, inboxModel, nowMs).bucket;
@@ -251,7 +260,7 @@ function summarizePerBucket(baseConvs, targetIdSet, inboxModel, nowMs, requireme
   }
   const perBucket = {};
   for (const [bucket, list] of byBucket.entries()) {
-    const scoped = assignRequirements(list, { requirementOverrides });
+    const scoped = assignRequirements(list, { requirementOverrides, explicitTopicsOnly });
     const targetsHere = scoped.filter(c => targetIdSet.has(c.id));
     if (!targetsHere.length) continue;
     perBucket[bucket] = {
@@ -281,16 +290,20 @@ export function previewGrouping(state, specs) {
     overrideChecks.push({ id: fullId, shortId: fullId.slice(0, 8), ...check });
   }
 
+  const explicitTopicsOnly = state.prefs?.explicitTopicsOnly !== false;
   const mergedOverrides = {
     ...(state.prefs?.requirementOverrides || {}),
     ...proposedOverrides,
   };
-  const assignedAll = assignRequirements(state.conversations, { requirementOverrides: mergedOverrides });
+  const assignedAll = assignRequirements(state.conversations, {
+    requirementOverrides: mergedOverrides,
+    explicitTopicsOnly,
+  });
   const targetIdSet = new Set(Object.keys(proposedOverrides));
   const targets = assignedAll.filter(c => targetIdSet.has(c.id));
   const uniqueReqKeys = [...new Set(targets.map(c => c.reqKey))];
   const uniqueProjectKeys = [...new Set(targets.map(c => c.projectKey))];
-  const perBucket = summarizePerBucket(state.conversations, targetIdSet, state.inboxModel, state.nowMs, mergedOverrides);
+  const perBucket = summarizePerBucket(state.conversations, targetIdSet, state.inboxModel, state.nowMs, mergedOverrides, explicitTopicsOnly);
 
   const validEntries = overrideChecks.every(o => o.ok);
   const singleGroup = uniqueReqKeys.length === 1 && !uniqueReqKeys[0]?.startsWith('INBOX');
@@ -374,7 +387,8 @@ export function verifyGrouping(state, idSelectors) {
   const targets = state.conversations.filter(c => targetSet.has(c.id));
   const uniqueReqKeys = [...new Set(targets.map(c => c.reqKey))];
   const overrides = state.prefs?.requirementOverrides || {};
-  const perBucket = summarizePerBucket(state.conversations, targetSet, state.inboxModel, state.nowMs, overrides);
+  const explicitTopicsOnly = state.prefs?.explicitTopicsOnly !== false;
+  const perBucket = summarizePerBucket(state.conversations, targetSet, state.inboxModel, state.nowMs, overrides, explicitTopicsOnly);
   const items = targets.map(c => ({
     id: c.id,
     shortId: c.id.slice(0, 8),
@@ -397,6 +411,121 @@ export function verifyGrouping(state, idSelectors) {
   };
 }
 
+/** List all explicit topics currently configured and their member conversations. */
+export function listTopics(state) {
+  const byKey = new Map();
+  for (const c of state.conversations || []) {
+    if (!c.reqKey || c.reqKey === 'INBOX' || c.reqKind === 'inbox') continue;
+    if (!byKey.has(c.reqKey)) {
+      byKey.set(c.reqKey, {
+        reqKey: c.reqKey,
+        reqLabel: c.reqLabel || c.reqKey,
+        reqKind: c.reqKind,
+        count: 0,
+        activeCount: 0,
+        inboxCount: 0,
+        latestUpdatedMs: 0,
+        members: [],
+      });
+    }
+    const g = byKey.get(c.reqKey);
+    g.count += 1;
+    if (c.bucket === 'active') g.activeCount += 1;
+    if (c.bucket === 'inbox') g.inboxCount += 1;
+    if ((c.updatedAtMs || 0) > g.latestUpdatedMs) g.latestUpdatedMs = c.updatedAtMs || 0;
+    g.members.push({
+      id: c.id,
+      shortId: c.id.slice(0, 8),
+      title: c.title,
+      projectName: c.projectName || c.repoName || 'unassigned',
+      statusGroup: c.statusGroup,
+      bucket: c.bucket,
+      updatedIso: c.updatedIso,
+    });
+  }
+  return [...byKey.values()].sort((a, b) => (b.activeCount - a.activeCount) || (b.latestUpdatedMs - a.latestUpdatedMs));
+}
+
+/** Read all Inbox conversations (active + inbox + snoozed, optionally idle) plus existing topics. */
+export function readInboxSummary(state, { includeIdle = false, idleLimit = 30 } = {}) {
+  const toRow = c => ({
+    id: c.id,
+    shortId: c.id.slice(0, 8),
+    title: c.title,
+    projectKey: c.projectKey,
+    projectName: c.projectName || c.repoName || 'unassigned',
+    statusGroup: c.statusGroup,
+    bucket: c.bucket,
+    isFollowUp: Boolean(c.isFollowUp),
+    isWoke: Boolean(c.isWoke),
+    snoozedUntilMs: c.snoozedUntilMs || 0,
+    reqKey: c.reqKey,
+    reqLabel: c.reqLabel,
+    reqSource: c.reqSource || 'inbox',
+    updatedAtMs: c.updatedAtMs || 0,
+    updatedIso: c.updatedIso,
+  });
+
+  const active = [];
+  const inbox = [];
+  const snoozed = [];
+  const idle = [];
+  for (const c of state.conversations || []) {
+    if (c.bucket === 'active') active.push(toRow(c));
+    else if (c.bucket === 'inbox') inbox.push(toRow(c));
+    else if (c.bucket === 'snoozed') snoozed.push(toRow(c));
+    else idle.push(toRow(c));
+  }
+  active.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  inbox.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  snoozed.sort((a, b) => (a.snoozedUntilMs || 0) - (b.snoozedUntilMs || 0));
+  idle.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+
+  const topics = listTopics(state);
+  return {
+    nowIso: new Date(state.nowMs || Date.now()).toISOString(),
+    counts: {
+      active: active.length,
+      inbox: inbox.length,
+      snoozed: snoozed.length,
+      idle: idle.length,
+      topics: topics.length,
+    },
+    active,
+    inbox,
+    snoozed,
+    ...(includeIdle ? { idle: idle.slice(0, Math.max(1, idleLimit)) } : {}),
+    topics,
+  };
+}
+
+/** Dissolve an entire explicit topic by topic key or display label, restoring all members to standalone. */
+export async function dissolveTopic(state, topicQuery) {
+  const q = String(topicQuery || '').trim().toLowerCase();
+  if (!q) throw new Error('Provide a topic key or name to dissolve');
+  const overrides = state.prefs?.requirementOverrides || {};
+  const matchedIds = [];
+  for (const [id, entry] of Object.entries(overrides)) {
+    const key = String(entry?.key || '').trim().toLowerCase();
+    const label = String(entry?.label || '').trim().toLowerCase();
+    const stripped = key.replace(/^(?:topic|theme|override):/i, '');
+    if (key === q || stripped === q || label === q || label.includes(q) || key.includes(q)) {
+      matchedIds.push(id);
+    }
+  }
+  if (matchedIds.length === 0) {
+    return { ok: false, query: topicQuery, removedIds: [], remainingCount: Object.keys(overrides).length };
+  }
+  const store = new PreferencesStore(state.paths.preferences);
+  const updated = await store.patchRequirementOverrides({}, { remove: matchedIds });
+  return {
+    ok: true,
+    query: topicQuery,
+    removedIds: matchedIds,
+    remainingCount: Object.keys(updated.requirementOverrides || {}).length,
+  };
+}
+
 function parseCliArgs(argv) {
   const [command, ...rest] = argv;
   const positional = [];
@@ -405,22 +534,26 @@ function parseCliArgs(argv) {
     json: false,
     noLs: false,
     matchAll: false,
+    includeIdle: false,
     limit: 25,
     dbPath: undefined,
     prefsPath: undefined,
     key: '',
     label: '',
+    topic: '',
   };
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i];
     if (arg === '--json') opts.json = true;
     else if (arg === '--no-ls') opts.noLs = true;
-    else if (arg === '--all') opts.matchAll = true;
+    else if (arg === '--all') { opts.matchAll = true; opts.includeIdle = true; }
+    else if (arg === '--include-idle') opts.includeIdle = true;
     else if (arg === '--limit') opts.limit = Number(rest[++i] || 25);
     else if (arg === '--db') opts.dbPath = rest[++i];
     else if (arg === '--prefs') opts.prefsPath = rest[++i];
     else if (arg === '--key') opts.key = String(rest[++i] || '').trim();
     else if (arg === '--label') opts.label = String(rest[++i] || '').trim();
+    else if (arg === '--topic') opts.topic = String(rest[++i] || '').trim();
     else if (arg === '--pair') specs.push(parseOverrideSpec(rest[++i], opts.label));
     else if ((command === 'check' || command === 'apply') && arg.includes('=')) {
       specs.push(parseOverrideSpec(arg, opts.label));
@@ -428,9 +561,13 @@ function parseCliArgs(argv) {
       positional.push(arg);
     }
   }
+  if (opts.topic) {
+    if (!opts.key) opts.key = `TOPIC:${opts.topic}`;
+    if (!opts.label) opts.label = opts.topic;
+  }
   if ((command === 'check' || command === 'apply') && positional.length > 0) {
     if (!opts.key) {
-      throw new Error('Provide --key <groupKey> (with optional --label <displayLabel>) or "<id>=<key>|<label>"');
+      throw new Error('Provide --topic <name> or --key <groupKey> (with optional --label <displayLabel>) or "<id>=<key>|<label>"');
     }
     const label = opts.key.toUpperCase() === 'INBOX' ? '' : (opts.label || opts.key);
     for (const idQuery of positional) {
@@ -441,6 +578,49 @@ function parseCliArgs(argv) {
 }
 
 function formatTextReport(command, result) {
+  if (command === 'inbox') {
+    const lines = [];
+    lines.push(`[Inbox Summary] active=${result.counts.active} | inbox=${result.counts.inbox} | snoozed=${result.counts.snoozed} | idle=${result.counts.idle} | topics=${result.counts.topics}`);
+    const fmtRow = r => {
+      const topicTag = r.reqKey && r.reqKey !== 'INBOX' ? ` [话题: ${r.reqLabel || r.reqKey}]` : '';
+      const pinTag = r.isFollowUp ? ' 📌' : (r.isWoke ? ' ⏰' : '');
+      return `  ${r.shortId} | ${r.statusGroup.padEnd(11)} | ${r.projectName} | ${r.title}${topicTag}${pinTag}`;
+    };
+    if (result.active.length) {
+      lines.push(`\n=== 进行中 / 等待 (${result.active.length}) ===`);
+      lines.push(...result.active.map(fmtRow));
+    }
+    if (result.inbox.length) {
+      lines.push(`\n=== 收件箱待处理 (${result.inbox.length}) ===`);
+      lines.push(...result.inbox.map(fmtRow));
+    }
+    if (result.snoozed.length) {
+      lines.push(`\n=== 稍后处理 (${result.snoozed.length}) ===`);
+      lines.push(...result.snoozed.map(fmtRow));
+    }
+    if (result.idle?.length) {
+      lines.push(`\n=== 最近 Idle (${result.idle.length}/${result.counts.idle}) ===`);
+      lines.push(...result.idle.map(fmtRow));
+    }
+    if (result.topics.length) {
+      lines.push(`\n=== 当前显式话题 (${result.topics.length}) ===`);
+      for (const tp of result.topics) {
+        lines.push(`  [${tp.reqLabel}] (${tp.reqKey}) — ${tp.count} 条 (active=${tp.activeCount}, inbox=${tp.inboxCount})`);
+      }
+    }
+    return lines.join('\n');
+  }
+  if (command === 'topics') {
+    if (!result.length) return 'No explicit topics configured.';
+    const lines = [];
+    for (const tp of result) {
+      lines.push(`[${tp.reqLabel}] (${tp.reqKey}) — ${tp.count} 条`);
+      for (const m of tp.members) {
+        lines.push(`  - ${m.shortId} | ${m.bucket.padEnd(7)} | ${m.projectName} | ${m.title}`);
+      }
+    }
+    return lines.join('\n');
+  }
   if (command === 'search') {
     if (result.length === 0) return 'No matching conversations found.';
     const lines = result.map(r => (
@@ -461,12 +641,14 @@ export async function main(argv = process.argv.slice(2)) {
   if (!command || command === '--help' || command === '-h') {
     console.log([
       'Usage:',
+      '  preview-grouping.mjs inbox [--include-idle] [--limit 30] [--json]',
+      '  preview-grouping.mjs topics [--json]',
       '  preview-grouping.mjs search [terms...] [--all] [--limit 25] [--json]',
-      '  preview-grouping.mjs check --key <key> [--label <label>] <idOrPrefix>... [--json]',
-      '  preview-grouping.mjs check <idOrPrefix>=<key>|<label>... [--json]',
+      '  preview-grouping.mjs check --topic "<name>" <idOrPrefix>... [--json]',
+      '  preview-grouping.mjs apply --topic "<name>" <idOrPrefix>... [--json]',
       '  preview-grouping.mjs apply --key <key> [--label <label>] <idOrPrefix>... [--json]',
-      '  preview-grouping.mjs apply <idOrPrefix>=<key>|<label>... [--json]',
       '  preview-grouping.mjs clear <idOrPrefix>... [--json]',
+      '  preview-grouping.mjs dissolve "<topicKeyOrName>" [--json]',
       '  preview-grouping.mjs verify <idOrPrefix>... [--json]',
     ].join('\n'));
     return 0;
@@ -476,7 +658,11 @@ export async function main(argv = process.argv.slice(2)) {
   let result;
   let exitCode = 0;
 
-  if (command === 'search') {
+  if (command === 'inbox') {
+    result = readInboxSummary(state, { includeIdle: opts.includeIdle, idleLimit: opts.limit });
+  } else if (command === 'topics') {
+    result = listTopics(state);
+  } else if (command === 'search') {
     result = searchConversations(state.conversations, positional, opts.limit, { matchAll: opts.matchAll });
   } else if (command === 'check') {
     result = previewGrouping(state, specs);
@@ -484,8 +670,11 @@ export async function main(argv = process.argv.slice(2)) {
   } else if (command === 'apply') {
     result = await applyGrouping(state, specs);
     if (!result.ok) exitCode = 2;
-  } else if (command === 'clear' || command === 'remove') {
+  } else if (command === 'clear' || command === 'remove' || command === 'ungroup') {
     result = await clearGroupingOverrides(state, positional);
+  } else if (command === 'dissolve') {
+    result = await dissolveTopic(state, positional.join(' '));
+    if (!result.ok) exitCode = 2;
   } else if (command === 'verify') {
     result = verifyGrouping(state, positional);
     if (!result.ok) exitCode = 2;

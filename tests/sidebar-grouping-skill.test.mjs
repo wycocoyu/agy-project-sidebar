@@ -95,13 +95,13 @@ test('previewGrouping, applyGrouping, verifyGrouping, and clear write Sidecar ov
     const aliasHits = searchConversations(state.conversations, ['OV', 'OpenViking']);
     assert.equal(aliasHits.length, 3);
     assert.equal(summarizeSearchFragmentation(aliasHits).fragmented, true);
-    assert.equal(summarizeSearchFragmentation(aliasHits).ungroupedCount, 2);
+    assert.equal(summarizeSearchFragmentation(aliasHits).ungroupedCount, 3);
     assert.equal(searchConversations(state.conversations, ['OV', 'OpenViking'], 25, { matchAll: true }).length, 0);
 
-    // Tier 3 group_id fallback surfaces when neither override nor title matches
+    // Default explicitTopicsOnly=true keeps un-overridden conversations standalone (INBOX)
     const cgHit = state.conversations.find(c => c.id.startsWith('89da3169'));
-    assert.equal(cgHit.reqKey, 'convgroup:fallback-only');
-    assert.equal(cgHit.reqSource, 'group_id');
+    assert.equal(cgHit.reqKey, 'INBOX');
+    assert.equal(cgHit.reqSource, 'inbox');
 
     // 1) Issue 4 splits across proj-coco and proj-ov -> flagged and blocked!
     const splitPreview = previewGrouping(state, [
@@ -183,7 +183,37 @@ test('previewGrouping, applyGrouping, verifyGrouping, and clear write Sidecar ov
     );
     assert.deepEqual(cleared.removedIds, ['89da3169-0000-0000-0000-000000000003']);
     const afterClear = await loadSidebarState({ dbPath, prefsPath, useLs: false });
-    assert.equal(afterClear.conversations.find(c => c.id.startsWith('89da3169')).reqKey, 'convgroup:fallback-only');
+    assert.equal(afterClear.conversations.find(c => c.id.startsWith('89da3169')).reqKey, 'INBOX');
+
+    // Cross-project --topic aggregation, inbox summary reading, topics list, and dissolve
+    const applyTopicOut = execFileSync(process.execPath, [
+      'skills/agy-sidebar-grouping/scripts/preview-grouping.mjs',
+      'apply', '--topic', '跨项目话题', '8f158ad9', '5c3cb349',
+      '--db', dbPath, '--prefs', prefsPath, '--no-ls', '--json',
+    ], { encoding: 'utf8' });
+    const appliedTopic = JSON.parse(applyTopicOut);
+    assert.equal(appliedTopic.ok, true);
+    assert.equal(appliedTopic.verified.uniqueReqKeys[0], 'TOPIC:跨项目话题');
+
+    const inboxOut = execFileSync(process.execPath, [
+      'skills/agy-sidebar-grouping/scripts/preview-grouping.mjs',
+      'inbox', '--include-idle',
+      '--db', dbPath, '--prefs', prefsPath, '--no-ls', '--json',
+    ], { encoding: 'utf8' });
+    const inboxData = JSON.parse(inboxOut);
+    assert.equal(inboxData.counts.topics, 1);
+    assert.equal(inboxData.topics[0].reqLabel, '跨项目话题');
+    assert.equal(inboxData.topics[0].count, 2);
+
+    const dissolveOut = execFileSync(process.execPath, [
+      'skills/agy-sidebar-grouping/scripts/preview-grouping.mjs',
+      'dissolve', '跨项目话题',
+      '--db', dbPath, '--prefs', prefsPath, '--no-ls', '--json',
+    ], { encoding: 'utf8' });
+    const dissolved = JSON.parse(dissolveOut);
+    assert.equal(dissolved.ok, true);
+    assert.equal(dissolved.removedIds.length, 2);
+    assert.equal(dissolved.remainingCount, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

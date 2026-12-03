@@ -365,7 +365,8 @@ test('SidebarCollector reads group_id from SQLite and live requirementOverrides 
     db.close();
 
     writeFileSync(prefsPath, JSON.stringify({
-      requirementOverrides: { 'c-ov': { key: 'MUL-900', label: 'MUL-900 Sidecar Override' } },
+      explicitTopicsOnly: true,
+      requirementOverrides: { 'c-ov': { key: 'TOPIC:侧边栏话题', label: '侧边栏话题' } },
     }));
 
     const collector = new SidebarCollector({
@@ -377,13 +378,13 @@ test('SidebarCollector reads group_id from SQLite and live requirementOverrides 
 
     const snap1 = await collector.snapshot();
     const m1 = Object.fromEntries(snap1.conversations.map(c => [c.id, c]));
-    assert.equal(m1['c-ov'].reqKey, 'ISSUE:MUL-900');
+    assert.equal(m1['c-ov'].reqKey, 'TOPIC:侧边栏话题');
     assert.equal(m1['c-ov'].reqSource, 'override');
-    assert.equal(m1['c-cg'].reqKey, 'convgroup:alpha');
-    assert.equal(m1['c-cg'].reqSource, 'group_id');
+    assert.equal(m1['c-cg'].reqKey, 'INBOX');
+    assert.equal(m1['c-cg'].reqSource, 'inbox');
 
-    // Updating preferences.json invalidates snapshot cache automatically even without force=true
-    writeFileSync(prefsPath, JSON.stringify({ requirementOverrides: {} }));
+    // Disabling explicitTopicsOnly restores 3-tier group_id fallback and invalidates snapshot cache automatically
+    writeFileSync(prefsPath, JSON.stringify({ explicitTopicsOnly: false, requirementOverrides: {} }));
     const snap2 = await collector.snapshot();
     const m2 = Object.fromEntries(snap2.conversations.map(c => [c.id, c]));
     assert.equal(m2['c-ov'].reqKey, 'convgroup:alpha');
