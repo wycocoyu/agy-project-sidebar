@@ -160,6 +160,24 @@ test('RuntimeUi handles attach, tree RPC, and detach without errors', async () =
     });
     await resolveDelivered;
     assert.ok(sent.some(c => c.method === 'Runtime.evaluate' && String(c.params.expression).includes('resolve(1,')));
+
+    // Batch settle-all (>8KB payload) must persist cleanly instead of being silently dropped
+    const bulkSettled = {};
+    for (let i = 0; i < 120; i += 1) {
+      bulkSettled[`conv-bulk-${String(i).padStart(4, '0')}-0000-0000-000000000000`] = {
+        atMs: 1_800_000_000_000 + i,
+        updatedMs: 1_799_999_000_000 + i,
+      };
+    }
+    const bulkPayload = JSON.stringify({ id: 2, type: 'preferences', input: { inboxSettled: bulkSettled } });
+    assert.ok(bulkPayload.length > 8192);
+    await ui.event(fakeConn, {
+      method: 'Runtime.bindingCalled',
+      params: { name: '__agyProjectSidebarCallV1', executionContextId: 7, payload: bulkPayload },
+    });
+    const savedPrefs = await store.get();
+    assert.equal(Object.keys(savedPrefs.inboxSettled).length, 120);
+
     await ui.stop();
     assert.equal(fakeConn.closed, true);
   } finally {

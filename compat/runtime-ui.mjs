@@ -288,7 +288,7 @@ export class RuntimeUi {
     }
     if (message.method !== 'Runtime.bindingCalled' || p.name !== this.binding || !connection.contexts.has(p.executionContextId)) return;
     if (!await this.owns() || connection.closed || !connection.contexts.has(p.executionContextId)) return;
-    if (typeof p.payload !== 'string' || p.payload.length > 8192 || connection.inflight >= 8) return;
+    if (typeof p.payload !== 'string' || p.payload.length > 262144 || connection.inflight >= 8) return;
 
     let req;
     try {
@@ -309,6 +309,7 @@ export class RuntimeUi {
           force: req.input?.force === true,
           showArchived: prefs.showArchived,
           requirementOverrides: prefs.requirementOverrides,
+          explicitTopicsOnly: prefs.explicitTopicsOnly !== false,
         });
         result = { ...tree, preferences: prefs };
       } else if (req.type === 'preferences') {
