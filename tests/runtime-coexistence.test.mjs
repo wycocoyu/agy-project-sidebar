@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { makeRendererSource, RuntimeUi, validTarget } from '../compat/runtime-ui.mjs';
-import { DEFAULT_PREFERENCES, PreferencesStore } from '../compat/preferences.mjs';
+import { DEFAULT_PREFERENCES, PreferencesStore, VALID_DIMENSIONS } from '../compat/preferences.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -957,4 +957,61 @@ test('Every i18n key consumed through a count placeholder carries {n} in both di
     assert.equal(en[key], literal, `i18n en.${key} drifted from the widget fallback literal`);
     assert.equal(typeof dicts[0][1][key], 'string', `i18n zh.${key} is missing while widget falls back to it`);
   }
+});
+
+test('Group By anchors resolve both testid spellings and the dimension vocabulary keeps a single source', () => {
+  const widgetSrc = readFileSync(new URL('../compat/sidebar-widget.cjs', import.meta.url), 'utf8');
+  const {
+    readGroupByDimFromTestid,
+    queryGroupByOption,
+    getEffectiveDimsFromState,
+    normalizeDims,
+  } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+
+  // 1) native 2.35/2.42 spelling and the 2.43.1 customize- spelling must solve to the same dim
+  for (const dim of ['project', 'repo', 'location', 'status', 'topic']) {
+    assert.equal(readGroupByDimFromTestid(`group-by-option-${dim}`), dim);
+    assert.equal(readGroupByDimFromTestid(`customize-group-by-option-${dim}`), dim);
+  }
+  assert.equal(
+    readGroupByDimFromTestid('group-by-option-project') === readGroupByDimFromTestid('customize-group-by-option-project'),
+    true,
+  );
+  assert.equal(readGroupByDimFromTestid('agy-group-by-option-topic'), null);
+  assert.equal(readGroupByDimFromTestid('group-by-option-'), null);
+  assert.equal(readGroupByDimFromTestid(''), null);
+  assert.equal(readGroupByDimFromTestid(null), null);
+
+  // 2) the DOM lookup must offer both spellings, and hit whichever one the renderer actually mounted
+  const selectors = [];
+  const fakeRoot = mountedTestids => ({
+    querySelector(selector) {
+      selectors.push(selector);
+      const wanted = [...selector.matchAll(/\[data-testid="([^"]+)"\]/g)].map(m => m[1]);
+      const hit = mountedTestids.find(tid => wanted.includes(tid));
+      return hit ? { getAttribute: name => (name === 'data-testid' ? hit : null) } : null;
+    },
+  });
+  assert.equal(queryGroupByOption(fakeRoot(['group-by-option-status']), 'status').getAttribute('data-testid'), 'group-by-option-status');
+  assert.equal(queryGroupByOption(fakeRoot(['customize-group-by-option-status']), 'status').getAttribute('data-testid'), 'customize-group-by-option-status');
+  assert.equal(queryGroupByOption(fakeRoot([]), 'topic'), null);
+  assert.equal(queryGroupByOption(null, 'topic'), null);
+  assert.equal(selectors.length >= 3, true);
+  assert.equal(
+    selectors.every(sel => sel.includes('[data-testid="group-by-option-') && sel.includes('[data-testid="customize-group-by-option-')),
+    true,
+  );
+
+  // 3) a plugin-only dimension must survive the effective-dims path instead of being filtered away
+  const effective = getEffectiveDimsFromState({ groupByDimensions: ['status', 'topic'] }, 'status');
+  assert.equal(effective.length, 2);
+  assert.deepEqual(effective, ['status', 'topic']);
+  assert.deepEqual(normalizeDims(['status', 'requirement']), ['status', 'topic']);
+
+  // 4) the renderer must not keep a second copy of the persisted dimension vocabulary
+  const canonical = [...VALID_DIMENSIONS].sort().join(',');
+  const clones = [...widgetSrc.matchAll(/\[((?:\s*'[a-z]+'\s*,)+\s*'[a-z]+'\s*)\]/g)]
+    .map(list => [...list[1].matchAll(/'([^']+)'/g)].map(item => item[1]).sort().join(','))
+    .filter(joined => joined === canonical);
+  assert.deepEqual(clones, []);
 });
