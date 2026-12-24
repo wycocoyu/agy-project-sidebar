@@ -169,3 +169,30 @@ test('Row-menu writes stay inside topicOverrides and removal means the entry is 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Why the row-menu write must be patch-shaped:
+// entry written as a whole map silently drops whatever another writer (second window, or the CLI
+// apply) added after the caller read its base. patchTopicOverrides re-reads inside the serial queue.
+test('Whole-map preference writes clobber concurrent topic entries while patch writes merge', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-ctx-race-'));
+  try {
+    const store = new PreferencesStore(join(dir, 'preferences.json'));
+    await store.set({ topicOverrides: { a: { key: 'TOPIC:alpha', label: 'Alpha' } } });
+
+    // a UI read taken before another writer added "b", then written back as a whole map
+    const staleBase = (await store.get()).topicOverrides;
+    await store.patchTopicOverrides({ b: { key: 'TOPIC:beta', label: 'Beta' } });
+    const clobbered = await store.set({ topicOverrides: { ...staleBase, c: { key: 'TOPIC:gamma', label: 'Gamma' } } });
+    assert.equal(Object.prototype.hasOwnProperty.call(clobbered.topicOverrides, 'b'), false);
+    assert.deepEqual(Object.keys(clobbered.topicOverrides).sort(), ['a', 'c']);
+
+    // the patch-shaped path keeps entries it has never seen
+    await store.patchTopicOverrides({ e: { key: 'TOPIC:epsilon', label: 'Epsilon' } });
+    const merged = await store.patchTopicOverrides({ d: { key: 'TOPIC:delta', label: 'Delta' } }, { remove: ['a'] });
+    assert.deepEqual(merged.topicOverrides.e, { key: 'TOPIC:epsilon', label: 'Epsilon' });
+    assert.deepEqual(merged.topicOverrides.c, { key: 'TOPIC:gamma', label: 'Gamma' });
+    assert.deepEqual(Object.keys(merged.topicOverrides).sort(), ['c', 'd', 'e']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
