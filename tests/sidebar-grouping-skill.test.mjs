@@ -219,12 +219,12 @@ test('previewGrouping, applyGrouping, verifyGrouping, and clear write Sidecar ov
   }
 });
 
-test('manage.py RUNTIME_ITEMS bundles skills directory and SKILL.md uses requirementOverrides without agy-rename', () => {
+test('manage.py RUNTIME_ITEMS bundles skills directory and SKILL.md uses topicOverrides without agy-rename', () => {
   const manageSrc = readFileSync('manage.py', 'utf8');
   assert.match(manageSrc, /RUNTIME_ITEMS\s*=\s*\([^)]*'skills'/);
   const skillSrc = readFileSync('skills/agy-sidebar-grouping/SKILL.md', 'utf8');
   assert.match(skillSrc, /^---\nname:\s*agy-sidebar-grouping\n/m);
-  assert.match(skillSrc, /requirementOverrides/);
+  assert.match(skillSrc, /topicOverrides/);
   assert.match(skillSrc, /preview-grouping\.mjs apply/);
   assert.equal(/agy-rename/.test(skillSrc), false);
 });

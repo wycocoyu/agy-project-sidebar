@@ -1,8 +1,8 @@
 {
   "name": "agy-project-sidebar",
   "displayName": "AGY Project Sidebar",
-  "version": "0.1.0",
-  "description": "Adds Requirement grouping directly into Antigravity's official Display Options -> Group By menu with zero extra sidebar bars.",
+  "version": "0.2.0",
+  "description": "Adds a Topics dimension plus ordered multi-select Group By, group-level sticky status, and Inbox actions to Antigravity's official Display Options menu, with zero extra sidebar chrome and zero app-bundle edits.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "wycocoyu",
@@ -14,8 +14,9 @@
     "url": "https://github.com/wycocoyu/agy-project-sidebar.git"
   },
   "suggestedPrompts": [
-    "Filter Antigravity conversations by Requirement or issue ID",
-    "Show all threads linked to a specific issue across projects",
+    "Group Antigravity conversations by Topics",
+    "Show every thread in one Topic across projects",
+    "Read my sidebar inbox and bundle related sessions into a Topic",
     "Check agy-project-sidebar sidecar status and CDP attachment"
   ]
 }
