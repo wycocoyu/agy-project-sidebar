@@ -69,7 +69,8 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       inboxFollowUp: {},
       inboxSnoozed: {},
       explicitTopicsOnly: true,
-      requirementOverrides: {},
+      topicOverrides: {},
+      groupIdleAtMs: {},
     });
 
     const updated = await store.set({
@@ -83,9 +84,10 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       inboxSettled: { 'c-1': { atMs: 1700000100000, updatedMs: 1700000090000 }, bad: 'nope' },
       inboxFollowUp: { 'c-2': 1700000200000, bad: -5 },
       inboxSnoozed: { 'c-3': { untilMs: 1700005000000, setAtMs: 1700000300000, updatedMs: 1700000000000 } },
+      groupIdleAtMs: { 'topic:a': 1700000400000, bad: -5, half: 1.5 },
     });
     assert.equal(updated.language, 'en');
-    assert.deepEqual(updated.groupByDimensions, ['status', 'requirement']);
+    assert.deepEqual(updated.groupByDimensions, ['status', 'topic']);
     assert.deepEqual(updated.collapsedGroupKeys, ['status:idle/req:ISSUE:MUL-797', 'status:idle/req:ISSUE:Q137']);
     assert.equal(updated.showArchived, true);
     assert.equal(updated.inboxEnabledAtMs, 1700000000123);
@@ -93,6 +95,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
     assert.deepEqual(updated.inboxSettled, { 'c-1': { atMs: 1700000100000, updatedMs: 1700000090000 } });
     assert.deepEqual(updated.inboxFollowUp, { 'c-2': 1700000200000 });
     assert.deepEqual(updated.inboxSnoozed, { 'c-3': { untilMs: 1700005000000, setAtMs: 1700000300000, updatedMs: 1700000000000 } });
+    assert.deepEqual(updated.groupIdleAtMs, { 'topic:a': 1700000400000 });
 
     const cleared = await store.set({ groupByDimensions: [] });
     assert.deepEqual(cleared.groupByDimensions, []);
