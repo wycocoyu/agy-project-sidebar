@@ -396,8 +396,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   const TOPIC_MENU_LIMIT = 8;
   const TOPIC_INPUT_MAX_LEN = 160;
-  const PENDING_TOPIC_KEY = 'topic:@@naming';
+  const PENDING_TOPIC_KEY = 'TOPIC:@@naming';
+  const PENDING_TOPIC_KEY_LOWER = PENDING_TOPIC_KEY.toLowerCase();
   const PENDING_TOPIC_LABEL = '…';
+
+  function isPendingTopicKey(key) {
+    return String(key || '').toLowerCase() === PENDING_TOPIC_KEY_LOWER;
+  }
 
   function hashTopicKey(text) {
     let acc = 0x811c9dc5;
@@ -428,7 +433,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const scored = [];
     for (const t of topics || []) {
       const key = String(t?.key || '');
-      if (!key || key.toUpperCase() === 'INBOX' || key === PENDING_TOPIC_KEY) continue;
+      if (!key || key.toUpperCase() === 'INBOX' || isPendingTopicKey(key)) continue;
       const lastModifiedMs = Number(t?.lastModifiedMs || 0);
       scored.push({
         key,
@@ -469,7 +474,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const lowered = name.toLowerCase().replace(/\s+/g, '');
     if (!lowered) return null;
     for (const t of topics || []) {
-      if (!t?.key || t.key === PENDING_TOPIC_KEY) continue;
+      if (!t?.key || isPendingTopicKey(t.key)) continue;
       const label = String(t.label || '').toLowerCase().replace(/\s+/g, '');
       const keyTail = String(t.key).toLowerCase().replace(/^topic:/, '').replace(/\s+/g, '');
       if (label === lowered || keyTail === lowered) return t;
@@ -1896,6 +1901,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       transitionTopicNaming,
       topicEffectToPatch,
       normalizeTopicName,
+      isPendingTopicKey,
       sameDims,
       PENDING_TOPIC_KEY,
       TOPIC_MENU_LIMIT,
@@ -2835,7 +2841,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const byKey = new Map();
     for (const c of scoped) {
       const key = String(c.reqKey || '');
-      if (!key || key === 'INBOX' || key === PENDING_TOPIC_KEY || !c.reqKind || c.reqKind === 'inbox') continue;
+      if (!key || key === 'INBOX' || isPendingTopicKey(key) || !c.reqKind || c.reqKind === 'inbox') continue;
       const ts = Number(c.updatedAtMs || 0);
       const prev = byKey.get(key);
       if (!prev) byKey.set(key, { key, label: c.reqLabel || key, lastModifiedMs: ts });
@@ -2843,7 +2849,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
     for (const ov of Object.values(overrides || {})) {
       const key = String(ov?.key || '');
-      if (!key.toLowerCase().startsWith('topic:') || key === PENDING_TOPIC_KEY || byKey.has(key)) continue;
+      if (!key.toLowerCase().startsWith('topic:') || isPendingTopicKey(key) || byKey.has(key)) continue;
       byKey.set(key, { key, label: ov.label || key.slice(6), lastModifiedMs: 0 });
     }
     return [...byKey.values()];
