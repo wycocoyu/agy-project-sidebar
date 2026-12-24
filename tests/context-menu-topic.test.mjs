@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { PreferencesStore } from '../compat/preferences.mjs';
+import { RuntimeUi } from '../compat/runtime-ui.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -223,6 +224,87 @@ test('Patched topic writes converge regardless of the order two writers land in'
     assert.deepEqual(forward, reversed);
     assert.equal(Object.prototype.hasOwnProperty.call(forward, 'a'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(forward, 'b'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The row menu must reach the store through the delta bridge. This pins the host-side half of the
+// fix for the whole-map write path: a topicPatch request has to land on patchTopicOverrides, never on
+// PreferencesStore.set, and malformed payloads must degrade to an empty delta instead of throwing.
+test('topicPatch requests reach patchTopicOverrides and never the whole-map preferences branch', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-ctx-topicpatch-'));
+  try {
+    const store = new PreferencesStore(join(dir, 'preferences.json'));
+    const calls = [];
+    const origPatch = store.patchTopicOverrides.bind(store);
+    const origSet = store.set.bind(store);
+    store.patchTopicOverrides = (...args) => {
+      calls.push({ kind: 'patch', args });
+      return origPatch(...args);
+    };
+    store.set = (...args) => {
+      calls.push({ kind: 'set', args });
+      return origSet(...args);
+    };
+    await origSet.call(store, { topicOverrides: { 'c-1': { key: 'TOPIC:alpha', label: 'Alpha' } } });
+    calls.length = 0;
+
+    const sent = [];
+    const fakeConn = {
+      closed: false,
+      open: async () => {},
+      close() { this.closed = true; },
+      async command(method, params) {
+        sent.push({ method, params });
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame-1' } } };
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 's-1' };
+        if (method === 'Runtime.evaluate' && params.returnByValue) return { result: { value: { mounted: true, bridge: true } } };
+        return {};
+      },
+    };
+    let eventHandler = null;
+    const ui = new RuntimeUi({
+      snapshot: async () => ({ projects: [], conversations: [] }),
+      preferences: store,
+      source: 'void 0;',
+      profile: dir,
+      dataDir: dir,
+      discover: async () => [{
+        type: 'page',
+        url: 'https://127.0.0.1:63280/c/cccccccc-cccc-cccc-cccc-cccccccccccc',
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/1',
+      }],
+      connect: (_url, { onEvent }) => { eventHandler = onEvent; return fakeConn; },
+    });
+    await ui.tick();
+    eventHandler({
+      method: 'Runtime.executionContextCreated',
+      params: { context: { id: 7, origin: 'https://127.0.0.1:63280', auxData: { isDefault: true, frameId: 'frame-1' } } },
+    });
+
+    const ask = async (id, input) => {
+      await ui.event(fakeConn, {
+        method: 'Runtime.bindingCalled',
+        params: { name: '__agyProjectSidebarCallV1', executionContextId: 7, payload: JSON.stringify({ id, type: 'topicPatch', input }) },
+      });
+    };
+
+    await ask(21, { updates: { 'c-2': { key: 'TOPIC:beta', label: 'Beta' } }, remove: ['c-1', '', 42] });
+    assert.deepEqual(calls.map(c => c.kind), ['patch']);
+    assert.deepEqual(calls[0].args, [{ 'c-2': { key: 'TOPIC:beta', label: 'Beta' } }, { remove: ['c-1'] }]);
+    const afterFirst = (await origPatch.call(store, {})).topicOverrides;
+    assert.deepEqual(Object.keys(afterFirst).sort(), ['c-2']);
+    assert.ok(sent.some(c => c.method === 'Runtime.evaluate' && String(c.params.expression).includes('resolve(21,')));
+
+    // malformed payloads degrade to an empty delta instead of throwing or wiping the map
+    await ask(22, null);
+    await ask(23, { updates: 'nope', remove: 'nope' });
+    assert.deepEqual(calls.map(c => c.kind), ['patch', 'patch', 'patch']);
+    assert.deepEqual(calls[1].args, [{}, { remove: [] }]);
+    assert.deepEqual(calls[2].args, [{}, { remove: [] }]);
+    assert.deepEqual((await origPatch.call(store, {})).topicOverrides, afterFirst);
+    await ui.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

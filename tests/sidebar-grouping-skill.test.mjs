@@ -11,6 +11,7 @@ import {
   loadSidebarState,
   parseOverrideSpec,
   previewGrouping,
+  readInboxSummary,
   searchConversations,
   summarizeSearchFragmentation,
   validateOverrideEntry,
@@ -226,4 +227,34 @@ test('manage.py RUNTIME_ITEMS bundles skills directory and SKILL.md uses topicOv
   assert.match(skillSrc, /topicOverrides/);
   assert.match(skillSrc, /preview-grouping\.mjs apply/);
   assert.equal(/agy-rename/.test(skillSrc), false);
+});
+
+// Snooze was retired together with the inboxSnoozed field. This pins the CLI half of that: a legacy
+// bucket value must no longer produce its own output section, and such conversations have to land in
+// idle instead of silently vanishing from every bucket.
+test('readInboxSummary drops the snoozed bucket and folds legacy entries into idle', () => {
+  const now = 1_800_000_000_000;
+  const state = {
+    nowMs: now,
+    conversations: [
+      { id: 'a1', title: 'active work', bucket: 'active', updatedAtMs: now - 1000 },
+      { id: 'i1', title: 'awaiting triage', bucket: 'inbox', updatedAtMs: now - 2000 },
+      { id: 's1', title: 'legacy snoozed', bucket: 'snoozed', snoozedUntilMs: now + 7_200_000, isWoke: true, updatedAtMs: now - 3000 },
+      { id: 'd1', title: 'settled', bucket: 'idle', updatedAtMs: now - 4000 },
+    ],
+  };
+  const summary = readInboxSummary(state, { includeIdle: true });
+
+  assert.equal(Object.prototype.hasOwnProperty.call(summary, 'snoozed'), false);
+  assert.deepEqual(Object.keys(summary.counts).sort(), ['active', 'idle', 'inbox', 'topics']);
+  assert.deepEqual(summary.counts, { active: 1, inbox: 1, idle: 2, topics: 0 });
+
+  const rows = [...summary.active, ...summary.inbox, ...summary.idle];
+  assert.equal(rows.length, 4);
+  assert.equal(rows.every(r => !('isWoke' in r) && !('snoozedUntilMs' in r)), true);
+  assert.equal(summary.idle.some(r => r.id === 's1'), true);
+
+  const withoutIdle = readInboxSummary(state);
+  assert.deepEqual(Object.keys(withoutIdle).sort(), Object.keys(summary).sort().filter(k => k !== 'idle'));
+  assert.deepEqual(withoutIdle.counts, summary.counts);
 });
