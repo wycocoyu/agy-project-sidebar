@@ -1,8 +1,8 @@
 {
   "name": "agy-project-sidebar",
   "displayName": "AGY Project Sidebar",
-  "version": "0.2.0",
-  "description": "Adds a Topics dimension plus ordered multi-select Group By, group-level sticky status, and Inbox actions to Antigravity's official Display Options menu, with zero extra sidebar chrome and zero app-bundle edits.",
+  "version": "0.3.0",
+  "description": "Adds a Topics dimension with ordered multi-select Group By, right-click topic assignment, group-level sticky status, and Inbox actions to Antigravity's native menus, with zero extra sidebar chrome and zero app-bundle edits.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "wycocoyu",
@@ -15,8 +15,8 @@
   },
   "suggestedPrompts": [
     "Group Antigravity conversations by Topics",
-    "Show every thread in one Topic across projects",
-    "Read my sidebar inbox and bundle related sessions into a Topic",
+    "Move a conversation into a topic from its right-click menu",
+    "Read my sidebar inbox and bundle related sessions into a topic",
     "Check agy-project-sidebar sidecar status and CDP attachment"
   ]
 }

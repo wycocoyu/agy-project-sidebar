@@ -1,0 +1,484 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { PreferencesStore } from '../compat/preferences.mjs';
+import { RuntimeUi } from '../compat/runtime-ui.mjs';
+
+const require = createRequire(import.meta.url);
+
+const topicApi = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+const {
+  buildTopicMenuItems,
+  resolveTopicSlug,
+  sortTopicsByRecency,
+  transitionTopicNaming,
+  topicEffectToPatch,
+  PENDING_TOPIC_KEY,
+} = topicApi;
+
+// Round 2 criterion 7: a context-menu move changes Topic group membership, which is the easiest way
+// to break the group-level stickiness shipped in PR #22. These cases drive the real clustering and
+// anchor functions, so they hold regardless of which UI entry point wrote topicOverrides.
+test('Moving conversations between topics recomputes stickiness instead of trusting stale membership', () => {
+  const {
+    assignRequirements,
+    buildReqClusters,
+    reconcileGroupIdleAtMs,
+    classifyInboxConversation,
+    buildVirtualItemsForDims,
+  } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+
+  const hr = 3600_000;
+  const now = 1_800_000_000_000;
+  const inbox = { enabled: true, enabledAtMs: now - 60 * hr, autoRetireHours: 24, settled: {}, followUp: {}, snoozed: {} };
+  const mk = (id, statusGroup, ageMs) => ({
+    id, title: `plain chat ${id}`, statusGroup, isUnread: false, updatedAtMs: now - ageMs, projectKey: 'p1',
+  });
+  const rows = [
+    mk('r-run', 'in_progress', 5 * 60_000),
+    mk('r-done', 'idle', 2 * hr),
+    mk('b-old', 'idle', 40 * hr),
+    mk('b-new', 'idle', 2 * hr),
+  ];
+  const topic = (key, label) => ({ key: `TOPIC:${key}`, label });
+  const base = {
+    'r-run': topic('alpha', 'Alpha'),
+    'r-done': topic('alpha', 'Alpha'),
+    'b-old': topic('beta', 'Beta'),
+    'b-new': topic('beta', 'Beta'),
+  };
+
+  const clusterize = overrides => {
+    const scoped = assignRequirements(rows, { topicOverrides: overrides, explicitTopicsOnly: false });
+    const { clusters, standaloneRows } = buildReqClusters(scoped, 'last_updated');
+    return { clusters, standaloneRows, byKey: Object.fromEntries(clusters.map(c => [c.reqKey, c])) };
+  };
+  const asGroups = clusters => clusters.map(c => ({ topicKey: c.reqKey, allIdle: c.highestStatus === 'idle' }));
+
+  // 1) a finished member moved out of a running group stops being held, and the group it left
+  //    stops reporting a hold for it
+  const before = clusterize(base);
+  assert.deepEqual(before.byKey['TOPIC:alpha'].heldDoneIds, ['r-done']);
+  assert.equal(before.byKey['TOPIC:beta'].highestStatus, 'idle');
+
+  const movedOut = clusterize({ ...base, 'r-done': topic('beta', 'Beta') });
+  assert.deepEqual(movedOut.byKey['TOPIC:alpha'].heldDoneIds, []);
+  assert.equal(movedOut.byKey['TOPIC:alpha'].highestStatus, 'in_progress');
+  assert.equal(movedOut.byKey['TOPIC:beta'].highestStatus, 'idle');
+  assert.deepEqual(movedOut.byKey['TOPIC:beta'].items.map(i => i.id).sort(), ['b-new', 'b-old', 'r-done']);
+  assert.equal(classifyInboxConversation(mk('r-done', 'idle', 2 * hr), inbox, now, null).bucket, 'inbox');
+
+  // 2) a running conversation moved into an all-idle group lifts the whole group: every idle member
+  //    becomes held, that group's idle anchor is dropped, and the group it left gains a fresh anchor
+  const seeded = { 'TOPIC:beta': now - 3 * hr, 'TOPIC:zeta': now - 9 * hr };
+  const lifted = clusterize({ ...base, 'r-run': topic('beta', 'Beta') });
+  assert.equal(lifted.byKey['TOPIC:beta'].highestStatus, 'in_progress');
+  assert.deepEqual(lifted.byKey['TOPIC:beta'].heldDoneIds.slice().sort(), ['b-new', 'b-old']);
+  assert.equal(lifted.byKey['TOPIC:alpha'].highestStatus, 'idle');
+
+  const anchors = reconcileGroupIdleAtMs(asGroups(lifted.clusters), seeded, now);
+  assert.equal(Object.prototype.hasOwnProperty.call(anchors, 'TOPIC:beta'), false);
+  assert.equal(anchors['TOPIC:alpha'], now);
+  assert.equal(anchors['TOPIC:zeta'], seeded['TOPIC:zeta']);
+  assert.deepEqual(seeded, { 'TOPIC:beta': now - 3 * hr, 'TOPIC:zeta': now - 9 * hr });
+
+  // 3) hold wins over the group exit anchor, so a lifted member is never parked by a stale stamp
+  const heldOld = classifyInboxConversation(mk('b-old', 'idle', 40 * hr), inbox, now, {
+    heldDone: true,
+    groupIdleAtMs: now - 3 * hr,
+  });
+  assert.equal(heldOld.bucket, 'active');
+  assert.equal(heldOld.reason, 'topic_held');
+
+  // 4) the lifted layout puts the whole group under In Progress and returns the stranded member to Inbox
+  const layout = buildVirtualItemsForDims(rows, ['status', 'topic'], {
+    inbox, nowMs: now, topicOverrides: { ...base, 'r-run': topic('beta', 'Beta') }, groupIdleAtMs: seeded,
+  });
+  const betaHeader = layout.find(x => x._agyKind === 'req-header' && x.id.includes('TOPIC:beta'));
+  assert.ok(betaHeader);
+  assert.equal(betaHeader._agyHeldDone, 2);
+  assert.equal(betaHeader.id.includes('status:in_progress'), true);
+  assert.equal(layout.find(x => x.id === 'header-inbox').count, 1);
+  assert.equal(layout.some(x => x.type === 'row' && x.cascadeId === 'r-done' && x.groupId === 'inbox'), true);
+  assert.equal(layout.some(x => x.type === 'row' && x.cascadeId === 'b-old' && x.groupId === 'status-idle'), false);
+
+  // 5) removing a conversation from its topic makes it standalone, and it is never held
+  const removed = clusterize(Object.fromEntries(Object.entries(base).filter(([id]) => id !== 'r-done')));
+  assert.deepEqual(removed.standaloneRows.map(c => c.id), ['r-done']);
+  assert.deepEqual(removed.byKey['TOPIC:alpha'].heldDoneIds, []);
+  assert.equal(reconcileGroupIdleAtMs(asGroups(removed.clusters), seeded, now), seeded);
+
+  // 6) a topic whose members have all moved away keeps its anchor: nothing re-derives it, and no
+  //    other group's anchor is touched (PR #22 documented this as a bounded, LRU-capped leftover)
+  const emptied = clusterize(Object.fromEntries(Object.entries(base).filter(([id]) => !id.startsWith('b-'))));
+  const afterEmpty = reconcileGroupIdleAtMs(asGroups(emptied.clusters), seeded, now);
+  assert.equal(Object.prototype.hasOwnProperty.call(afterEmpty, 'TOPIC:beta'), true);
+  assert.equal(afterEmpty['TOPIC:beta'], seeded['TOPIC:beta']);
+  assert.equal(afterEmpty['TOPIC:zeta'], seeded['TOPIC:zeta']);
+  assert.equal(emptied.clusters.some(c => c.reqKey === 'TOPIC:beta'), false);
+});
+
+// Round 2 criteria 3 and 6 at the storage seam: the row menu must be only another entry point into
+// the one existing source of truth, and "remove from topic" must reach the same disk state the CLI
+// clear/dissolve already produces.
+test('Row-menu writes stay inside topicOverrides and removal means the entry is gone', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-ctx-'));
+  try {
+    const prefsPath = join(dir, 'preferences.json');
+    const store = new PreferencesStore(prefsPath);
+    const seed = await store.set({
+      topicOverrides: {
+        'c-1': { key: 'TOPIC:alpha', label: 'Alpha' },
+        'c-2': { key: 'TOPIC:beta', label: 'Beta' },
+        'c-3': { key: 'TOPIC:beta', label: 'Beta' },
+      },
+      groupByDimensions: ['status', 'topic'],
+      groupIdleAtMs: { 'TOPIC:beta': 111 },
+    });
+    const seedDisk = JSON.parse(readFileSync(prefsPath, 'utf8'));
+    const seedTopKeys = Object.keys(seedDisk).sort();
+
+    // 1) "move to topic" rewrites only that conversation's entry
+    const moved = await store.patchTopicOverrides({ 'c-2': { key: 'TOPIC:alpha', label: 'Alpha' } });
+    assert.deepEqual(moved.topicOverrides['c-2'], { key: 'TOPIC:alpha', label: 'Alpha' });
+    assert.deepEqual(moved.topicOverrides['c-1'], seed.topicOverrides['c-1']);
+    assert.deepEqual(moved.topicOverrides['c-3'], seed.topicOverrides['c-3']);
+
+    // 2) "remove from topic" deletes the entry; an empty object left in its place would be a second
+    //    representation of "ungrouped" and the sticky layer would still see a group key
+    const removed = await store.patchTopicOverrides({}, { remove: ['c-3'] });
+    assert.equal(Object.prototype.hasOwnProperty.call(removed.topicOverrides, 'c-3'), false);
+    const nulled = await store.patchTopicOverrides({ 'c-1': null });
+    assert.equal(Object.prototype.hasOwnProperty.call(nulled.topicOverrides, 'c-1'), false);
+    assert.deepEqual(nulled.topicOverrides, { 'c-2': { key: 'TOPIC:alpha', label: 'Alpha' } });
+    assert.deepEqual(Object.keys(nulled.topicOverrides).sort(), ['c-2']);
+
+    // 3) the trap this pins: an empty override is dropped by the trust boundary, so a UI that used
+    //    { key: '', label: '' } to mean "remove" would silently keep the conversation in its group
+    const added = await store.patchTopicOverrides({ 'c-9': { key: 'TOPIC:keep', label: 'Keep' } });
+    const blankAttempt = await store.patchTopicOverrides({ 'c-9': { key: '', label: '' } });
+    assert.deepEqual(blankAttempt.topicOverrides, added.topicOverrides);
+    assert.deepEqual(blankAttempt.topicOverrides['c-9'], { key: 'TOPIC:keep', label: 'Keep' });
+
+    // 4) INBOX is a distinct persisted meaning, not the ungrouped state
+    const pinned = await store.patchTopicOverrides({ 'c-9': { key: 'INBOX', label: '' } });
+    assert.deepEqual(pinned.topicOverrides['c-9'], { key: 'INBOX', label: '' });
+
+    // 5) zero new storage: every write above left the other preferences and the key set untouched
+    const finalDisk = JSON.parse(readFileSync(prefsPath, 'utf8'));
+    assert.deepEqual(Object.keys(finalDisk).sort(), seedTopKeys);
+    assert.deepEqual(finalDisk.topicOverrides, pinned.topicOverrides);
+    assert.deepEqual(finalDisk.groupByDimensions, ['status', 'topic']);
+    assert.deepEqual(finalDisk.groupIdleAtMs, { 'TOPIC:beta': 111 });
+    for (const key of ['topicLastUsedMs', 'topicOrder', 'topicPinned', 'requirementOverrides']) {
+      assert.equal(Object.prototype.hasOwnProperty.call(finalDisk, key), false);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Why the row-menu write must be patch-shaped:
+// entry written as a whole map silently drops whatever another writer (second window, or the CLI
+// apply) added after the caller read its base. patchTopicOverrides re-reads inside the serial queue.
+test('Whole-map preference writes clobber concurrent topic entries while patch writes merge', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-ctx-race-'));
+  try {
+    const store = new PreferencesStore(join(dir, 'preferences.json'));
+    await store.set({ topicOverrides: { a: { key: 'TOPIC:alpha', label: 'Alpha' } } });
+
+    // a UI read taken before another writer added "b", then written back as a whole map
+    const staleBase = (await store.get()).topicOverrides;
+    await store.patchTopicOverrides({ b: { key: 'TOPIC:beta', label: 'Beta' } });
+    const clobbered = await store.set({ topicOverrides: { ...staleBase, c: { key: 'TOPIC:gamma', label: 'Gamma' } } });
+    assert.equal(Object.prototype.hasOwnProperty.call(clobbered.topicOverrides, 'b'), false);
+    assert.deepEqual(Object.keys(clobbered.topicOverrides).sort(), ['a', 'c']);
+
+    // the patch-shaped path keeps entries it has never seen
+    await store.patchTopicOverrides({ e: { key: 'TOPIC:epsilon', label: 'Epsilon' } });
+    const merged = await store.patchTopicOverrides({ d: { key: 'TOPIC:delta', label: 'Delta' } }, { remove: ['a'] });
+    assert.deepEqual(merged.topicOverrides.e, { key: 'TOPIC:epsilon', label: 'Epsilon' });
+    assert.deepEqual(merged.topicOverrides.c, { key: 'TOPIC:gamma', label: 'Gamma' });
+    assert.deepEqual(Object.keys(merged.topicOverrides).sort(), ['c', 'd', 'e']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Stated as an invariant rather than a race window (R2): patch-shaped writes converge to the same
+// terminal map regardless of the order two writers land in, and a remove really disappears.
+test('Patched topic writes converge regardless of the order two writers land in', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-ctx-merge-'));
+  try {
+    const runInOrder = async order => {
+      const store = new PreferencesStore(join(dir, `preferences-${order}.json`));
+      await store.set({ topicOverrides: { a: { key: 'TOPIC:alpha', label: 'Alpha' }, b: { key: 'TOPIC:beta', label: 'Beta' } } });
+      const dropB = () => store.patchTopicOverrides({ c: { key: 'TOPIC:gamma', label: 'Gamma' } }, { remove: ['b'] });
+      const dropA = () => store.patchTopicOverrides({ d: { key: 'TOPIC:delta', label: 'Delta' } }, { remove: ['a'] });
+      if (order === 0) {
+        await dropB();
+        await dropA();
+      } else {
+        await dropA();
+        await dropB();
+      }
+      return (await store.get()).topicOverrides;
+    };
+
+    const forward = await runInOrder(0);
+    const reversed = await runInOrder(1);
+    assert.deepEqual(Object.keys(forward).sort(), ['c', 'd']);
+    assert.deepEqual(forward, reversed);
+    assert.equal(Object.prototype.hasOwnProperty.call(forward, 'a'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(forward, 'b'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The row menu must reach the store through the delta bridge. This pins the host-side half of the
+// fix for the whole-map write path: a topicPatch request has to land on patchTopicOverrides, never on
+// PreferencesStore.set, and malformed payloads must degrade to an empty delta instead of throwing.
+test('topicPatch requests reach patchTopicOverrides and never the whole-map preferences branch', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-ctx-topicpatch-'));
+  try {
+    const store = new PreferencesStore(join(dir, 'preferences.json'));
+    const calls = [];
+    const origPatch = store.patchTopicOverrides.bind(store);
+    const origSet = store.set.bind(store);
+    store.patchTopicOverrides = (...args) => {
+      calls.push({ kind: 'patch', args });
+      return origPatch(...args);
+    };
+    store.set = (...args) => {
+      calls.push({ kind: 'set', args });
+      return origSet(...args);
+    };
+    await origSet.call(store, { topicOverrides: { 'c-1': { key: 'TOPIC:alpha', label: 'Alpha' } } });
+    calls.length = 0;
+
+    const sent = [];
+    const fakeConn = {
+      closed: false,
+      open: async () => {},
+      close() { this.closed = true; },
+      async command(method, params) {
+        sent.push({ method, params });
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame-1' } } };
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 's-1' };
+        if (method === 'Runtime.evaluate' && params.returnByValue) return { result: { value: { mounted: true, bridge: true } } };
+        return {};
+      },
+    };
+    let eventHandler = null;
+    const ui = new RuntimeUi({
+      snapshot: async () => ({ projects: [], conversations: [] }),
+      preferences: store,
+      source: 'void 0;',
+      profile: dir,
+      dataDir: dir,
+      discover: async () => [{
+        type: 'page',
+        url: 'https://127.0.0.1:63280/c/cccccccc-cccc-cccc-cccc-cccccccccccc',
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/1',
+      }],
+      connect: (_url, { onEvent }) => { eventHandler = onEvent; return fakeConn; },
+    });
+    await ui.tick();
+    eventHandler({
+      method: 'Runtime.executionContextCreated',
+      params: { context: { id: 7, origin: 'https://127.0.0.1:63280', auxData: { isDefault: true, frameId: 'frame-1' } } },
+    });
+
+    const ask = async (id, input) => {
+      await ui.event(fakeConn, {
+        method: 'Runtime.bindingCalled',
+        params: { name: '__agyProjectSidebarCallV1', executionContextId: 7, payload: JSON.stringify({ id, type: 'topicPatch', input }) },
+      });
+    };
+
+    await ask(21, { updates: { 'c-2': { key: 'TOPIC:beta', label: 'Beta' } }, remove: ['c-1', '', 42] });
+    assert.deepEqual(calls.map(c => c.kind), ['patch']);
+    assert.deepEqual(calls[0].args, [{ 'c-2': { key: 'TOPIC:beta', label: 'Beta' } }, { remove: ['c-1'] }]);
+    const afterFirst = (await origPatch.call(store, {})).topicOverrides;
+    assert.deepEqual(Object.keys(afterFirst).sort(), ['c-2']);
+    assert.ok(sent.some(c => c.method === 'Runtime.evaluate' && String(c.params.expression).includes('resolve(21,')));
+
+    // malformed payloads degrade to an empty delta instead of throwing or wiping the map
+    await ask(22, null);
+    await ask(23, { updates: 'nope', remove: 'nope' });
+    assert.deepEqual(calls.map(c => c.kind), ['patch', 'patch', 'patch']);
+    assert.deepEqual(calls[1].args, [{}, { remove: [] }]);
+    assert.deepEqual(calls[2].args, [{}, { remove: [] }]);
+    assert.deepEqual((await origPatch.call(store, {})).topicOverrides, afterFirst);
+    await ui.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Criterion 1 and 2: the injected entries follow the native testid family, and each visibility rule
+// (D22/D23/D24) is decided inside the pure builder rather than in the render layer.
+test('Topic context menu keeps the native testid family and the agreed visibility rules', () => {
+  const widgetSrc = readFileSync(new URL('../compat/sidebar-widget.cjs', import.meta.url), 'utf8');
+
+  // naming family is a DOM constant contract with no runtime seam, so it is checked verbatim
+  const family = {
+    CTX_NEW_TOPIC_TESTID: 'conversation-new-topic-menu-item',
+    CTX_MOVE_TOPIC_TESTID: 'conversation-move-topic-submenu',
+    CTX_REMOVE_TOPIC_TESTID: 'conversation-remove-topic-menu-item',
+    CTX_MOVE_MORE_TESTID: 'conversation-move-topic-more-menu-item',
+  };
+  for (const [name, value] of Object.entries(family)) {
+    assert.equal(widgetSrc.includes(`const ${name} = '${value}';`), true, `${name} left the conversation-<action>-menu-item family`);
+  }
+  assert.equal(/const CTX_[A-Z_]* = '(?!conversation-)/.test(widgetSrc), false);
+
+  const topic = (n, ms) => ({ key: `TOPIC:${n}`, label: n, lastModifiedMs: ms });
+  const many = Array.from({ length: 9 }, (_, i) => topic(`t${i}`, (i + 1) * 1000));
+
+  // no topic at all: only "new topic" is offered, and there is nothing to move into
+  const empty = buildTopicMenuItems({ topics: [], groupIdleAtMs: {}, hasTopicOverride: true });
+  assert.deepEqual(empty.items, []);
+  assert.equal(empty.showNewTopic, true);
+  assert.equal(empty.showMoveSubmenu, false);
+  assert.equal(empty.showMore, false);
+  assert.equal(empty.showRemove, true);
+
+  // exactly the cap: eight rows and no overflow entry
+  const atCap = buildTopicMenuItems({ topics: many.slice(0, 8), groupIdleAtMs: {} });
+  assert.equal(atCap.items.length, 8);
+  assert.equal(atCap.showMore, false);
+  assert.equal(atCap.showMoveSubmenu, true);
+
+  // one over the cap: still eight rows, plus the overflow entry
+  const overCap = buildTopicMenuItems({ topics: many, groupIdleAtMs: {} });
+  assert.equal(overCap.items.length, 8);
+  assert.equal(overCap.showMore, true);
+
+  // every row testid is derivable from its topic key, so the menu and the DOM agree by construction
+  for (const item of overCap.items) {
+    assert.equal(item.testid, `conversation-move-topic-item-${resolveTopicSlug(item.key)}`);
+    assert.match(item.testid, /^conversation-move-topic-item-[a-z0-9]+(-[a-z0-9]+)*-[a-z0-9]+$/);
+  }
+  assert.notEqual(resolveTopicSlug('TOPIC:侧边栏话题甲'), resolveTopicSlug('TOPIC:侧边栏话题乙'));
+  assert.equal(resolveTopicSlug('TOPIC:AGY侧边栏重构'), resolveTopicSlug('TOPIC:AGY侧边栏重构'));
+  assert.equal(resolveTopicSlug(''), '');
+
+  // recency ranks by the fresher of the conversation timestamp and the group idle anchor
+  const ranked = sortTopicsByRecency([topic('stale', 100), topic('held', 50)], { 'TOPIC:held': 900 }, 8);
+  assert.deepEqual(ranked.map(t => t.key), ['TOPIC:held', 'TOPIC:stale']);
+
+  // INBOX and the naming placeholder are never offered as move targets
+  assert.deepEqual(sortTopicsByRecency([
+    { key: 'INBOX', label: 'inbox', lastModifiedMs: 10_000 },
+    { key: PENDING_TOPIC_KEY, label: '…', lastModifiedMs: 10_000 },
+    { key: 'TOPIC:real', label: 'real', lastModifiedMs: 1 },
+  ], {}, 8).map(t => t.key), ['TOPIC:real']);
+
+  // D24: "remove from topic" keys off the persisted override, not off the mere existence of topics
+  assert.equal(buildTopicMenuItems({ topics: [topic('a', 1)], groupIdleAtMs: {}, hasTopicOverride: false }).showRemove, false);  assert.equal(buildTopicMenuItems({ topics: [topic('a', 1)], groupIdleAtMs: {} }).showRemove, false);
+
+  assert.equal(buildTopicMenuItems({ topics: [topic('a', 1)], groupIdleAtMs: {}, hasTopicOverride: true, alreadyUnassigned: true }).showRemove, false);
+});
+
+// Criterion 5 plus the D28 gate: the inline naming flow is a state machine, and no state of it may put
+// the placeholder topic on disk — provisional and revert both translate into an empty patch.
+test('Inline topic naming never persists the placeholder and only commits a real topic key', () => {
+  const entered = transitionTopicNaming(null, { type: 'enter', convId: 'c-1', previousEntry: { key: 'TOPIC:old', label: 'old' } });
+  assert.equal(entered.state.phase, 'naming');
+  assert.equal(entered.effect.type, 'provisional');
+  assert.deepEqual(topicEffectToPatch(entered.effect), { updates: {}, remove: [] });
+  assert.deepEqual(transitionTopicNaming(null, { type: 'enter', convId: '' }), { state: null, effect: null });
+
+  const drafted = transitionTopicNaming(entered.state, { type: 'draft', value: '  两个   空格  ' });
+  assert.equal(drafted.state.draft, '两个 空格');
+  assert.equal(drafted.effect, null);
+
+  const blankState = { ...entered.state, draft: '   ' };
+  const blank = transitionTopicNaming(blankState, { type: 'commit', topics: [] });
+  assert.equal(blank.state, blankState);
+  assert.equal(blank.effect, null);
+
+  const reserved = transitionTopicNaming({ ...entered.state, draft: 'inbox' }, { type: 'commit', topics: [] });
+  assert.equal(reserved.effect, null);
+
+  const created = transitionTopicNaming(drafted.state, { type: 'commit', topics: [{ key: 'TOPIC:other', label: 'Other' }] });
+  assert.equal(created.state, null);
+  assert.deepEqual(topicEffectToPatch(created.effect), { updates: { 'c-1': { key: 'TOPIC:两个 空格', label: '两个 空格' } }, remove: [] });
+  assert.equal(created.effect.merged, false);
+
+  const merged = transitionTopicNaming({ ...entered.state, draft: 'AGY侧边栏重构' }, {
+    type: 'commit',
+    topics: [{ key: 'TOPIC:agy侧边栏重构', label: 'AGY侧边栏重构' }],
+  });
+  assert.equal(merged.effect.merged, true);
+  assert.equal(merged.effect.key, 'TOPIC:agy侧边栏重构');
+
+  const cancelled = transitionTopicNaming(entered.state, { type: 'cancel' });
+  assert.equal(cancelled.state, null);
+  assert.deepEqual(topicEffectToPatch(cancelled.effect), { updates: {}, remove: [] });
+
+  // unassign and undo reach the delete path instead of an empty-object override
+  assert.deepEqual(topicEffectToPatch({ type: 'unassign', convId: 'c-9' }), { updates: {}, remove: ['c-9'] });
+  assert.deepEqual(topicEffectToPatch({ type: 'restore', convId: 'c-9', entry: { key: 'TOPIC:back', label: 'back' } }), {
+    updates: { 'c-9': { key: 'TOPIC:back', label: 'back' } },
+    remove: [],
+  });
+  assert.deepEqual(topicEffectToPatch({ type: 'restore', convId: 'c-9' }), { updates: {}, remove: ['c-9'] });
+  assert.equal(topicEffectToPatch({ type: 'assign' }), null);
+  assert.equal(topicEffectToPatch({ type: 'bogus', convId: 'c-1' }), null);
+
+  // the reserved inbox word is refused, and any other accepted name is stored under the TOPIC: prefix
+  assert.equal(transitionTopicNaming({ ...entered.state, draft: 'INBOX' }, { type: 'commit', topics: [] }).effect, null);
+  const prefixed = transitionTopicNaming({ ...entered.state, draft: 'TOPIC:已存在前缀' }, { type: 'commit', topics: [] });
+  assert.equal(prefixed.effect.key, 'TOPIC:TOPIC:已存在前缀');
+  assert.equal(prefixed.effect.key === PENDING_TOPIC_KEY, false);
+});
+
+// Standing defence for the class of residue that `rg -i snooze` cannot see: a copy key whose feature
+// is gone, or a key that only the fallback table knows about, stays green forever unless reachability
+// is asserted. Every published key must have at least one render-site consumer.
+test('Every i18n copy key is consumed at a render site', () => {
+  const i18nSrc = readFileSync(new URL('../compat/i18n.cjs', import.meta.url), 'utf8');
+  const createI18n = require('../compat/i18n.cjs');
+  const zh = createI18n('zh-CN');
+  const keys = Object.keys(zh).filter(k => k !== 'labels');
+
+  const sources = [
+    '../compat/sidebar-widget.cjs',
+    '../compat/runtime-ui.mjs',
+    '../compat/preferences.mjs',
+    '../sidecars/panel/main.mjs',
+    '../sidecars/panel/collector.mjs',
+    '../sidecars/panel/panel-page.mjs',
+    '../skills/agy-sidebar-grouping/scripts/preview-grouping.mjs',
+  ].map(spec => readFileSync(new URL(spec, import.meta.url), 'utf8')).join('\n');
+
+  assert.equal(keys.length >= 40, true);
+  for (const key of keys) {
+    assert.equal(
+      new RegExp(`\\bt\\.${key}\\b`).test(sources),
+      true,
+      `i18n key ${key} has no t.${key} consumer: dead copy left behind by a removed feature`,
+    );
+  }
+});
+
+// The whole-map write path is gone: topic changes reach the host only through the topicPatch bridge,
+// and the "bridge missing" branch is surfaced instead of silently falling back to a clobbering write.
+test('Renderer topic writes go through the bridge and never fall back to a whole-map write', () => {
+  const widgetSrc = readFileSync(new URL('../compat/sidebar-widget.cjs', import.meta.url), 'utf8');
+
+  assert.equal(widgetSrc.includes('updatePrefs({ topicOverrides'), false);
+  assert.equal(widgetSrc.includes('setPreferences({ topicOverrides'), false);
+  assert.equal(widgetSrc.includes('host.patchTopics(patch)'), true);
+  assert.equal(widgetSrc.includes('typeof host?.patchTopics !=='), true);
+  assert.equal(widgetSrc.includes('t.ctxBridgeUnavailable'), true);
+
+  // and no code path keeps a stale whole-map snapshot around to write back later
+  assert.equal(/topicOverrides:\s*next\b/.test(widgetSrc), false);
+});

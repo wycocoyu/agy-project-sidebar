@@ -52,6 +52,20 @@ titles, SQLite DB, `.pbtxt` files, or `last_modified_time`.
   when the whole group turns idle. Say so before bundling sessions the user still
   expects to see individually.
 
+## Row Menu vs This CLI
+
+Sidebar rows now carry topic actions in their native context menu: `New topic & assign`,
+`Move to topic` (recency-sorted, 8 entries plus `More…`), and `Remove from topic`.
+
+- The menu writes the same `topicOverrides` entries this CLI writes, so the two paths are
+  interchangeable and neither adds storage.
+
+- Aggregating many sessions at once stays CLI-only (`preview-grouping.mjs apply`); the menu
+  never multi-selects.
+
+- Dissolving a topic and renaming a topic are CLI-only (`dissolve`, or re-assign with
+  `apply --topic`), because the menu has no such items.
+
 ## Script Path
 
 Installed path (created by `manage.py install`, which copies `plugin.json`, `assets`,

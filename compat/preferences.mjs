@@ -19,7 +19,6 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   inboxAutoRetireHours: 24,
   inboxSettled: Object.freeze({}),
   inboxFollowUp: Object.freeze({}),
-  inboxSnoozed: Object.freeze({}),
   explicitTopicsOnly: true,
   topicOverrides: Object.freeze({}),
   groupIdleAtMs: Object.freeze({}),
@@ -56,14 +55,6 @@ function parseSettledEntry(val) {
   const out = { atMs, updatedMs };
   if (val.settledMarkedUnread === true) out.settledMarkedUnread = true;
   return out;
-}
-
-function parseSnoozedEntry(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return null;
-  const untilMs = toNonNegInt(val.untilMs, 0);
-  const setAtMs = toNonNegInt(val.setAtMs, 0);
-  if (untilMs <= 0 || setAtMs <= 0) return null;
-  return { untilMs, setAtMs, updatedMs: toNonNegInt(val.updatedMs, 0) };
 }
 
 function parseIdleAtMs(val) {
@@ -145,9 +136,6 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     return ts > 0 ? ts : null;
   }, v => v, 500);
 
-  const rawSnoozed = 'inboxSnoozed' in raw ? raw.inboxSnoozed : base.inboxSnoozed;
-  const inboxSnoozed = sanitizeIdMap(rawSnoozed, parseSnoozedEntry, v => v.setAtMs, 500);
-
   const explicitTopicsOnly = typeof raw.explicitTopicsOnly === 'boolean'
     ? raw.explicitTopicsOnly
     : (typeof base.explicitTopicsOnly === 'boolean' ? base.explicitTopicsOnly : DEFAULT_PREFERENCES.explicitTopicsOnly);
@@ -173,7 +161,6 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     inboxAutoRetireHours,
     inboxSettled,
     inboxFollowUp,
-    inboxSnoozed,
     explicitTopicsOnly,
     topicOverrides,
     groupIdleAtMs,
@@ -252,14 +239,11 @@ export class PreferencesStore {
     unsettle = [],
     followUp = {},
     unfollowUp = [],
-    snooze = {},
-    unsnooze = [],
   } = {}) {
     const run = this.queue.then(async () => {
       const current = await this.get();
       const nextSettled = { ...(current.inboxSettled || {}) };
       const nextFollow = { ...(current.inboxFollowUp || {}) };
-      const nextSnoozed = { ...(current.inboxSnoozed || {}) };
 
       for (const id of Array.isArray(unsettle) ? unsettle : []) {
         if (typeof id === 'string' && id) delete nextSettled[id];
@@ -283,22 +267,10 @@ export class PreferencesStore {
         }
       }
 
-      for (const id of Array.isArray(unsnooze) ? unsnooze : []) {
-        if (typeof id === 'string' && id) delete nextSnoozed[id];
-      }
-      if (snooze && typeof snooze === 'object' && !Array.isArray(snooze)) {
-        for (const [id, entry] of Object.entries(snooze)) {
-          if (typeof id !== 'string' || !id || id.length > 128) continue;
-          const parsed = parseSnoozedEntry(entry);
-          if (parsed) nextSnoozed[id] = parsed;
-        }
-      }
-
       const merged = normalizePreferences({
         ...current,
         inboxSettled: nextSettled,
         inboxFollowUp: nextFollow,
-        inboxSnoozed: nextSnoozed,
       }, current);
       await atomicWriteJson(this.file, merged);
       return merged;
