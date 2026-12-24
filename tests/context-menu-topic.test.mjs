@@ -529,6 +529,8 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
   const orig = {
     window: globalThis.window,
     document: globalThis.document,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
     observer: globalThis.MutationObserver,
     raf: globalThis.requestAnimationFrame,
     interval: globalThis.setInterval,
@@ -536,7 +538,16 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
     warn: console.warn,
   };
   const warns = [];
+  const patches = [];
   let moCallback = null;
+  class FakeEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      Object.assign(this, init);
+    }
+    preventDefault() {}
+    stopPropagation() {}
+  }
 
   const matches = (node, selector) => selector.split(',').map(part => part.trim()).some(part => {
     const attrs = [...part.matchAll(/\[([a-z-]+)="([^"]+)"\]/g)];
@@ -665,11 +676,14 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
         },
       }),
       setPreferences: async patch => patch,
+      patchTopics: async input => { patches.push(input); return {}; },
     },
   };
   win.window = win;
   win.top = win;
 
+  globalThis.KeyboardEvent = FakeEvent;
+  globalThis.MouseEvent = FakeEvent;
   globalThis.window = win;
   globalThis.document = doc;
   globalThis.MutationObserver = class { constructor(cb) { moCallback = cb; } observe() {} disconnect() {} };
@@ -687,6 +701,12 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
     const warnsBefore = warns.length;
     win.emit('pointerdown', { target: kebab });
     moCallback?.();
+
+    const diagAfterOpen = win.__agyProjectSidebarDiag();
+    assert.equal(diagAfterOpen.contextConvId, 'conv-ctx-1');
+    assert.equal(diagAfterOpen.bridgeAvailable, true);
+    assert.equal(diagAfterOpen.lastError ?? null, null);
+    assert.equal(diagAfterOpen.injected >= 1, true, `diag reported ${diagAfterOpen.injected} injections`);
 
     const injected = menu.querySelectorAll('[data-agy-ctx="true"]');
     const ids = injected.map(n => n.getAttribute('data-testid'));
@@ -711,10 +731,40 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
       0,
       `unexpected warns: ${warns.slice(warnsBefore).join(' | ')}`,
     );
+
+    // let any timer the click scheduled (toast auto-dismiss) fire while the harness is still live
+    await new Promise(resolve => setTimeout(resolve, 40));
+
+    // activating "new topic and assign" enters the naming phase without touching the store (D28)
+    const newTopicItem = menu.querySelector('[data-testid="conversation-new-topic-menu-item"]');
+    for (const fn of newTopicItem.listeners.get('click') || []) fn({ preventDefault() {}, stopPropagation() {} });
+    assert.equal(win.__agyProjectSidebarDiag().topicNamingPhase, 'naming');
+    assert.deepEqual(patches, []);
+
+    // disposal must remove every injected node and drop the diagnostic hook
+    win.__agyProjectSidebarDispose();
+    assert.equal(menu.querySelectorAll('[data-agy-ctx="true"]').length, 0);
+    assert.equal(win.__agyProjectSidebarDiag, undefined);
   } finally {
     globalThis.window?.__agyProjectSidebarDispose?.();
     globalThis.window = orig.window;
-    globalThis.document = orig.document;
+    // a widget callback can still be in flight here; keep a harmless document so late cleanup cannot
+    // crash the runner, while all real assertions above already ran against the harness document
+    globalThis.document = orig.document ?? {
+      body: null,
+      head: null,
+      documentElement: null,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {},
+      createElement: () => null,
+      createElementNS: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+    };
+    globalThis.KeyboardEvent = orig.KeyboardEvent ?? FakeEvent;
+    globalThis.MouseEvent = orig.MouseEvent ?? FakeEvent;
     globalThis.MutationObserver = orig.observer;
     globalThis.requestAnimationFrame = orig.raf;
     globalThis.setInterval = orig.interval;
