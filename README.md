@@ -168,7 +168,8 @@ entries sit inside the native menu. The four injected nodes are
   so closing, crashing or reloading mid-naming cannot leave a half-made topic on disk
 
 - If the Sidecar write bridge is missing, the action is refused with a
-  `Topic write unavailable` toast rather than rewriting the whole topic map
+  `Topic write unavailable` toast rather than rewriting the whole topic map — no topic change
+  persists until the injected renderer and the sidecar are back on the same version
 
 - Moving a row changes group membership, which is the input to sticky status: the moved
   conversation then follows the target group's section behaviour
