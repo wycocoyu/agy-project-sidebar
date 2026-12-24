@@ -302,7 +302,7 @@ export class RuntimeUi {
     owner = null,
     owns = async () => true,
     enabled = async () => true,
-    discover = (targetProfile) => discoverTargets(targetProfile),
+    discover = discoverTargets,
     connect = (url, options) => new CdpConnection(url, options),
     interval = 3000,
   }) {
@@ -341,14 +341,14 @@ export class RuntimeUi {
       const parsed = JSON.parse(await readFile(path, 'utf8'));
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
     } catch {
+      // boundary: settings.json and the guard file are optional until first write.
       return null;
     }
   }
 
-  async autoRelaunchAllowed() {
+  async autoRelaunchAllowed(settings) {
     if (typeof this.autoRelaunch === 'function') return (await this.autoRelaunch()) === true;
     if (typeof this.autoRelaunch === 'boolean') return this.autoRelaunch;
-    const settings = await this.readJsonFile(this.settingsFile);
     return settings?.autoRelaunchDebug === true;
   }
 
@@ -357,21 +357,22 @@ export class RuntimeUi {
     if (!RELAUNCH_REASONS.has(reason)) return null;
     this.relaunching = true;
     try {
-      if (!await this.autoRelaunchAllowed()) return { scheduled: false, reason: 'disabled' };
-      const guardFile = join(this.dataDir, GUARD_FILE);
-      const guard = await this.readJsonFile(guardFile);
+      const now = this.nowFn();
+      const [settings, guard] = await Promise.all([
+        this.readJsonFile(this.settingsFile),
+        this.readJsonFile(join(this.dataDir, GUARD_FILE)),
+      ]);
+      if (!await this.autoRelaunchAllowed(settings)) return { scheduled: false, reason: 'disabled' };
       const decision = relaunchDue({
         guard,
-        now: this.nowFn(),
+        now,
         cooldownMs: this.relaunchCooldownMs,
         windowMs: this.relaunchWindowMs,
         maxAttempts: this.relaunchMaxAttempts,
       });
       if (!decision.due) return { scheduled: false, reason: decision.reason, retryInMs: decision.retryInMs };
-      const settings = await this.readJsonFile(this.settingsFile);
       const script = this.manageScript || (typeof settings?.manageScript === 'string' ? settings.manageScript : '');
       if (!script) return { scheduled: false, reason: 'no-manage-script' };
-      const now = this.nowFn();
       const history = relaunchWindow(guard?.history, now, this.relaunchWindowMs);
       await mkdir(this.dataDir, { recursive: true });
       await writeFile(join(this.dataDir, GUARD_FILE), JSON.stringify({ lastAttemptAt: now, reason, history: [...history, now] }, null, 2) + '\n');
@@ -379,7 +380,7 @@ export class RuntimeUi {
         detached: true,
         stdio: 'ignore',
       });
-      child?.on?.('error', () => {});
+      child?.on?.('error', () => {}); // boundary: a failed spawn must not take the sidecar down with it.
       child?.unref?.();
       return { scheduled: true, script, cooldownMs: this.relaunchCooldownMs, hint };
     } finally {
