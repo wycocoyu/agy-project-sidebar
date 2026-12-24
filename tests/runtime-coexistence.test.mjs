@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { makeRendererSource, RuntimeUi, validTarget } from '../compat/runtime-ui.mjs';
-import { DEFAULT_PREFERENCES, PreferencesStore } from '../compat/preferences.mjs';
+import { makeRendererSource, RuntimeUi, validTarget, discoverTargets, DebugPortError, relaunchDue } from '../compat/runtime-ui.mjs';
+import { DEFAULT_PREFERENCES, PreferencesStore, VALID_DIMENSIONS } from '../compat/preferences.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -22,7 +22,8 @@ test('renderer source strictly isolates namespaces, removes custom bars, and sup
   assert.equal(src.includes('agy-req-groups-viewport'), false);
   assert.equal(src.includes('agy-req-row'), false);
   assert.equal(src.includes('__agyProjectSidebarCallV1'), true);
-  assert.equal(src.includes('agy-group-by-option-requirement'), true);
+  assert.equal(src.includes('agy-group-by-option-topic'), true);
+  assert.equal(src.includes('customize-group-by-option-'), true);
   assert.equal(src.includes('group-by-submenu-trigger'), true);
   assert.equal(src.includes('data-agy-order'), true);
   assert.equal(src.includes('buildVirtualItemsForDims'), true);
@@ -44,9 +45,9 @@ test('renderer source strictly isolates namespaces, removes custom bars, and sup
   }, 9222), false);
 
   const createI18n = require('../compat/i18n.cjs');
-  assert.equal(createI18n('zh-CN').labels.requirement, '话题');
+  assert.equal(createI18n('zh-CN').labels.topic, '话题');
   assert.equal(createI18n('zh-CN').markGroupRead, '本组全部标为已读');
-  assert.equal(createI18n('en').labels.requirement, 'Topics');
+  assert.equal(createI18n('en').labels.topic, 'Topics');
   assert.equal(createI18n('en').labels.status, 'Status');
   assert.equal(createI18n('en').markGroupRead, 'Mark group as read');
 });
@@ -69,7 +70,8 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       inboxFollowUp: {},
       inboxSnoozed: {},
       explicitTopicsOnly: true,
-      requirementOverrides: {},
+      topicOverrides: {},
+      groupIdleAtMs: {},
     });
 
     const updated = await store.set({
@@ -83,9 +85,10 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       inboxSettled: { 'c-1': { atMs: 1700000100000, updatedMs: 1700000090000 }, bad: 'nope' },
       inboxFollowUp: { 'c-2': 1700000200000, bad: -5 },
       inboxSnoozed: { 'c-3': { untilMs: 1700005000000, setAtMs: 1700000300000, updatedMs: 1700000000000 } },
+      groupIdleAtMs: { 'topic:a': 1700000400000, bad: -5, half: 1.5, future: Date.now() + 86_400_000, ['t'.repeat(320)]: 1700000400002, ['u'.repeat(321)]: 1700000400003 },
     });
     assert.equal(updated.language, 'en');
-    assert.deepEqual(updated.groupByDimensions, ['status', 'requirement']);
+    assert.deepEqual(updated.groupByDimensions, ['status', 'topic']);
     assert.deepEqual(updated.collapsedGroupKeys, ['status:idle/req:ISSUE:MUL-797', 'status:idle/req:ISSUE:Q137']);
     assert.equal(updated.showArchived, true);
     assert.equal(updated.inboxEnabledAtMs, 1700000000123);
@@ -93,6 +96,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
     assert.deepEqual(updated.inboxSettled, { 'c-1': { atMs: 1700000100000, updatedMs: 1700000090000 } });
     assert.deepEqual(updated.inboxFollowUp, { 'c-2': 1700000200000 });
     assert.deepEqual(updated.inboxSnoozed, { 'c-3': { untilMs: 1700005000000, setAtMs: 1700000300000, updatedMs: 1700000000000 } });
+    assert.deepEqual(updated.groupIdleAtMs, { 'topic:a': 1700000400000, ['t'.repeat(320)]: 1700000400002 });
 
     const cleared = await store.set({ groupByDimensions: [] });
     assert.deepEqual(cleared.groupByDimensions, []);
@@ -310,7 +314,7 @@ test('Requirement, Status + Requirement, and Requirement + Status produce distin
 
 test('Inbox Triage state machine covers watermark, read-stays-in-inbox, 24h auto-retire, follow-up, snooze, settle, and layout integration', () => {
   const widgetMount = require('../compat/sidebar-widget.cjs');
-  const { classifyInboxConversation, partitionInboxBuckets, buildVirtualItemsForDims } = widgetMount({ __unitTestOnly: true });
+  const { classifyInboxConversation, partitionInboxBuckets, buildVirtualItemsForDims, normalizeDims } = widgetMount({ __unitTestOnly: true });
 
   const hr = 3600_000;
   const t0 = 1_700_000_000_000;
@@ -427,7 +431,13 @@ test('Inbox Triage state machine covers watermark, read-stays-in-inbox, 24h auto
     const idleI = items.findIndex(x => x.id === 'header-status-idle');
 
     assert.ok(progI >= 0 && progI < inboxI && inboxI < snoozeI && snoozeI < idleI);
-    assert.equal(items[inboxI].count, 2);
+    // Topic stickiness only engages when the Topic dimension participates in the layout:
+    // read-recent shares topic ISSUE:9 with the running c-run, so a Topic layout holds it in the
+    // group instead of pulling it into Inbox, which then carries followup-old only.
+    const topicHeld = normalizeDims(dims).includes('topic');
+    assert.equal(items[inboxI].count, topicHeld ? 1 : 2);
+    assert.equal(items.some(x => x.type === 'row' && x.cascadeId === 'read-recent' && x.groupId === 'inbox'), !topicHeld);
+    assert.equal(items.some(x => x._agyKind === 'req-header' && x._agyHeldDone === 1), topicHeld);
     assert.equal(items[inboxI].isCollapsed, false);
     assert.equal(items[snoozeI].count, 1);
     assert.equal(items[snoozeI].isCollapsed, true);
@@ -578,7 +588,7 @@ test('2.35.0 additive mode yields to native single-dim/None, respects subtitleCo
     { id: 't-solo', title: '1202 | 杂项 | Issue 99 未归话题单会话', statusGroup: 'idle', updatedAtMs: nowMs - 30_000, projectKey: 'p1' },
   ], ['requirement'], {
     explicitTopicsOnly: true,
-    requirementOverrides: {
+    topicOverrides: {
       't-new': { key: 'TOPIC:侧边栏双视图', label: '侧边栏双视图' },
       't-old': { key: 'TOPIC:侧边栏双视图', label: '侧边栏双视图' },
     },
@@ -661,7 +671,7 @@ test('2.35.0 additive mode yields to native single-dim/None, respects subtitleCo
   assert.equal(matchesNativeFilter({ id: 'b', envKind: 'cloud', updatedAtMs: now - 2 * day, userInputAtMs: now - 2 * day }, null, nativeSettings.activeFilters, new Set(), now), false);
   assert.equal(matchesNativeFilter({ id: 'c', envKind: 'local', updatedAtMs: now - 10 * day, userInputAtMs: now - 10 * day }, null, nativeSettings.activeFilters, new Set(), now), false);
 
-  // 5) Sort Conversations: Last Prompt uses userInputAtMs instead of updatedAtMs + optional Inbox disabled + 3-tier requirementOverrides
+  // 5) Sort Conversations: Last Prompt uses userInputAtMs instead of updatedAtMs + optional Inbox disabled + 3-tier topicOverrides
   const sortConvs = [
     { id: 'bg-renamed', title: '1115 | 功能 | MUL-10 background rename', projectKey: 'p1', statusGroup: 'idle', isUnread: false, userInputAtMs: now - 5 * day, updatedAtMs: now - 1000 },
     { id: 'recent-prompt', title: '1115 | 功能 | MUL-20 fresh prompt', projectKey: 'p1', statusGroup: 'idle', isUnread: false, userInputAtMs: now - 60_000, updatedAtMs: now - 2 * day },
@@ -672,7 +682,7 @@ test('2.35.0 additive mode yields to native single-dim/None, respects subtitleCo
   const byLastPrompt = buildVirtualItemsForDims(sortConvs, ['status', 'requirement'], {
     sortBy: 'last_user_prompt',
     inbox: undefined,
-    requirementOverrides: { overridden: { key: 'ISSUE:COC-99', label: 'COC-99 Overridden' } },
+    topicOverrides: { overridden: { key: 'ISSUE:COC-99', label: 'COC-99 Overridden' } },
   });
   assert.equal(byLastPrompt.some(x => x.id === 'header-inbox'), false);
   assert.ok(byLastPrompt.some(x => x._agyKind === 'req-header' && x.label === 'COC-99 Overridden'));
@@ -911,5 +921,351 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     globalThis.requestAnimationFrame = origRaf;
     globalThis.setInterval = origSetInterval;
     globalThis.clearInterval = origClearInterval;
+  }
+});
+
+test('Every i18n key consumed through a count placeholder carries {n} in both dictionaries and matches widget fallbacks', () => {
+  const widgetSrc = readFileSync(new URL('../compat/sidebar-widget.cjs', import.meta.url), 'utf8');
+  const createI18n = require('../compat/i18n.cjs');
+  const dicts = [['zh-CN', createI18n('zh-CN')], ['en', createI18n('en')]];
+
+  // 1) each t.<key> handed to .replace('{n}', ...) must actually contain the placeholder,
+  // otherwise the call is a silent no-op and the rendered text loses its count.
+  const consumers = [];
+  for (let at = widgetSrc.indexOf(".replace('{n}'"); at !== -1; at = widgetSrc.indexOf(".replace('{n}'", at + 1)) {
+    const before = [...widgetSrc.slice(Math.max(0, at - 160), at).matchAll(/\bt\.([A-Za-z0-9_]+)/g)].pop();
+    assert.ok(before, `no t.<key> found before .replace('{n}') at offset ${at}`);
+    consumers.push(before[1]);
+  }
+  assert.equal(consumers.length >= 5, true);
+  for (const key of consumers) {
+    for (const [lang, dict] of dicts) {
+      assert.equal(typeof dict[key], 'string', `${lang}.${key} is read by a {n} replace but is not defined`);
+      assert.equal(dict[key].includes('{n}'), true, `${lang}.${key} is rendered via .replace('{n}') yet has no placeholder`);
+    }
+  }
+
+  // 2) widget fallback literals must equal the canonical dictionary, so a reworded key cannot
+  // leave the fallback path rendering an older phrase.
+  const fallbacks = new Map();
+  for (const match of widgetSrc.matchAll(/\braw\.(topic[A-Za-z0-9_]+)(?: \|\| raw\.[A-Za-z0-9_]+)? \|\| '([^']*)'/g)) {
+    fallbacks.set(match[1], match[2]);
+  }
+  assert.equal(fallbacks.size >= 5, true);
+  const en = dicts[1][1];
+  for (const [key, literal] of fallbacks) {
+    assert.equal(en[key], literal, `i18n en.${key} drifted from the widget fallback literal`);
+    assert.equal(typeof dicts[0][1][key], 'string', `i18n zh.${key} is missing while widget falls back to it`);
+  }
+});
+
+test('Group By anchors resolve both testid spellings and the dimension vocabulary keeps a single source', () => {
+  const widgetSrc = readFileSync(new URL('../compat/sidebar-widget.cjs', import.meta.url), 'utf8');
+  const {
+    readGroupByDimFromTestid,
+    queryGroupByOption,
+    getEffectiveDimsFromState,
+    normalizeDims,
+  } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+
+  // 1) native 2.35/2.42 spelling and the 2.43.1 customize- spelling must solve to the same dim
+  for (const dim of ['project', 'repo', 'location', 'status', 'topic']) {
+    assert.equal(readGroupByDimFromTestid(`group-by-option-${dim}`), dim);
+    assert.equal(readGroupByDimFromTestid(`customize-group-by-option-${dim}`), dim);
+  }
+  assert.equal(
+    readGroupByDimFromTestid('group-by-option-project') === readGroupByDimFromTestid('customize-group-by-option-project'),
+    true,
+  );
+  assert.equal(readGroupByDimFromTestid('agy-group-by-option-topic'), null);
+  assert.equal(readGroupByDimFromTestid('group-by-option-'), null);
+  assert.equal(readGroupByDimFromTestid(''), null);
+  assert.equal(readGroupByDimFromTestid(null), null);
+
+  // 2) the DOM lookup must offer both spellings, and hit whichever one the renderer actually mounted
+  const selectors = [];
+  const fakeRoot = mountedTestids => ({
+    querySelector(selector) {
+      selectors.push(selector);
+      const wanted = [...selector.matchAll(/\[data-testid="([^"]+)"\]/g)].map(m => m[1]);
+      const hit = mountedTestids.find(tid => wanted.includes(tid));
+      return hit ? { getAttribute: name => (name === 'data-testid' ? hit : null) } : null;
+    },
+  });
+  assert.equal(queryGroupByOption(fakeRoot(['group-by-option-status']), 'status').getAttribute('data-testid'), 'group-by-option-status');
+  assert.equal(queryGroupByOption(fakeRoot(['customize-group-by-option-status']), 'status').getAttribute('data-testid'), 'customize-group-by-option-status');
+  assert.equal(queryGroupByOption(fakeRoot([]), 'topic'), null);
+  assert.equal(queryGroupByOption(null, 'topic'), null);
+  assert.equal(selectors.length >= 3, true);
+  assert.equal(
+    selectors.every(sel => sel.includes('[data-testid="group-by-option-') && sel.includes('[data-testid="customize-group-by-option-')),
+    true,
+  );
+
+  // 3) a plugin-only dimension must survive the effective-dims path instead of being filtered away
+  const effective = getEffectiveDimsFromState({ groupByDimensions: ['status', 'topic'] }, 'status');
+  assert.equal(effective.length, 2);
+  assert.deepEqual(effective, ['status', 'topic']);
+  assert.deepEqual(normalizeDims(['status', 'requirement']), ['status', 'topic']);
+
+  // 4) the renderer must not keep a second copy of the persisted dimension vocabulary
+  const canonical = [...VALID_DIMENSIONS].sort().join(',');
+  const clones = [...widgetSrc.matchAll(/\[((?:\s*'[a-z]+'\s*,)+\s*'[a-z]+'\s*)\]/g)]
+    .map(list => [...list[1].matchAll(/'([^']+)'/g)].map(item => item[1]).sort().join(','))
+    .filter(joined => joined === canonical);
+  assert.deepEqual(clones, []);
+});
+
+test('Topic group stickiness holds finished members, moves all-idle groups atomically and spares standalone chats', () => {
+  const {
+    assignRequirements,
+    buildReqClusters,
+    classifyInboxConversation,
+    partitionInboxBuckets,
+    reconcileGroupIdleAtMs,
+    buildVirtualItemsForDims,
+  } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+
+  const hr = 3600_000;
+  const now = 1_800_000_000_000;
+  const inbox = { enabled: true, enabledAtMs: now - 60 * hr, autoRetireHours: 24, settled: {}, followUp: {}, snoozed: {} };
+  const topicOverrides = {
+    'r-run': { key: 'TOPIC:Running', label: 'Running topic' },
+    'r-done': { key: 'TOPIC:Running', label: 'Running topic' },
+    'a-old': { key: 'TOPIC:Atomic', label: 'Atomic topic' },
+    'a-new': { key: 'TOPIC:Atomic', label: 'Atomic topic' },
+  };
+  const row = (id, statusGroup, ageMs) => ({
+    id, title: `plain chat ${id}`, statusGroup, isUnread: false, updatedAtMs: now - ageMs, projectKey: 'p1',
+  });
+  const rows = [
+    row('r-run', 'in_progress', 5 * 60_000),
+    row('r-done', 'idle', 2 * hr),
+    row('a-old', 'idle', 40 * hr),
+    row('a-new', 'idle', 2 * hr),
+    row('no-topic', 'idle', 2 * hr),
+  ];
+  const byId = id => rows.find(r => r.id === id);
+
+  const scoped = assignRequirements(rows, { topicOverrides, explicitTopicsOnly: false });
+  const { clusters, standaloneRows } = buildReqClusters(scoped, 'last_updated');
+
+  // (a) a finished member of a still-running Topic group stays in the group instead of sinking to Idle
+  const running = clusters.find(c => c.items.some(i => i.id === 'r-done'));
+  assert.equal(running.highestStatus, 'in_progress');
+  assert.deepEqual(running.heldDoneIds, ['r-done']);
+  assert.equal(classifyInboxConversation(byId('r-done'), inbox, now, null).bucket, 'inbox');
+  const held = classifyInboxConversation(byId('r-done'), inbox, now, { heldDone: true });
+  assert.deepEqual(held, { bucket: 'active', reason: 'topic_held', isTopicHeld: true, anchorMs: now - 2 * hr });
+  assert.equal(partitionInboxBuckets([byId('r-done')], inbox, now, new Map([['r-done', { heldDone: true }]])).inboxEntries.length, 0);
+
+  const emptyAnchors = {};
+  assert.equal(reconcileGroupIdleAtMs([{ topicKey: running.reqKey, allIdle: false }], emptyAnchors, now), emptyAnchors);
+
+  const heldLayout = buildVirtualItemsForDims(rows, ['status', 'topic'], {
+    inbox, nowMs: now, topicOverrides, groupIdleAtMs: {},
+  });
+  const heldHeader = heldLayout.find(x => x._agyKind === 'req-header' && x._agyHeldDone > 0);
+  assert.ok(heldHeader);
+  assert.equal(heldHeader.id.includes(running.reqKey), true);
+  assert.equal(heldLayout.some(x => x.type === 'row' && x.cascadeId === 'r-done' && x.groupId === 'status-idle'), false);
+  assert.equal(heldLayout.some(x => x.type === 'row' && x.cascadeId === 'r-done' && x.groupId === 'inbox'), false);
+
+  const foldKey = heldHeader.id.replace('header-agy-req:', '');
+  const revealed = buildVirtualItemsForDims(rows, ['status', 'topic'], {
+    inbox, nowMs: now, topicOverrides, groupIdleAtMs: {}, expandedReadIdleKeys: [foldKey],
+  });
+  const revealedRow = revealed.find(x => x.type === 'row' && x.cascadeId === 'r-done');
+  assert.ok(revealedRow);
+  assert.equal(revealedRow.groupId.startsWith('agy-nested-'), true);
+
+  // (b) an all-idle group is stamped once per group, and the stamp is reused without refreshing
+  const atomic = clusters.find(c => c.items.some(i => i.id === 'a-old'));
+  assert.equal(atomic.highestStatus, 'idle');
+  assert.deepEqual(atomic.heldDoneIds, []);
+  const groups = clusters.map(c => ({ topicKey: c.reqKey, allIdle: c.highestStatus === 'idle' }));
+  const stamped = reconcileGroupIdleAtMs(groups, {}, now - 2 * hr);
+  assert.deepEqual(stamped, { [atomic.reqKey]: now - 2 * hr });
+  assert.equal(reconcileGroupIdleAtMs(groups, stamped, now), stamped);
+
+  // the group stamp is what keeps the stale member from retiring alone ahead of its fresher sibling
+  assert.equal(classifyInboxConversation(byId('a-old'), inbox, now, null).isAutoRetired, true);
+  const anchoredOld = classifyInboxConversation(byId('a-old'), inbox, now, { groupIdleAtMs: stamped[atomic.reqKey] });
+  const anchoredNew = classifyInboxConversation(byId('a-new'), inbox, now, { groupIdleAtMs: stamped[atomic.reqKey] });
+  assert.equal(anchoredOld.bucket, 'inbox');
+  assert.equal(anchoredOld.anchorMs, now - 2 * hr);
+  assert.equal(anchoredOld.anchorMs, anchoredNew.anchorMs);
+
+  // (c) a fresh conversation re-activating an idle group drops that group's stamp and keeps every other stamp
+  const bounced = reconcileGroupIdleAtMs([{ topicKey: atomic.reqKey, allIdle: false }], stamped, now);
+  assert.notEqual(bounced, stamped);
+  assert.equal(Object.prototype.hasOwnProperty.call(bounced, atomic.reqKey), false);
+  assert.deepEqual(stamped, { [atomic.reqKey]: now - 2 * hr });
+
+  const mixed = { [atomic.reqKey]: now - 3 * hr, 'TOPIC:Elsewhere': now - 4 * hr };
+  const afterMixed = reconcileGroupIdleAtMs([{ topicKey: atomic.reqKey, allIdle: false }], mixed, now);
+  assert.equal(afterMixed['TOPIC:Elsewhere'], now - 4 * hr);
+
+  // (d) a conversation without a Topic is never held and never gains a group anchor
+  assert.deepEqual(standaloneRows.map(c => c.id), ['no-topic']);
+  assert.deepEqual(
+    classifyInboxConversation(byId('no-topic'), inbox, now, null),
+    classifyInboxConversation(byId('no-topic'), inbox, now, undefined),
+  );
+  const anchoredLayout = buildVirtualItemsForDims(rows, ['status', 'topic'], {
+    inbox, nowMs: now, topicOverrides, groupIdleAtMs: stamped,
+  });
+  assert.equal(anchoredLayout.some(x => x.type === 'row' && x.cascadeId === 'no-topic' && x.groupId === 'inbox'), true);
+  const partitioned = partitionInboxBuckets(rows, inbox, now, new Map([[atomic.reqKey, { groupIdleAtMs: stamped[atomic.reqKey] }]]));
+  assert.equal(partitioned.inboxEntries.some(e => e.conv.id === 'no-topic'), true);
+});
+
+test('RuntimeUi classifies every DevToolsActivePort failure and reports the reason to onMissingDebugPort', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-dport-'));
+  const cases = [
+    { name: 'missing-debug-port', readImpl: async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); } },
+    { name: 'invalid-debug-port', readImpl: async () => 'not-a-port\n/devtools/page/1' },
+    { name: 'debug-port-stale', readImpl: async () => '59999\n/devtools/page/1' },
+  ];
+  try {
+    // 1) the classifier itself: three distinct physical causes, each with an actionable hint
+    for (const c of cases) {
+      let caught = null;
+      try {
+        await discoverTargets(dir, c.readImpl);
+      } catch (error) {
+        caught = error;
+      }
+      assert.ok(caught instanceof DebugPortError, `${c.name} must surface as DebugPortError`);
+      assert.equal(caught.reason, c.name);
+      assert.equal(typeof caught.hint, 'string');
+      assert.equal(caught.hint.includes('manage.py'), true);
+    }
+
+    // 2) tick() forwards that reason to the host integration, and stays alive when the listener throws
+    for (const c of cases) {
+      const reports = [];
+      const spawns = [];
+      const ui = new RuntimeUi({
+        snapshot: async () => ({ projects: [], conversations: [] }),
+        preferences: { get: async () => ({}) },
+        source: '',
+        profile: dir,
+        dataDir: dir,
+        settingsFile: join(dir, 'settings.json'),
+        manageScript: '/tmp/agy-ps-manage.py',
+        discover: () => discoverTargets(dir, c.readImpl),
+        spawnImpl: (bin, args) => { spawns.push({ bin, args }); return { on() {}, unref() {} }; },
+        nowFn: () => 1_800_000_000_000,
+        onMissingDebugPort: payload => { reports.push(payload); },
+      });
+      await ui.tick();
+      assert.equal(reports.length, 1, `${c.name} must be reported exactly once per tick`);
+      assert.equal(reports[0].reason, c.name);
+      assert.equal(reports[0].relaunch.scheduled, false);
+      assert.equal(reports[0].relaunch.reason, 'disabled');
+      assert.equal(reports[0].hint.includes('manage.py'), true);
+      assert.equal(ui.health.state, 'waiting');
+      assert.equal(ui.health.reason, c.name);
+      assert.equal(spawns.length, 0);
+
+      const screaming = new RuntimeUi({
+        snapshot: async () => ({ projects: [], conversations: [] }),
+        preferences: { get: async () => ({}) },
+        source: '',
+        profile: dir,
+        dataDir: dir,
+        settingsFile: join(dir, 'settings.json'),
+        discover: () => discoverTargets(dir, c.readImpl),
+        spawnImpl: () => ({ on() {}, unref() {} }),
+        onMissingDebugPort: () => { throw new Error('listener exploded'); },
+      });
+      await screaming.tick();
+      assert.equal(screaming.health.reason, c.name);
+      assert.equal(screaming.health.state, 'waiting');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('RuntimeUi spawns a debug relaunch only when autoRelaunchDebug is on, then throttles to 2 per window', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-relaunch-'));
+  const base = 1_800_000_000_000;
+  const failingDiscover = async () => { throw new DebugPortError('missing-debug-port', 'DevToolsActivePort is absent'); };
+  const build = ({ dataDir, settingsFile, autoRelaunch, nowFn }) => {
+    const spawns = [];
+    const ui = new RuntimeUi({
+      snapshot: async () => ({ projects: [], conversations: [] }),
+      preferences: { get: async () => ({}) },
+      source: '',
+      profile: dataDir,
+      dataDir,
+      settingsFile,
+      manageScript: '/tmp/agy-ps-manage.py',
+      autoRelaunch,
+      discover: failingDiscover,
+      spawnImpl: (bin, args, options) => { spawns.push({ bin, args, options }); return { on() {}, unref() {} }; },
+      nowFn,
+    });
+    return { ui, spawns };
+  };
+
+  try {
+    // the throttle is not what keeps the host alive: an unthrottled decision needs an explicit opt-in
+    assert.deepEqual(relaunchDue({ guard: null, now: base }), { due: true, reason: null, retryInMs: 0 });
+
+    const off = mkdtempSync(join(dir, 'off-'));
+    writeFileSync(join(off, 'settings.json'), JSON.stringify({ theme: 'dark' }));
+    const disabled = build({
+      dataDir: off,
+      settingsFile: join(off, 'settings.json'),
+      autoRelaunch: null,
+      nowFn: () => base,
+    });
+    await disabled.ui.tick();
+    await disabled.ui.tick();
+    assert.deepEqual(disabled.spawns, []);
+    assert.equal(disabled.ui.health.relaunch, 'disabled');
+    assert.equal(existsSync(join(off, 'debug-relaunch-guard.json')), false);
+    assert.equal(JSON.parse(readFileSync(join(off, 'integration-state.json'), 'utf8')).relaunch, 'disabled');
+
+    // explicit opt-in by constructor flag, then by the persisted settings.json key
+    for (const [label, setup] of [
+      ['flag', { autoRelaunch: true, writeSettings: false }],
+      ['settings', { autoRelaunch: null, writeSettings: true }],
+    ]) {
+      const on = mkdtempSync(join(dir, `on-${label}-`));
+      const settingsFile = join(on, 'settings.json');
+      if (setup.writeSettings) writeFileSync(settingsFile, JSON.stringify({ autoRelaunchDebug: true }));
+      let now = base;
+      const harness = build({ dataDir: on, settingsFile, autoRelaunch: setup.autoRelaunch, nowFn: () => now });
+      await harness.ui.tick();
+      assert.equal(harness.spawns.length, 1, `${label}: exactly one spawn on the first failure`);
+      assert.equal(harness.spawns[0].bin, process.env.AGY_SIDEBAR_PYTHON || 'python3');
+      assert.deepEqual(harness.spawns[0].args, ['/tmp/agy-ps-manage.py', 'launch', '--relaunch']);
+      assert.equal(harness.spawns[0].options.detached, true);
+      assert.equal(harness.ui.health.relaunch, 'scheduled');
+      const guard = JSON.parse(readFileSync(join(on, 'debug-relaunch-guard.json'), 'utf8'));
+      assert.deepEqual(guard.history, [base]);
+      assert.equal(guard.reason, 'missing-debug-port');
+
+      await harness.ui.tick();
+      assert.equal(harness.ui.health.relaunch, 'cooldown');
+      assert.equal(harness.spawns.length, 1);
+
+      now = base + 61_000;
+      await harness.ui.tick();
+      assert.equal(harness.spawns.length, 2);
+      assert.deepEqual(JSON.parse(readFileSync(join(on, 'debug-relaunch-guard.json'), 'utf8')).history, [base, base + 61_000]);
+
+      now = base + 121_001;
+      await harness.ui.tick();
+      assert.equal(harness.ui.health.relaunch, 'attempt-limit');
+      assert.deepEqual(JSON.parse(readFileSync(join(on, 'debug-relaunch-guard.json'), 'utf8')).history, [base, base + 61_000]);
+      assert.equal(harness.spawns.length, 2);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

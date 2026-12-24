@@ -247,8 +247,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   }
 
   function assignRequirements(convs, opts = {}) {
-    const overrides = opts?.requirementOverrides && typeof opts.requirementOverrides === 'object'
-      ? opts.requirementOverrides
+    const overrides = opts?.topicOverrides && typeof opts.topicOverrides === 'object'
+      ? opts.topicOverrides
       : {};
     const explicitTopicsOnly = opts?.explicitTopicsOnly === true;
     const prepared = (convs || []).map(c => {
@@ -340,6 +340,58 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         reqSource: r.reqSource,
       };
     });
+  }
+
+  const GROUP_BY_ANCHOR_SELECTOR = '[data-testid^="group-by-option-"],[data-testid^="customize-group-by-option-"]';
+  const GROUP_BY_TESTID_PREFIXES = ['customize-group-by-option-', 'group-by-option-'];
+
+  function queryGroupByOption(root, dim) {
+    if (!root || typeof root.querySelector !== 'function' || !dim) return null;
+    return root.querySelector(
+      `[data-testid="group-by-option-${dim}"],[data-testid="customize-group-by-option-${dim}"]`,
+    );
+  }
+
+  function readGroupByDimFromTestid(testid) {
+    const tid = String(testid || '');
+    for (const prefix of GROUP_BY_TESTID_PREFIXES) {
+      if (tid.startsWith(prefix) && tid.length > prefix.length) return tid.slice(prefix.length);
+    }
+    return null;
+  }
+
+  const LEGACY_DIM_ALIASES = { requirement: 'topic' };
+
+  function normalizeDimKey(dim) {
+    return LEGACY_DIM_ALIASES[dim] || dim;
+  }
+
+  function normalizeDims(dims) {
+    const out = [];
+    for (const dim of dims || []) {
+      const key = normalizeDimKey(dim);
+      if (!out.includes(key)) out.push(key);
+    }
+    return out;
+  }
+
+  function reconcileGroupIdleAtMs(groups, prevMap, nowMs = Date.now()) {
+    const next = { ...(prevMap || {}) };
+    let changed = false;
+    for (const g of groups || []) {
+      if (!g?.topicKey) continue;
+      const prev = Number(next[g.topicKey] || 0);
+      if (g.allIdle) {
+        if (!prev) {
+          next[g.topicKey] = nowMs;
+          changed = true;
+        }
+      } else if (prev) {
+        delete next[g.topicKey];
+        changed = true;
+      }
+    }
+    return changed ? next : prevMap;
   }
 
   function getStatusGroup(conv) {
@@ -438,6 +490,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         ? 'blocked'
         : (runningCount > 0 ? 'in_progress' : 'idle');
 
+      const heldDoneIds = highestStatus === 'idle'
+        ? []
+        : sorted.filter(it => getStatusGroup(it) === 'idle').map(it => it.id);
+
       clusters.push({
         kind: 'group',
         reqKey,
@@ -449,6 +505,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         unreadIds,
         isUnread: unreadCount > 0,
         highestStatus,
+        heldDoneIds,
+        heldDoneCount: heldDoneIds.length,
         latestMs,
         latestActiveMs: latestActiveMs || latestMs,
       });
@@ -484,6 +542,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       _agyToggleKey: toggleKey,
       _agyRunning: cluster.runningCount + cluster.blockedCount,
       _agyBlocked: cluster.blockedCount,
+      _agyHeldDone: cluster.heldDoneCount || 0,
       _agyUnread: cluster.unreadCount,
       _agyUnreadIds: cluster.unreadIds || [],
       _agyTotal: cluster.items.length,
@@ -579,6 +638,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       _agyToggleKey: toggleKey,
       _agyRunning: cluster.runningCount + cluster.blockedCount,
       _agyBlocked: cluster.blockedCount,
+      _agyHeldDone: cluster.heldDoneCount || 0,
       _agyUnread: cluster.unreadCount,
       _agyUnreadIds: cluster.unreadIds || [],
       _agyTotal: cluster.items.length,
@@ -641,12 +701,21 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   const EPS_MS = 1000;
 
-  function classifyInboxConversation(conv, inboxPrefs, nowMs = Date.now()) {
+  function classifyInboxConversation(conv, inboxPrefs, nowMs = Date.now(), groupCtx = null) {
     if (!conv || !inboxPrefs || inboxPrefs.enabled === false || conv.isArchived) {
       return { bucket: 'idle', reason: 'disabled', anchorMs: Number(conv?.updatedAtMs || 0) };
     }
     if (getStatusGroup(conv) !== 'idle') {
       return { bucket: 'active', reason: 'active', anchorMs: Number(conv.updatedAtMs || 0) };
+    }
+    if (groupCtx?.heldDone) {
+      // boundary: a finished member of a still-running Topic group stays in the group instead of moving to Inbox
+      return {
+        bucket: 'active',
+        reason: 'topic_held',
+        isTopicHeld: true,
+        anchorMs: Number(conv.updatedAtMs || 0),
+      };
     }
 
     const id = conv.id;
@@ -760,18 +829,19 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       };
     }
 
-    if (enabledAtMs > 0 && updatedAtMs >= enabledAtMs - EPS_MS) {
-      if (nowMs - updatedAtMs <= retireWindowMs) {
+    const idleSinceMs = Math.max(updatedAtMs, Number(groupCtx?.groupIdleAtMs || 0));
+    if (enabledAtMs > 0 && idleSinceMs >= enabledAtMs - EPS_MS) {
+      if (nowMs - idleSinceMs <= retireWindowMs) {
         return {
           bucket: 'inbox',
-          anchorMs: updatedAtMs,
+          anchorMs: idleSinceMs,
           reason: 'new_idle',
         };
       }
       return {
         bucket: 'idle',
         isAutoRetired: true,
-        anchorMs: updatedAtMs,
+        anchorMs: idleSinceMs,
         reason: 'auto_retired',
       };
     }
@@ -783,14 +853,14 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     };
   }
 
-  function partitionInboxBuckets(convs, inboxPrefs, nowMs = Date.now()) {
+  function partitionInboxBuckets(convs, inboxPrefs, nowMs = Date.now(), groupCtxById = null) {
     const inboxEntries = [];
     const snoozedEntries = [];
     const remainingConvs = [];
     const metaById = new Map();
 
     for (const c of convs || []) {
-      const cls = classifyInboxConversation(c, inboxPrefs, nowMs);
+      const cls = classifyInboxConversation(c, inboxPrefs, nowMs, groupCtxById?.get(c.id) || null);
       metaById.set(c.id, cls);
       if (cls.bucket === 'inbox') {
         inboxEntries.push({ conv: c, cls });
@@ -1124,10 +1194,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       let iconName;
       let isFallback = false;
 
-      if (dim === 'requirement') {
+      if (dim === 'topic') {
         rawKey = `req:${c.reqKey || 'INBOX'}`;
         isFallback = (c.reqKind || 'inbox') === 'inbox';
-        label = isFallback ? t.standalone : (c.reqLabel || c.reqKey);
+        label = isFallback ? (t.topicStandalone || t.standalone) : (c.reqLabel || c.reqKey);
         iconName = isFallback ? 'folder' : 'sell';
       } else if (dim === 'project') {
         isFallback = Boolean(c.isUnassigned);
@@ -1224,9 +1294,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
 
     const statusIdx = dims.indexOf('status');
-    const reqIdx = dims.indexOf('requirement');
+    const reqIdx = dims.indexOf('topic');
     if (statusIdx >= 0 && reqIdx >= 0 && statusIdx < reqIdx) {
-      const outerDims = dims.filter(d => d !== 'status' && d !== 'requirement');
+      const outerDims = dims.filter(d => d !== 'status' && d !== 'topic');
       if (outerDims.length === 0) {
         return buildStatusRequirementItems(convs, prefixPath, depth, opts);
       }
@@ -1252,18 +1322,18 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           _agyUnreadIds: unreadIds,
         });
         if (!isCollapsed) {
-          out.push(...emitGenericDims(b.items, [...tailOuter, 'status', 'requirement'], pathKey, depth + 1, opts));
+          out.push(...emitGenericDims(b.items, [...tailOuter, 'status', 'topic'], pathKey, depth + 1, opts));
         }
       }
       return out;
     }
 
-    if (dims.length === 1 && dims[0] === 'requirement') {
+    if (dims.length === 1 && dims[0] === 'topic') {
       return buildRequirementOnlyItems(convs, prefixPath, depth, opts);
     }
 
     const [headDim, ...restDims] = dims;
-    if (headDim === 'requirement') {
+    if (headDim === 'topic') {
       const { clusters, standaloneRows } = buildReqClusters(convs, sortBy);
       const sortedClusters = sortReqClusters(clusters);
       const pageKey = prefixPath ? `${prefixPath}/req:groups` : 'root:requirement';
@@ -1378,7 +1448,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       collapseReadIdle: '▾ 收起 {n} 条已读空闲会话',
     };
     const scoped = assignRequirements(convs || [], {
-      requirementOverrides: opts.requirementOverrides,
+      topicOverrides: opts.topicOverrides,
       explicitTopicsOnly: opts.explicitTopicsOnly === true,
     });
     if (opts.outScopedById instanceof Map) {
@@ -1390,9 +1460,37 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const activeChatId = opts.activeChatId || null;
     const isHistory = Boolean(opts.isHistory);
     const sortBy = opts.sortBy || 'last_updated';
-    const dimList = dims || [];
+    const dimList = normalizeDims(dims);
 
-    const isPureTopicsView = dimList.length === 1 && dimList[0] === 'requirement';
+    const stickyTopics = dimList.includes('topic') && !isHistory;
+    const topicGroups = [];
+    const topicHeldById = new Map();
+    const groupCtxById = new Map();
+    if (stickyTopics) {
+      const { clusters: stickyClusters } = buildReqClusters(scoped, sortBy);
+      const anchors = opts.groupIdleAtMs && typeof opts.groupIdleAtMs === 'object' ? opts.groupIdleAtMs : {};
+      for (const cluster of stickyClusters) {
+        const allIdle = cluster.highestStatus === 'idle';
+        topicGroups.push({ topicKey: cluster.reqKey, allIdle, total: cluster.items.length });
+        const groupIdleAtMs = Number(anchors[cluster.reqKey] || 0);
+        if (allIdle && groupIdleAtMs > 0) {
+          for (const it of cluster.items) groupCtxById.set(it.id, { groupIdleAtMs });
+        } else {
+          for (const id of cluster.heldDoneIds) {
+            topicHeldById.set(id, cluster.reqKey);
+            groupCtxById.set(id, { heldDone: true });
+          }
+        }
+      }
+    }
+    if (opts.outTopicHeldById instanceof Map) {
+      for (const [id, topicKey] of topicHeldById.entries()) opts.outTopicHeldById.set(id, topicKey);
+    }
+    if (Array.isArray(opts.outTopicGroups)) {
+      opts.outTopicGroups.push(...topicGroups);
+    }
+
+    const isPureTopicsView = dimList.length === 1 && dimList[0] === 'topic';
     const inboxPrefs = opts.inbox && opts.inbox.enabled !== false && !isHistory && !isPureTopicsView ? opts.inbox : null;
     const sharedOpts = {
       collapsedSet,
@@ -1410,7 +1508,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
 
     const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
-    const { inboxEntries, snoozedEntries, remainingConvs, metaById } = partitionInboxBuckets(scoped, inboxPrefs, nowMs);
+    const { inboxEntries, snoozedEntries, remainingConvs, metaById } = partitionInboxBuckets(scoped, inboxPrefs, nowMs, groupCtxById);
     if (opts.outMetaById instanceof Map) {
       for (const [k, v] of metaById.entries()) opts.outMetaById.set(k, v);
     }
@@ -1469,14 +1567,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     };
   }
 
-  const VALID_DIMS = ['project', 'requirement', 'repo', 'location', 'status'];
+  const NATIVE_DIMS = ['project', 'repo', 'location', 'status'];
 
   function getEffectiveDimsFromState(prefs, detectedNativeDim) {
     if (Array.isArray(prefs?.groupByDimensions)) {
-      return prefs.groupByDimensions.filter(d => VALID_DIMS.includes(d));
+      return normalizeDims(prefs.groupByDimensions);
     }
-    if (detectedNativeDim && detectedNativeDim !== 'none' && VALID_DIMS.includes(detectedNativeDim)) {
-      return [detectedNativeDim];
+    const nativeDim = normalizeDimKey(detectedNativeDim);
+    if (nativeDim && nativeDim !== 'none' && NATIVE_DIMS.includes(nativeDim)) {
+      return [nativeDim];
     }
     return [];
   }
@@ -1484,7 +1583,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   function shouldUseCustomGrouping({ prefs, detectedNativeDim }) {
     const dims = getEffectiveDimsFromState(prefs, detectedNativeDim);
     if (dims.length === 0) return false;
-    if (dims.length === 1 && dims[0] !== 'requirement') {
+    if (dims.length === 1 && dims[0] !== 'topic') {
       if (dims[0] === 'status' && Array.isArray(prefs?.groupByDimensions) && prefs?.inboxEnabled !== false) {
         return true;
       }
@@ -1724,6 +1823,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       buildVirtualItemsForDims,
       resolveRevealPlan,
       getEffectiveDimsFromState,
+      normalizeDims,
+      normalizeDimKey,
+      readGroupByDimFromTestid,
+      queryGroupByOption,
+      reconcileGroupIdleAtMs,
+      buildReqClusters,
       shouldUseCustomGrouping,
       estimateItemTopPx,
       splitPrefixAndMainItems,
@@ -1739,8 +1844,21 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   window.__agyProjectSidebarInstalled = true;
 
   const STYLE_ID = 'agy-project-sidebar-style';
-  const MENU_OPT_ID = 'agy-group-by-option-requirement';
+  const MENU_OPT_ID = 'agy-group-by-option-topic';
   const MANAGED_GROUP_CLASS = 'agy-req-submenu-managed';
+  const groupByAnchorState = { missing: false };
+
+  function reportGroupByAnchor(found, where) {
+    if (found) {
+      groupByAnchorState.missing = false;
+      return true;
+    }
+    if (!groupByAnchorState.missing) {
+      groupByAnchorState.missing = true;
+      console.warn(`[agy-project-sidebar] Group By anchor missing (${GROUP_BY_ANCHOR_SELECTOR}) at ${where}; Topic item injection and multi-select intercept skipped`);
+    }
+    return false;
+  }
 
   const CHECK_MASK_URI = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath fill='black' d='M382-339.38L727.54-684.92q8.92-8.92 20.88-9.12t21.27 9.12T779-663.54t-9.31 21.38l-362.38 363Q396.46-268.31 382-268.31t-25.31-10.85l-167-167q-8.92-8.92-8.81-21.19t9.42-21.58t21.38-9.31t21.38 9.31L382-339.38Z'/%3E%3C/svg%3E")`;
 
@@ -1777,7 +1895,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return {
       labels: {
         project: 'Project',
-        requirement: 'Requirement',
+        topic: 'Topics',
         repo: 'Repo',
         location: 'Environment',
         status: 'Status',
@@ -1785,6 +1903,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         ...(raw.labels || {}),
       },
       standalone: raw.standalone || 'Standalone',
+      topicGroup: raw.topicGroup || 'Topics',
+      topicStandalone: raw.topicStandalone || raw.standalone || 'Standalone',
+      topicHeldDone: raw.topicHeldDone || 'Done · held',
+      topicGroupHeld: raw.topicGroupHeld || '{n} done · held',
+      topicGroupIdle: raw.topicGroupIdle || 'Group idle',
       statusBlocked: raw.statusBlocked || 'Blocked',
       statusInProgress: raw.statusInProgress || 'In Progress',
       statusIdle: raw.statusIdle || 'Idle',
@@ -2065,10 +2188,35 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   pointer-events: none;
   z-index: 2;
 }
+.agy-header-held {
+  font-size: 10px;
+  line-height: 1.2;
+  color: #16a34a;
+  opacity: 0.9;
+  white-space: nowrap;
+}
+.agy-topic-held {
+  position: absolute;
+  right: 8px;
+  bottom: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  line-height: 1.1;
+  color: #16a34a;
+  background: var(--row-bg, var(--sidebar, #ffffff));
+  padding: 1px 5px;
+  border-radius: 5px;
+  pointer-events: none;
+  z-index: 3;
+}
 [data-testid="conversation-row-sidebar"]:hover .agy-inbox-badge,
 [data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-inbox-badge,
 [data-testid="conversation-row-sidebar"]:hover .agy-topic-pill,
-[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-topic-pill {
+[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-topic-pill,
+[data-testid="conversation-row-sidebar"]:hover .agy-topic-held,
+[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-topic-held {
   opacity: 0;
 }
 #${SNOOZE_POPOVER_ID} {
@@ -2252,7 +2400,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       inboxFollowUp: {},
       inboxSnoozed: {},
       explicitTopicsOnly: true,
-      requirementOverrides: {},
+      topicOverrides: {},
+      groupIdleAtMs: {},
     },
     detectedNativeDim: 'status',
     tree: { projects: [], conversations: [], stats: { totalProjects: 0, totalConversations: 0, runningCount: 0 } },
@@ -2260,6 +2409,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     expandedReadIdleGroups: new Set(),
     localViewedMs: new Map(),
     inboxMetaById: new Map(),
+    topicHeldById: new Map(),
     scopedById: new Map(),
     convById: new Map(),
     nativeAnnotationsCtx: null,
@@ -2689,18 +2839,41 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return btn;
   }
 
+  function syncTopicHeldBadges(listEl, t) {
+    if (!listEl) return;
+    const rows = listEl.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
+    for (const row of rows) {
+      const id = row.getAttribute('data-cascade-id');
+      const existing = row.querySelector('.agy-topic-held');
+      const topicKey = id ? state.topicHeldById.get(id) : null;
+      if (!topicKey) {
+        existing?.remove();
+        continue;
+      }
+      if (existing && existing.getAttribute('data-agy-hsig') === t.topicHeldDone) continue;
+      existing?.remove();
+      const badge = el('span', 'agy-topic-held', t.topicHeldDone);
+      badge.setAttribute('data-agy-hsig', t.topicHeldDone);
+      badge.setAttribute('data-agy-topic-key', topicKey);
+      badge.title = t.topicHeldDone;
+      row.appendChild(badge);
+    }
+  }
+
   function syncRowInboxControls() {
     const enabled = shouldRenderCustomGrouping() && state.prefs.inboxEnabled !== false && !state.prefs.showArchived;
     const dims = getEffectiveDims();
-    const showTopicPills = !dims.includes('requirement') && !state.prefs.showArchived;
+    const showTopicPills = !dims.includes('topic') && !state.prefs.showArchived;
+    const listEl = document.querySelector('[data-testid="conversation-list-sidebar"]');
+    const i18n = getI18n(state.prefs.language);
+    syncTopicHeldBadges(listEl, i18n);
     if (!enabled && !showTopicPills) {
       for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill')) n.remove();
       closeSnoozePopover();
       return;
     }
-    const listEl = document.querySelector('[data-testid="conversation-list-sidebar"]');
     if (!listEl) return;
-    const t = getI18n(state.prefs.language);
+    const t = i18n;
     const nowMs = Date.now();
     const rows = listEl.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
 
@@ -2838,11 +3011,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   function getOptionDimFromRadio(item) {
     if (!item) return null;
-    if (item.id === MENU_OPT_ID) return 'requirement';
-    const span = item.querySelector('[data-testid^="group-by-option-"]');
-    const tid = span?.getAttribute('data-testid') || '';
-    const m = tid.match(/^group-by-option-(.+)$/);
-    return m ? m[1] : null;
+    if (item.id === MENU_OPT_ID) return 'topic';
+    const span = item.querySelector(GROUP_BY_ANCHOR_SELECTOR);
+    return readGroupByDimFromTestid(span?.getAttribute('data-testid') || '');
   }
 
   function refreshDetectedNativeDim() {
@@ -2983,10 +3154,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       }
     }
 
-    const projOptLabel = document.querySelector('[data-testid="group-by-option-project"]');
+    const projOptLabel = queryGroupByOption(document, 'project');
     const projItem = projOptLabel?.closest('[role="menuitemradio"]');
-    const groupBox = projItem?.parentElement;
-    if (!groupBox) return;
+    let groupBox = projItem?.parentElement || null;
+    if (!groupBox) {
+      groupBox = queryGroupByOption(document, 'status')?.closest('[role="menuitemradio"]')?.parentElement || null;
+    }
+    if (!reportGroupByAnchor(Boolean(groupBox), 'syncOfficialMenus')) return;
 
     groupBox.classList.add(MANAGED_GROUP_CLASS);
 
@@ -3001,8 +3175,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       reqItem.setAttribute('tabindex', '-1');
 
       const labelOuter = el('span', 'min-w-0 truncate');
-      const labelInner = el('span', '', t.labels.requirement);
-      labelInner.setAttribute('data-testid', 'group-by-option-requirement');
+      const labelInner = el('span', '', t.labels.topic || t.topicGroup);
+      labelInner.setAttribute('data-testid', 'customize-group-by-option-topic');
       labelOuter.appendChild(labelInner);
       reqItem.appendChild(labelOuter);
 
@@ -3358,10 +3532,14 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   function renderCustomHeaderElement(item, surface) {
     const isBg = surface === 'background';
     const bgCls = isBg ? 'bg-background' : 'bg-sidebar';
+    const t = getI18n(state.prefs.language);
     const markReadBtn = makeHeaderActions(item, bgCls);
 
     if (item._agyKind === 'req-header') {
       const padLeft = 4 + Math.min(item._agyDepth ?? 1, 4) * 14;
+      const heldNote = item._agyHeldDone > 0 && t.topicGroupHeld
+        ? String(t.topicGroupHeld).replace('{n}', String(item._agyHeldDone))
+        : '';
       let rightEl = null;
       if (item._agyRunning > 0) {
         const countText = item._agyRunning < item._agyTotal
@@ -3379,6 +3557,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
             h('span', null),
           ),
           h('span', null, countText),
+          heldNote ? h('span', { className: 'agy-header-held' }, heldNote) : null,
         );
       } else if (item._agyUnread > 0) {
         rightEl = h(
@@ -3392,7 +3571,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         const label = ageText ? `${ageText} · ${item._agyTotal}` : String(item._agyTotal);
         rightEl = h(
           'span',
-          { className: 'agy-header-right-meta ml-2 shrink-0 text-xs text-muted-foreground opacity-65 tabular-nums' },
+          {
+            className: 'agy-header-right-meta ml-2 shrink-0 text-xs text-muted-foreground opacity-65 tabular-nums',
+            title: item._agyTotal > 1 ? t.topicGroupIdle : '',
+          },
           label,
         );
       }
@@ -3494,13 +3676,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       state.triggerRefresh = rawProps.onFocusGroupId;
     }
     state.lastRawProps = rawProps;
-    if (rawProps?.subtitleContext?.groupBy && (VALID_DIMS.includes(rawProps.subtitleContext.groupBy) || rawProps.subtitleContext.groupBy === 'none')) {
-      state.detectedNativeDim = rawProps.subtitleContext.groupBy;
+    const nativeGroupBy = normalizeDimKey(rawProps?.subtitleContext?.groupBy);
+    if (nativeGroupBy && (NATIVE_DIMS.includes(nativeGroupBy) || nativeGroupBy === 'none')) {
+      state.detectedNativeDim = nativeGroupBy;
     }
     if (!origUMcFn) return null;
 
     if (!shouldRenderCustomGrouping() || !Array.isArray(rawProps?.items)) {
       state.lastPrefixItems = [];
+      state.topicHeldById = new Map();
       state.lastNativeItems = Array.isArray(rawProps?.items) ? rawProps.items : [];
       state.lastRenderedItems = state.lastNativeItems;
       return origUMcFn(rawProps);
@@ -3541,6 +3725,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       const collapsedSet = new Set(state.prefs.collapsedGroupKeys || []);
       const outMetaById = new Map();
       const outScopedById = new Map();
+      const outTopicHeldById = new Map();
+      const outTopicGroups = [];
       const useInbox = !archivedOnly && !isHistory && state.prefs.inboxEnabled !== false;
       const virtualItems = buildVirtualItemsForDims(liveConvs, dims, {
         collapsedSet,
@@ -3549,7 +3735,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         activeChatId: currentChatId(),
         isHistory,
         sortBy: nativeSettings.sortBy,
-        requirementOverrides: state.prefs.requirementOverrides,
+        topicOverrides: state.prefs.topicOverrides,
+        groupIdleAtMs: state.prefs.groupIdleAtMs,
+        outTopicHeldById,
+        outTopicGroups,
         explicitTopicsOnly: state.prefs.explicitTopicsOnly !== false,
         inbox: useInbox ? getInboxPrefsFromState(state.prefs) : undefined,
         nowMs: Date.now(),
@@ -3560,6 +3749,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       if (!isHistory) {
         state.inboxMetaById = outMetaById;
         state.scopedById = outScopedById;
+        state.topicHeldById = outTopicHeldById;
+        if (outTopicGroups.length > 0) {
+          requestAnimationFrame(() => {
+            const nextAnchors = reconcileGroupIdleAtMs(outTopicGroups, state.prefs.groupIdleAtMs, Date.now());
+            if (nextAnchors !== state.prefs.groupIdleAtMs) void updatePrefs({ groupIdleAtMs: nextAnchors });
+          });
+        }
+      } else {
+        state.topicHeldById = new Map();
       }
 
       const styledItems = virtualItems.map(it => {
@@ -3699,10 +3897,17 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     const radio = targetEl?.closest?.('[role="menuitemradio"]');
     if (!radio) return;
-    const groupBox = radio.parentElement;
-    if (!groupBox || !groupBox.querySelector('[data-testid="group-by-option-project"]')) return;
+    let groupBox = radio.parentElement;
+    if (!queryGroupByOption(groupBox, 'project') && !queryGroupByOption(groupBox, 'topic')) {
+      const fallbackBox = radio.closest?.('[role="group"]') || radio.closest?.('[role="menu"]');
+      if (fallbackBox) groupBox = fallbackBox;
+    }
     const optDim = getOptionDimFromRadio(radio);
     if (!optDim) return;
+    if (!reportGroupByAnchor(
+      Boolean(queryGroupByOption(groupBox, 'project') || queryGroupByOption(groupBox, 'topic') || radio.id === MENU_OPT_ID),
+      'group-by interceptor',
+    )) return;
 
     if (optDim === 'none') {
       if (e.type === 'click') {
@@ -3730,12 +3935,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       ? current.filter(d => d !== optDim)
       : [...current, optDim];
 
-    if (next.length === 1 && next[0] !== 'requirement') {
+    if (next.length === 1 && next[0] !== 'topic') {
       if (next[0] === state.detectedNativeDim) {
         void updatePrefs({ groupByDimensions: null });
         return;
       }
-      const nativeRadio = groupBox.querySelector(`[data-testid="group-by-option-${next[0]}"]`)?.closest?.('[role="menuitemradio"]');
+      const nativeRadio = queryGroupByOption(groupBox, next[0])?.closest?.('[role="menuitemradio"]');
       if (nativeRadio) {
         bypassingMenuIntercept = true;
         try {
@@ -3973,7 +4178,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
     const t = getI18n(state.prefs.language);
     const dims = getEffectiveDims();
-    const isTopicsView = dims.length === 1 && dims[0] === 'requirement';
+    const isTopicsView = dims.length === 1 && dims[0] === 'topic';
     const labelText = isTopicsView ? t.viewInbox : t.viewTopics;
     const tooltip = isTopicsView ? t.switchToInbox : t.switchToTopics;
     if (existing) {
@@ -4004,11 +4209,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       ev.preventDefault();
       ev.stopPropagation();
       const curDims = getEffectiveDims();
-      const curIsTopics = curDims.length === 1 && curDims[0] === 'requirement';
+      const curIsTopics = curDims.length === 1 && curDims[0] === 'topic';
       if (curIsTopics) {
         void updatePrefs({ groupByDimensions: ['status'], inboxEnabled: true });
       } else {
-        void updatePrefs({ groupByDimensions: ['requirement'] });
+        void updatePrefs({ groupByDimensions: ['topic'] });
       }
     });
     host.appendChild(btn);
@@ -4119,7 +4324,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     document.getElementById(MENU_OPT_ID)?.remove();
     document.getElementById(MENU_INBOX_TOGGLE_ID)?.remove();
     document.getElementById(MENU_INBOX_RETIRE_ID)?.remove();
-    for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill')) n.remove();
+    for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill, .agy-topic-held')) n.remove();
     for (const n of document.querySelectorAll('[data-agy-req-groupby]')) n.removeAttribute('data-agy-req-groupby');
     for (const n of document.querySelectorAll('[data-agy-checked]')) n.removeAttribute('data-agy-checked');
     for (const n of document.querySelectorAll('[data-agy-order]')) n.removeAttribute('data-agy-order');
@@ -4131,6 +4336,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       patchedFiber = null;
     }
     state.inboxMetaById.clear();
+    state.topicHeldById.clear();
     state.convById.clear();
     state.nativeAnnotationsCtx = null;
     requestReactRefresh();

@@ -351,8 +351,8 @@ export function resolveGroupIdDescriptor(groupId, groupLabel = '') {
   };
 }
 
-export function assignRequirements(convs = [], { requirementOverrides = {}, explicitTopicsOnly = false } = {}) {
-  const overrides = requirementOverrides && typeof requirementOverrides === 'object' ? requirementOverrides : {};
+export function assignRequirements(convs = [], { topicOverrides = {}, explicitTopicsOnly = false } = {}) {
+  const overrides = topicOverrides && typeof topicOverrides === 'object' ? topicOverrides : {};
   const themeCounts = new Map();
 
   const prepared = convs.map(conv => {
@@ -451,7 +451,7 @@ export function buildSidebarSnapshot({
   rows = [],
   archivedIds = new Set(),
   showArchived = false,
-  requirementOverrides = {},
+  topicOverrides = {},
   explicitTopicsOnly = false,
 } = {}) {
   const realProjects = filterRealProjects(rawProjects, sidecarProjectIds);
@@ -532,7 +532,7 @@ export function buildSidebarSnapshot({
     if (item.updatedAtMs > pSum.latestMs) pSum.latestMs = item.updatedAtMs;
   }
 
-  const conversations = assignRequirements(items, { requirementOverrides, explicitTopicsOnly });
+  const conversations = assignRequirements(items, { topicOverrides, explicitTopicsOnly });
 
   conversations.sort((a, b) => {
     if (a.status !== b.status) return a.status === 'running' ? -1 : 1;
@@ -723,22 +723,22 @@ export class SidebarCollector {
 
   async readTopicPreferences() {
     if (typeof this.paths?.preferences !== 'string' || !this.paths.preferences) {
-      return { requirementOverrides: {}, explicitTopicsOnly: true };
+      return { topicOverrides: {}, explicitTopicsOnly: true };
     }
     const prefs = await new PreferencesStore(this.paths.preferences).get();
     return {
-      requirementOverrides: prefs.requirementOverrides || {},
+      topicOverrides: prefs.topicOverrides || {},
       explicitTopicsOnly: prefs.explicitTopicsOnly !== false,
     };
   }
 
-  async snapshot({ force = false, showArchived = false, requirementOverrides, explicitTopicsOnly } = {}) {
-    let resolvedOverrides = requirementOverrides;
+  async snapshot({ force = false, showArchived = false, topicOverrides, explicitTopicsOnly } = {}) {
+    let resolvedOverrides = topicOverrides;
     let resolvedExplicitOnly = explicitTopicsOnly;
     if (!resolvedOverrides || typeof resolvedOverrides !== 'object' || typeof resolvedExplicitOnly !== 'boolean') {
       const stored = await this.readTopicPreferences();
       if (!resolvedOverrides || typeof resolvedOverrides !== 'object') {
-        resolvedOverrides = stored.requirementOverrides;
+        resolvedOverrides = stored.topicOverrides;
       }
       if (typeof resolvedExplicitOnly !== 'boolean') {
         resolvedExplicitOnly = stored.explicitTopicsOnly;
@@ -767,7 +767,7 @@ export class SidebarCollector {
       rows,
       archivedIds,
       showArchived,
-      requirementOverrides: resolvedOverrides,
+      topicOverrides: resolvedOverrides,
       explicitTopicsOnly: resolvedExplicitOnly,
     });
     this.snapshotCache = { fetchedAt: Date.now(), showArchived, overridesKey, data };

@@ -1,11 +1,39 @@
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { platformPaths } from './platform.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const BINDING = '__agyProjectSidebarCallV1';
+const DEBUG_PORT_FILE = 'DevToolsActivePort';
+const GUARD_FILE = 'debug-relaunch-guard.json';
+const DEFAULT_RELAUNCH_COOLDOWN_MS = 60000;
+const DEFAULT_RELAUNCH_WINDOW_MS = 600000;
+const DEFAULT_RELAUNCH_MAX_ATTEMPTS = 2;
+
+export const DEBUG_ARGS = ['--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1'];
+
+const FIX_COMMANDS = ['python3 manage.py install-launcher', 'python3 manage.py launch --relaunch'];
+
+export const DEBUG_PORT_HINTS = {
+  'missing-debug-port': `${DEBUG_PORT_FILE} is absent, so Antigravity was launched without ${DEBUG_ARGS.join(' ')}. Fix: ${FIX_COMMANDS.join('  |  ')}`,
+  'invalid-debug-port': `${DEBUG_PORT_FILE} holds no usable port. Fully quit Antigravity and relaunch it with the debug flags. Fix: ${FIX_COMMANDS.join('  |  ')}`,
+  'debug-port-stale': `${DEBUG_PORT_FILE} points at a dead port; the Antigravity main process restarted without the debug flags. Quit and relaunch with them. Fix: ${FIX_COMMANDS.join('  |  ')}`,
+};
+
+const RELAUNCH_REASONS = new Set(Object.keys(DEBUG_PORT_HINTS));
+
+export class DebugPortError extends Error {
+  constructor(reason, message, cause = null) {
+    super(message);
+    this.name = 'DebugPortError';
+    this.reason = reason;
+    this.hint = DEBUG_PORT_HINTS[reason] || '';
+    if (cause) this.cause = cause;
+  }
+}
 
 export function validTarget(target, port) {
   try {
@@ -45,14 +73,65 @@ function jsonGet(port, path) {
   });
 }
 
-export async function discoverTargets(profile) {
-  const text = await readFile(join(profile, 'DevToolsActivePort'), 'utf8');
-  if (text.length > 1024) throw new Error('Invalid DevToolsActivePort file');
+export async function readDebugPort(profile, readImpl = readFile) {
+  let text;
+  try {
+    text = await readImpl(join(profile, DEBUG_PORT_FILE), 'utf8');
+  } catch (error) {
+    throw new DebugPortError(
+      'missing-debug-port',
+      `Antigravity debug port unavailable: ${DEBUG_PORT_FILE} is absent from ${profile}`,
+      error,
+    );
+  }
+  if (text.length > 1024) throw new DebugPortError('invalid-debug-port', `Invalid ${DEBUG_PORT_FILE} file`);
   const port = Number(text.split(/\r?\n/)[0]);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid renderer port');
-  const targets = await jsonGet(port, '/json/list');
-  if (!Array.isArray(targets)) throw new Error('Invalid renderer discovery response');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new DebugPortError('invalid-debug-port', `Invalid renderer port in ${DEBUG_PORT_FILE}`);
+  }
+  return port;
+}
+
+export async function discoverTargets(profile, readImpl = readFile) {
+  const port = await readDebugPort(profile, readImpl);
+  let targets;
+  try {
+    targets = await jsonGet(port, '/json/list');
+  } catch (error) {
+    throw new DebugPortError(
+      'debug-port-stale',
+      `Debug port ${port} does not answer /json/list; the Antigravity main process no longer owns it`,
+      error,
+    );
+  }
+  if (!Array.isArray(targets)) throw new DebugPortError('debug-port-stale', 'Invalid renderer discovery response');
   return targets.filter(target => validTarget(target, port));
+}
+
+export function relaunchDue({
+  guard = null,
+  now = 0,
+  cooldownMs = DEFAULT_RELAUNCH_COOLDOWN_MS,
+  windowMs = DEFAULT_RELAUNCH_WINDOW_MS,
+  maxAttempts = DEFAULT_RELAUNCH_MAX_ATTEMPTS,
+} = {}) {
+  const lastAttemptAt = Number(guard?.lastAttemptAt);
+  if (Number.isFinite(lastAttemptAt) && lastAttemptAt > 0 && now - lastAttemptAt < cooldownMs) {
+    return { due: false, reason: 'cooldown', retryInMs: cooldownMs - (now - lastAttemptAt) };
+  }
+  const history = (Array.isArray(guard?.history) ? guard.history : [])
+    .map(Number)
+    .filter(at => Number.isFinite(at) && at > 0 && now >= at && now - at < windowMs);
+  if (history.length >= maxAttempts) {
+    return { due: false, reason: 'attempt-limit', retryInMs: Math.max(0, windowMs - (now - history[0])) };
+  }
+  return { due: true, reason: null, retryInMs: 0 };
+}
+
+export function relaunchWindow(history, now, windowMs) {
+  return (Array.isArray(history) ? history : [])
+    .map(Number)
+    .filter(at => Number.isFinite(at) && at > 0 && now >= at && now - at < windowMs);
 }
 
 export class CdpConnection {
@@ -211,6 +290,15 @@ export class RuntimeUi {
     source,
     profile = platformPaths().profile,
     dataDir,
+    settingsFile = null,
+    manageScript = null,
+    autoRelaunch = null,
+    relaunchCooldownMs = DEFAULT_RELAUNCH_COOLDOWN_MS,
+    relaunchWindowMs = DEFAULT_RELAUNCH_WINDOW_MS,
+    relaunchMaxAttempts = DEFAULT_RELAUNCH_MAX_ATTEMPTS,
+    spawnImpl = spawn,
+    nowFn = () => Date.now(),
+    onMissingDebugPort = null,
     owner = null,
     owns = async () => true,
     enabled = async () => true,
@@ -233,16 +321,84 @@ export class RuntimeUi {
     this.running = false;
     this.stopping = false;
     this.busy = false;
+    this.settingsFile = settingsFile || (dataDir ? join(dirname(dataDir), 'settings.json') : null);
+    this.manageScript = manageScript;
+    this.autoRelaunch = autoRelaunch;
+    this.relaunchCooldownMs = relaunchCooldownMs;
+    this.relaunchWindowMs = relaunchWindowMs;
+    this.relaunchMaxAttempts = relaunchMaxAttempts;
+    this.spawnImpl = spawnImpl;
+    this.nowFn = nowFn;
+    this.onMissingDebugPort = onMissingDebugPort;
+    this.relaunching = false;
     this.binding = owner ? `${BINDING}_${owner.replace(/[^a-zA-Z0-9_]/g, '')}` : BINDING;
     this.health = { state: 'waiting', mode: 'runtime', message: 'Waiting for Antigravity renderer', windows: 0 };
+  }
+
+  async readJsonFile(path) {
+    if (!path) return null;
+    try {
+      const parsed = JSON.parse(await readFile(path, 'utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      // boundary: settings.json and the guard file are optional until first write.
+      return null;
+    }
+  }
+
+  async autoRelaunchAllowed(settings) {
+    if (typeof this.autoRelaunch === 'function') return (await this.autoRelaunch()) === true;
+    if (typeof this.autoRelaunch === 'boolean') return this.autoRelaunch;
+    return settings?.autoRelaunchDebug === true;
+  }
+
+  async maybeRelaunchHost(reason, hint) {
+    if (this.relaunching || this.stopping || !this.dataDir) return null;
+    if (!RELAUNCH_REASONS.has(reason)) return null;
+    this.relaunching = true;
+    try {
+      const now = this.nowFn();
+      const [settings, guard] = await Promise.all([
+        this.readJsonFile(this.settingsFile),
+        this.readJsonFile(join(this.dataDir, GUARD_FILE)),
+      ]);
+      if (!await this.autoRelaunchAllowed(settings)) return { scheduled: false, reason: 'disabled' };
+      const decision = relaunchDue({
+        guard,
+        now,
+        cooldownMs: this.relaunchCooldownMs,
+        windowMs: this.relaunchWindowMs,
+        maxAttempts: this.relaunchMaxAttempts,
+      });
+      if (!decision.due) return { scheduled: false, reason: decision.reason, retryInMs: decision.retryInMs };
+      const script = this.manageScript || (typeof settings?.manageScript === 'string' ? settings.manageScript : '');
+      if (!script) return { scheduled: false, reason: 'no-manage-script' };
+      const history = relaunchWindow(guard?.history, now, this.relaunchWindowMs);
+      await mkdir(this.dataDir, { recursive: true });
+      await writeFile(join(this.dataDir, GUARD_FILE), JSON.stringify({ lastAttemptAt: now, reason, history: [...history, now] }, null, 2) + '\n');
+      const child = this.spawnImpl(process.env.AGY_SIDEBAR_PYTHON || 'python3', [script, 'launch', '--relaunch'], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child?.on?.('error', () => {}); // boundary: a failed spawn must not take the sidecar down with it.
+      child?.unref?.();
+      return { scheduled: true, script, cooldownMs: this.relaunchCooldownMs, hint };
+    } finally {
+      this.relaunching = false;
+    }
   }
 
   rendererGuard(expr) {
     return this.owner ? `if(window.__agyProjectSidebarOwner===${JSON.stringify(this.owner)}){${expr}}` : expr;
   }
 
-  async setHealth(state, message) {
-    this.health = { state, mode: 'runtime', message, windows: this.sessions.size, checkedAt: new Date().toISOString() };
+  async setHealth(state, message, extra = {}) {
+    const details = {};
+    for (const key of ['reason', 'hint', 'relaunch']) {
+      const value = extra[key];
+      if (value !== undefined && value !== null && value !== '') details[key] = value;
+    }
+    this.health = { state, mode: 'runtime', ...details, message, windows: this.sessions.size, checkedAt: new Date().toISOString() };
     if (this.dataDir && await this.owns()) {
       try {
         await mkdir(this.dataDir, { recursive: true });
@@ -309,7 +465,7 @@ export class RuntimeUi {
         const tree = await this.snapshot({
           force: req.input?.force === true,
           showArchived: prefs.showArchived,
-          requirementOverrides: prefs.requirementOverrides,
+          topicOverrides: prefs.topicOverrides,
           explicitTopicsOnly: prefs.explicitTopicsOnly !== false,
         });
         result = { ...tree, preferences: prefs };
@@ -427,9 +583,24 @@ export class RuntimeUi {
           this.sessions.delete(url);
         }
       }
-      await this.setHealth(this.sessions.size ? 'attached' : 'waiting', this.sessions.size ? `Attached to ${this.sessions.size} renderer window(s)` : 'Waiting for Antigravity workbench window');
+      await this.setHealth(this.sessions.size ? 'attached' : 'waiting', this.sessions.size ? `Attached to ${this.sessions.size} renderer window(s)` : 'Waiting for Antigravity workbench window', { reason: this.sessions.size ? 'attached' : 'no-renderer-target' });
     } catch (error) {
-      await this.setHealth('waiting', error.message || 'Renderer unavailable');
+      const reason = error instanceof DebugPortError ? error.reason : 'renderer-unavailable';
+      const hint = error instanceof DebugPortError ? error.hint : '';
+      let relaunch = null;
+      if (RELAUNCH_REASONS.has(reason) && !this.stopping && await this.owns()) {
+        try {
+          relaunch = await this.maybeRelaunchHost(reason, hint);
+        } catch (relaunchError) {
+          relaunch = { scheduled: false, reason: `spawn-failed: ${relaunchError.message}` };
+        }
+        try { await this.onMissingDebugPort?.({ reason, hint, relaunch }); } catch { /* relaunch reporting must not stop collection */ }
+      }
+      await this.setHealth('waiting', error.message || 'Renderer unavailable', {
+        reason,
+        hint,
+        relaunch: relaunch ? (relaunch.scheduled ? 'scheduled' : relaunch.reason || 'not-scheduled') : 'off',
+      });
     } finally {
       this.busy = false;
     }

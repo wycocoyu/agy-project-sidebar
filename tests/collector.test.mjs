@@ -231,18 +231,18 @@ test('SidebarCollector reads SQLite conversation_summaries and excludes killed/n
   }
 });
 
-test('PreferencesStore validates, atomically persists, and patches requirementOverrides', async () => {
+test('PreferencesStore validates, atomically persists, and patches topicOverrides', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-ps-reqov-'));
   const prefsPath = join(dir, 'preferences.json');
   try {
     const store = new PreferencesStore(prefsPath);
     const initial = await store.get();
-    assert.deepEqual(initial.requirementOverrides, {});
-    assert.deepEqual(DEFAULT_PREFERENCES.requirementOverrides, {});
+    assert.deepEqual(initial.topicOverrides, {});
+    assert.deepEqual(DEFAULT_PREFERENCES.topicOverrides, {});
 
     const saved = await store.set({
       language: 'en',
-      requirementOverrides: {
+      topicOverrides: {
         'conv-1': { key: '  COC-4  ', label: '  COC-4   OpenViking插件  ' },
         'conv-2': { key: 'Issue 17', label: 'Issue 17 兼容' },
         'conv-inbox': { key: 'INBOX', label: 'ignored' },
@@ -252,23 +252,26 @@ test('PreferencesStore validates, atomically persists, and patches requirementOv
       },
     });
     assert.equal(saved.language, 'en');
-    assert.deepEqual(saved.requirementOverrides, {
+    assert.deepEqual(saved.topicOverrides, {
       'conv-1': { key: 'COC-4', label: 'COC-4 OpenViking插件' },
       'conv-2': { key: 'Issue 17', label: 'Issue 17 兼容' },
       'conv-inbox': { key: 'INBOX', label: '' },
     });
 
-    const patched = await store.patchRequirementOverrides(
+    const patched = await store.patchTopicOverrides(
       { 'conv-3': { key: 'MUL-797', label: 'MUL-797 通用Runner' }, 'conv-2': null },
       { remove: ['conv-inbox'] },
     );
-    assert.deepEqual(patched.requirementOverrides, {
+    assert.deepEqual(patched.topicOverrides, {
       'conv-1': { key: 'COC-4', label: 'COC-4 OpenViking插件' },
       'conv-3': { key: 'MUL-797', label: 'MUL-797 通用Runner' },
     });
 
     const disk = JSON.parse(readFileSync(prefsPath, 'utf8'));
-    assert.deepEqual(disk.requirementOverrides, patched.requirementOverrides);
+    assert.deepEqual(disk.topicOverrides, patched.topicOverrides);
+
+    writeFileSync(prefsPath, JSON.stringify({ requirementOverrides: { 'conv-9': { key: 'HIST', label: 'HIST 历史键' } } }));
+    assert.deepEqual((await store.get()).topicOverrides, { 'conv-9': { key: 'HIST', label: 'HIST 历史键' } });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -298,7 +301,7 @@ test('buildSidebarSnapshot enforces strict 3-tier resolution (overrides > title 
   const snap = buildSidebarSnapshot({
     rawProjects,
     rows,
-    requirementOverrides: {
+    topicOverrides: {
       'ov-1': { key: 'COC-4', label: 'COC-4 统一需求组' },
       'ov-2': { key: 'ISSUE:COC-4', label: 'COC-4 统一需求组' },
       'iss-p1': { key: 'Issue 17', label: 'Issue 17 Coco' },
@@ -334,7 +337,7 @@ test('buildSidebarSnapshot enforces strict 3-tier resolution (overrides > title 
 
   const assigned = assignRequirements(
     [{ id: 'x1', title: '1120 | 设计 | Q137 延时分析', projectKey: 'p-coco' }],
-    { requirementOverrides: {} },
+    { topicOverrides: {} },
   );
   assert.equal(assigned[0].reqKey, 'ISSUE:Q137');
 });

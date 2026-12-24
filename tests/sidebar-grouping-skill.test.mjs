@@ -113,7 +113,7 @@ test('previewGrouping, applyGrouping, verifyGrouping, and clear write Sidecar ov
     assert.match(splitPreview.warnings.join(' '), /Cross-project split/);
     assert.equal('readyCommands' in splitPreview, false);
 
-    // 2) COC-4 merges all 3 across projects cleanly via Sidecar requirementOverrides
+    // 2) COC-4 merges all 3 across projects cleanly via Sidecar topicOverrides
     const mergedPreview = previewGrouping(state, [
       parseOverrideSpec('8f158ad9=COC-4|COC-4 OpenViking自动召回与插件'),
       parseOverrideSpec('5c3cb349=COC-4|COC-4 拉OV代码查AGY插件支持'),
@@ -126,7 +126,7 @@ test('previewGrouping, applyGrouping, verifyGrouping, and clear write Sidecar ov
     assert.equal(mergedPreview.perBucket.idle.count, 2);
     assert.deepEqual(mergedPreview.perBucket.idle.reqLabels, ['COC-4 拉OV代码查AGY插件支持']);
 
-    // 3) applyGrouping persists requirementOverrides to preferences.json WITHOUT modifying SQLite titles or timestamps
+    // 3) applyGrouping persists topicOverrides to preferences.json WITHOUT modifying SQLite titles or timestamps
     const applied = await applyGrouping(state, [
       { idQuery: '8f158ad9', key: 'COC-4', label: 'COC-4 OpenViking自动召回与插件' },
       { idQuery: '5c3cb349', key: 'COC-4', label: 'COC-4 OpenViking自动召回与插件' },
@@ -219,12 +219,12 @@ test('previewGrouping, applyGrouping, verifyGrouping, and clear write Sidecar ov
   }
 });
 
-test('manage.py RUNTIME_ITEMS bundles skills directory and SKILL.md uses requirementOverrides without agy-rename', () => {
+test('manage.py RUNTIME_ITEMS bundles skills directory and SKILL.md uses topicOverrides without agy-rename', () => {
   const manageSrc = readFileSync('manage.py', 'utf8');
   assert.match(manageSrc, /RUNTIME_ITEMS\s*=\s*\([^)]*'skills'/);
   const skillSrc = readFileSync('skills/agy-sidebar-grouping/SKILL.md', 'utf8');
   assert.match(skillSrc, /^---\nname:\s*agy-sidebar-grouping\n/m);
-  assert.match(skillSrc, /requirementOverrides/);
+  assert.match(skillSrc, /topicOverrides/);
   assert.match(skillSrc, /preview-grouping\.mjs apply/);
   assert.equal(/agy-rename/.test(skillSrc), false);
 });

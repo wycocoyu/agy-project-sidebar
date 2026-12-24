@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { platformPaths } from './platform.mjs';
 
 const VALID_LANGUAGES = new Set(['zh-CN', 'en']);
-export const VALID_DIMENSIONS = ['project', 'requirement', 'repo', 'location', 'status'];
+export const VALID_DIMENSIONS = ['project', 'topic', 'repo', 'location', 'status'];
 const VALID_DIM_SET = new Set(VALID_DIMENSIONS);
 export const VALID_RETIRE_HOURS = [12, 24, 48, 168];
 const VALID_RETIRE_SET = new Set(VALID_RETIRE_HOURS);
@@ -21,18 +21,19 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   inboxFollowUp: Object.freeze({}),
   inboxSnoozed: Object.freeze({}),
   explicitTopicsOnly: true,
-  requirementOverrides: Object.freeze({}),
+  topicOverrides: Object.freeze({}),
+  groupIdleAtMs: Object.freeze({}),
 });
 
 function toNonNegInt(value, fallback = 0) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : fallback;
 }
 
-function sanitizeIdMap(rawMap, parseEntry, sortValue, maxEntries) {
+function sanitizeIdMap(rawMap, parseEntry, sortValue, maxEntries, maxKeyLen = 128) {
   if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
   const entries = [];
   for (const [key, val] of Object.entries(rawMap)) {
-    if (typeof key !== 'string' || !key || key.length > 128) continue;
+    if (typeof key !== 'string' || !key || key.length > maxKeyLen) continue;
     const parsed = parseEntry(val);
     if (parsed != null) entries.push([key, parsed]);
   }
@@ -65,7 +66,12 @@ function parseSnoozedEntry(val) {
   return { untilMs, setAtMs, updatedMs: toNonNegInt(val.updatedMs, 0) };
 }
 
-export function parseRequirementOverrideEntry(val) {
+function parseIdleAtMs(val) {
+  if (typeof val !== 'number' || !Number.isInteger(val) || val <= 0) return null;
+  return val <= Date.now() + 3_600_000 ? val : null;
+}
+
+export function parseTopicOverrideEntry(val) {
   if (!val || typeof val !== 'object' || Array.isArray(val)) return null;
   const key = typeof val.key === 'string' ? val.key.replace(/\s+/g, ' ').trim() : '';
   if (!key || key.length > 160) return null;
@@ -102,7 +108,8 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     } else if (Array.isArray(raw.groupByDimensions)) {
       const seen = new Set();
       groupByDimensions = [];
-      for (const dim of raw.groupByDimensions) {
+      for (const rawDim of raw.groupByDimensions) {
+        const dim = rawDim === 'requirement' ? 'topic' : rawDim;
         if (typeof dim === 'string' && VALID_DIM_SET.has(dim) && !seen.has(dim)) {
           seen.add(dim);
           groupByDimensions.push(dim);
@@ -110,7 +117,7 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
       }
     }
   } else if (raw.groupByRequirement === true && groupByDimensions === null) {
-    groupByDimensions = ['requirement'];
+    groupByDimensions = ['topic'];
   }
 
   let collapsedGroupKeys = Array.isArray(base.collapsedGroupKeys) ? [...base.collapsedGroupKeys] : [];
@@ -145,8 +152,16 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     ? raw.explicitTopicsOnly
     : (typeof base.explicitTopicsOnly === 'boolean' ? base.explicitTopicsOnly : DEFAULT_PREFERENCES.explicitTopicsOnly);
 
-  const rawOverrides = 'requirementOverrides' in raw ? raw.requirementOverrides : base.requirementOverrides;
-  const requirementOverrides = sanitizeIdMap(rawOverrides, parseRequirementOverrideEntry, () => 0, 2000);
+  let rawOverrides = base.topicOverrides;
+  if ('topicOverrides' in raw) {
+    rawOverrides = raw.topicOverrides;
+  } else if ('requirementOverrides' in raw) {
+    rawOverrides = raw.requirementOverrides;
+  }
+  const topicOverrides = sanitizeIdMap(rawOverrides, parseTopicOverrideEntry, () => 0, 2000);
+
+  const rawGroupIdle = 'groupIdleAtMs' in raw ? raw.groupIdleAtMs : base.groupIdleAtMs;
+  const groupIdleAtMs = sanitizeIdMap(rawGroupIdle, parseIdleAtMs, v => v, 1000, 320);
 
   return {
     language,
@@ -160,7 +175,8 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     inboxFollowUp,
     inboxSnoozed,
     explicitTopicsOnly,
-    requirementOverrides,
+    topicOverrides,
+    groupIdleAtMs,
   };
 }
 
@@ -205,25 +221,25 @@ export class PreferencesStore {
     return run;
   }
 
-  async patchRequirementOverrides(updates = {}, { remove = [] } = {}) {
+  async patchTopicOverrides(updates = {}, { remove = [] } = {}) {
     if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
-      throw new Error('Invalid requirementOverrides updates');
+      throw new Error('Invalid topicOverrides updates');
     }
     const removeSet = new Set(Array.isArray(remove) ? remove.filter(id => typeof id === 'string' && id) : []);
     const run = this.queue.then(async () => {
       const current = await this.get();
-      const next = { ...(current.requirementOverrides || {}) };
+      const next = { ...(current.topicOverrides || {}) };
       for (const id of removeSet) delete next[id];
       for (const [id, entry] of Object.entries(updates)) {
         if (typeof id !== 'string' || !id || id.length > 128) continue;
         if (entry === null) {
           delete next[id];
         } else {
-          const parsed = parseRequirementOverrideEntry(entry);
+          const parsed = parseTopicOverrideEntry(entry);
           if (parsed) next[id] = parsed;
         }
       }
-      const merged = normalizePreferences({ ...current, requirementOverrides: next }, current);
+      const merged = normalizePreferences({ ...current, topicOverrides: next }, current);
       await atomicWriteJson(this.file, merged);
       return merged;
     });
