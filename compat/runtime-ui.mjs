@@ -373,15 +373,23 @@ export class RuntimeUi {
       });
       if (!decision.due) return { scheduled: false, reason: decision.reason, retryInMs: decision.retryInMs };
       const script = this.manageScript || (typeof settings?.manageScript === 'string' ? settings.manageScript : '');
-      if (!script) return { scheduled: false, reason: 'no-manage-script' };
+      if (!script) return { scheduled: false, reason: 'script-missing' };
       const history = relaunchWindow(guard?.history, now, this.relaunchWindowMs);
+      let child;
+      try {
+        child = this.spawnImpl(process.env.AGY_SIDEBAR_PYTHON || 'python3', [script, 'launch', '--relaunch'], {
+          detached: true,
+          stdio: 'ignore',
+        });
+      } catch (error) {
+        // boundary: a failed spawn must not consume the cooldown budget, so the guard file stays untouched.
+        return { scheduled: false, reason: 'spawn-failed', script, detail: error?.message || String(error) };
+      }
       await mkdir(this.dataDir, { recursive: true });
       await writeFile(join(this.dataDir, GUARD_FILE), JSON.stringify({ lastAttemptAt: now, reason, history: [...history, now] }, null, 2) + '\n');
-      const child = this.spawnImpl(process.env.AGY_SIDEBAR_PYTHON || 'python3', [script, 'launch', '--relaunch'], {
-        detached: true,
-        stdio: 'ignore',
-      });
-      child?.on?.('error', () => {}); // boundary: a failed spawn must not take the sidecar down with it.
+      child?.on?.('error', (error) => {
+        this.relaunchFailure = { at: this.nowFn(), script, detail: error?.message || String(error) };
+      }); // boundary: a failed spawn must not take the sidecar down with it, but it must stay visible.
       child?.unref?.();
       return { scheduled: true, script, cooldownMs: this.relaunchCooldownMs, hint };
     } finally {
@@ -399,6 +407,7 @@ export class RuntimeUi {
       const value = extra[key];
       if (value !== undefined && value !== null && value !== '') details[key] = value;
     }
+    if (this.relaunchFailure) details.relaunchFault = this.relaunchFailure;
     this.health = { state, mode: 'runtime', ...details, message, windows: this.sessions.size, checkedAt: new Date().toISOString() };
     if (this.dataDir && await this.owns()) {
       try {
