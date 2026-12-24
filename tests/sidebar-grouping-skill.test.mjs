@@ -78,7 +78,6 @@ test('previewGrouping, applyGrouping, verifyGrouping, and clear write Sidecar ov
       inboxAutoRetireHours: 24,
       inboxSettled: {},
       inboxFollowUp: {},
-      inboxSnoozed: {},
     }));
 
     const state = await loadSidebarState({

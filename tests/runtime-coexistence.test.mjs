@@ -68,7 +68,6 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       inboxAutoRetireHours: 24,
       inboxSettled: {},
       inboxFollowUp: {},
-      inboxSnoozed: {},
       explicitTopicsOnly: true,
       topicOverrides: {},
       groupIdleAtMs: {},
@@ -95,7 +94,10 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
     assert.equal(updated.inboxAutoRetireHours, 48);
     assert.deepEqual(updated.inboxSettled, { 'c-1': { atMs: 1700000100000, updatedMs: 1700000090000 } });
     assert.deepEqual(updated.inboxFollowUp, { 'c-2': 1700000200000 });
-    assert.deepEqual(updated.inboxSnoozed, { 'c-3': { untilMs: 1700005000000, setAtMs: 1700000300000, updatedMs: 1700000000000 } });
+    // inboxSnoozed was retired with the Snooze feature: an unknown key must not survive a write,
+    // and the persisted shape must equal the default shape exactly.
+    assert.equal(Object.prototype.hasOwnProperty.call(updated, 'inboxSnoozed'), false);
+    assert.deepEqual(Object.keys(updated).sort(), Object.keys(DEFAULT_PREFERENCES).sort());
     assert.deepEqual(updated.groupIdleAtMs, { 'topic:a': 1700000400000, ['t'.repeat(320)]: 1700000400002 });
 
     const cleared = await store.set({ groupByDimensions: [] });
