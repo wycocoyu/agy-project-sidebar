@@ -693,26 +693,46 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
   console.warn = (...args) => { warns.push(args.join(' ')); };
 
   try {
+    // convergence is polled through observable state instead of a fixed sleep, so the case cannot
+    // flake on a slow machine and still fails loudly when the sync wiring is missing
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const ctxNodes = () => menu.querySelectorAll('[data-agy-ctx="true"]');
+
     widgetMount({ updateConversationAnnotations: () => ({}) });
-    await new Promise(resolve => setTimeout(resolve, 10));
+    for (let i = 0; i < 8 && !win.__agyProjectSidebarDiag?.().bridgeAvailable; i += 1) await tick();
+    assert.equal(win.__agyProjectSidebarDiag().bridgeAvailable, true, 'renderer bridge never came up');
 
     // the initial mount sync legitimately warns (no row menu has been opened yet); only a warn after
     // the menu was opened with a known target would mean the tracking path is broken
     const warnsBefore = warns.length;
+    // the mount-time sync legitimately runs before any row menu exists; only what happens after the
+    // menu was opened with a known target is a defect signal
+    const mountDiag = win.__agyProjectSidebarDiag();
     win.emit('pointerdown', { target: kebab });
     moCallback?.();
+    for (let i = 0; i < 8 && ctxNodes().length < 2; i += 1) {
+      await tick();
+      moCallback?.();
+    }
 
     const diagAfterOpen = win.__agyProjectSidebarDiag();
     assert.equal(diagAfterOpen.contextConvId, 'conv-ctx-1');
     assert.equal(diagAfterOpen.bridgeAvailable, true);
     assert.equal(diagAfterOpen.lastError ?? null, null);
-    assert.equal(diagAfterOpen.injected >= 1, true, `diag reported ${diagAfterOpen.injected} injections`);
+    assert.equal(diagAfterOpen.menusSeen > mountDiag.menusSeen, true, `menu open was never observed: ${JSON.stringify(diagAfterOpen)}`);
+    assert.equal(
+      diagAfterOpen.skippedNoTarget,
+      mountDiag.skippedNoTarget,
+      `sync skipped a tracked target: ${JSON.stringify({ mountDiag, diagAfterOpen })}`,
+    );
 
-    const injected = menu.querySelectorAll('[data-agy-ctx="true"]');
+    const injected = ctxNodes();
     const ids = injected.map(n => n.getAttribute('data-testid'));
-    // D23: "new topic and assign" is unconditional, so an open row menu must never show zero entries
-    assert.equal(injected.length >= 1, true, `injected=${injected.length} (${ids.join(',')}); warns=${warns.join(' | ') || 'none'}`);
+    // unified gate (verifier #233): at least one entry always, and the move submenu additionally
+    // appears because this harness seeded an existing topic override
+    assert.equal(injected.length >= 2, true, `injected=${injected.length} (${ids.join(',')}); warns=${warns.join(' | ') || 'none'}`);
     assert.equal(ids.includes('conversation-new-topic-menu-item'), true);
+    assert.equal(ids.includes('conversation-move-topic-submenu'), true);
 
     const slots = menu.children.map(n => n.getAttribute('data-testid'));
     assert.equal(slots.indexOf('conversation-new-topic-menu-item') < slots.indexOf('conversation-copy-submenu'), true);
@@ -721,8 +741,9 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
     moCallback?.();
     win.emit('pointerdown', { target: kebab });
     moCallback?.();
+    await tick();
     assert.deepEqual(
-      menu.querySelectorAll('[data-agy-ctx="true"]').map(n => n.getAttribute('data-testid')).sort(),
+      ctxNodes().map(n => n.getAttribute('data-testid')).sort(),
       ids.slice().sort(),
     );
     // the tracked-target fallback must not fire once the row is known
@@ -732,9 +753,6 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
       `unexpected warns: ${warns.slice(warnsBefore).join(' | ')}`,
     );
 
-    // let any timer the click scheduled (toast auto-dismiss) fire while the harness is still live
-    await new Promise(resolve => setTimeout(resolve, 40));
-
     // activating "new topic and assign" enters the naming phase without touching the store (D28)
     const newTopicItem = menu.querySelector('[data-testid="conversation-new-topic-menu-item"]');
     for (const fn of newTopicItem.listeners.get('click') || []) fn({ preventDefault() {}, stopPropagation() {} });
@@ -743,7 +761,7 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
 
     // disposal must remove every injected node and drop the diagnostic hook
     win.__agyProjectSidebarDispose();
-    assert.equal(menu.querySelectorAll('[data-agy-ctx="true"]').length, 0);
+    assert.equal(ctxNodes().length, 0);
     assert.equal(win.__agyProjectSidebarDiag, undefined);
   } finally {
     globalThis.window?.__agyProjectSidebarDispose?.();
