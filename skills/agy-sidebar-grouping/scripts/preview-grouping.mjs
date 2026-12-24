@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
  * Search, preflight validation, Sidecar override write, and verification helper
- * for organizing Antigravity conversations into unified sidebar requirement groups.
+ * for organizing Antigravity conversations into unified sidebar topic groups.
  *
- * Uses Sidecar requirementOverrides in preferences.json without mutating AGY
+ * Uses Sidecar topicOverrides in preferences.json without mutating AGY
  * SQLite, .pbtxt, or last_modified_time (never calls agy-rename).
  */
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { platformPaths } from '../../../compat/platform.mjs';
-import { parseRequirementOverrideEntry, PreferencesStore } from '../../../compat/preferences.mjs';
+import { parseTopicOverrideEntry, PreferencesStore } from '../../../compat/preferences.mjs';
 import { assignRequirements, buildSidebarSnapshot, SidebarCollector } from '../../../sidecars/panel/collector.mjs';
 
 const require = createRequire(import.meta.url);
@@ -53,7 +53,7 @@ export function validateTitle(title) {
   };
 }
 
-/** Validate a Sidecar requirementOverrides entry `{ key, label }`. */
+/** Validate a Sidecar topicOverrides entry `{ key, label }`. */
 export function validateOverrideEntry(entry) {
   const errors = [];
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -67,8 +67,8 @@ export function validateOverrideEntry(entry) {
     if (!label) errors.push('Override label must be non-empty');
     else if (label.length > 200) errors.push(`Override label exceeds 200 chars (${label.length})`);
   }
-  const parsed = parseRequirementOverrideEntry({ key, label });
-  if (!parsed && errors.length === 0) errors.push('Invalid requirementOverride entry');
+  const parsed = parseTopicOverrideEntry({ key, label });
+  if (!parsed && errors.length === 0) errors.push('Invalid topicOverride entry');
   return {
     ok: errors.length === 0 && Boolean(parsed),
     key: parsed?.key || key,
@@ -144,7 +144,7 @@ function deriveFallbackProjectsFromRows(rows) {
   return [...byId.values()];
 }
 
-/** Load live or offline snapshot + preferences + 3-tier requirement + inbox annotations. */
+/** Load live or offline snapshot + preferences + 3-tier topic + inbox annotations. */
 export async function loadSidebarState({
   dbPath,
   prefsPath,
@@ -168,7 +168,7 @@ export async function loadSidebarState({
     snapshot = await collector.snapshot({
       force: true,
       showArchived,
-      requirementOverrides: prefs.requirementOverrides || {},
+      topicOverrides: prefs.topicOverrides || {},
       explicitTopicsOnly,
     });
   } else {
@@ -178,7 +178,7 @@ export async function loadSidebarState({
       rows,
       archivedIds,
       showArchived,
-      requirementOverrides: prefs.requirementOverrides || {},
+      topicOverrides: prefs.topicOverrides || {},
       explicitTopicsOnly,
     });
   }
@@ -251,7 +251,7 @@ export function summarizeSearchFragmentation(hits = []) {
 }
 
 /** Group items inside each status bucket and compute bucket-specific reqLabels. */
-function summarizePerBucket(baseConvs, targetIdSet, inboxModel, nowMs, requirementOverrides = {}, explicitTopicsOnly = true) {
+function summarizePerBucket(baseConvs, targetIdSet, inboxModel, nowMs, topicOverrides = {}, explicitTopicsOnly = true) {
   const byBucket = new Map();
   for (const conv of baseConvs) {
     const bucket = widgetTestApi.classifyInboxConversation(conv, inboxModel, nowMs).bucket;
@@ -260,7 +260,7 @@ function summarizePerBucket(baseConvs, targetIdSet, inboxModel, nowMs, requireme
   }
   const perBucket = {};
   for (const [bucket, list] of byBucket.entries()) {
-    const scoped = assignRequirements(list, { requirementOverrides, explicitTopicsOnly });
+    const scoped = assignRequirements(list, { topicOverrides, explicitTopicsOnly });
     const targetsHere = scoped.filter(c => targetIdSet.has(c.id));
     if (!targetsHere.length) continue;
     perBucket[bucket] = {
@@ -274,7 +274,7 @@ function summarizePerBucket(baseConvs, targetIdSet, inboxModel, nowMs, requireme
 }
 
 /**
- * Simulate applying Sidecar requirementOverrides and detect cross-project splits,
+ * Simulate applying Sidecar topicOverrides and detect cross-project splits,
  * invalid override entries, or bucket-level label splits BEFORE saving preferences.json.
  */
 export function previewGrouping(state, specs) {
@@ -292,11 +292,11 @@ export function previewGrouping(state, specs) {
 
   const explicitTopicsOnly = state.prefs?.explicitTopicsOnly !== false;
   const mergedOverrides = {
-    ...(state.prefs?.requirementOverrides || {}),
+    ...(state.prefs?.topicOverrides || {}),
     ...proposedOverrides,
   };
   const assignedAll = assignRequirements(state.conversations, {
-    requirementOverrides: mergedOverrides,
+    topicOverrides: mergedOverrides,
     explicitTopicsOnly,
   });
   const targetIdSet = new Set(Object.keys(proposedOverrides));
@@ -308,9 +308,9 @@ export function previewGrouping(state, specs) {
   const validEntries = overrideChecks.every(o => o.ok);
   const singleGroup = uniqueReqKeys.length === 1 && !uniqueReqKeys[0]?.startsWith('INBOX');
   const warnings = [];
-  if (!validEntries) warnings.push('One or more requirementOverrides entries failed validation');
+  if (!validEntries) warnings.push('One or more topicOverrides entries failed validation');
   if (uniqueReqKeys.length === 1 && uniqueReqKeys[0]?.startsWith('INBOX')) {
-    warnings.push('Proposed overrides resolved to INBOX instead of a requirement group (use "COC-4", "Issue 17", etc.)');
+    warnings.push('Proposed overrides resolved to INBOX instead of a topic group (use "COC-4", "Issue 17", etc.)');
   }
   if (uniqueReqKeys.length > 1) {
     warnings.push(`Cross-project split detected (${uniqueReqKeys.length} groups): replace "Issue N"/"PR N"/bracket tag with a cross-project key like "COC-4"`);
@@ -332,7 +332,7 @@ export function previewGrouping(state, specs) {
   };
 }
 
-/** Write validated Sidecar requirementOverrides atomically and re-verify without touching AGY SQLite/.pbtxt. */
+/** Write validated Sidecar topicOverrides atomically and re-verify without touching AGY SQLite/.pbtxt. */
 export async function applyGrouping(state, specs) {
   const preview = previewGrouping(state, specs);
   if (!preview.ok) {
@@ -345,7 +345,7 @@ export async function applyGrouping(state, specs) {
     };
   }
   const store = new PreferencesStore(state.paths.preferences);
-  await store.patchRequirementOverrides(preview.proposedOverrides);
+  await store.patchTopicOverrides(preview.proposedOverrides);
   const afterState = await loadSidebarState({
     dbPath: state.paths.conversationsDb,
     prefsPath: state.paths.preferences,
@@ -362,18 +362,18 @@ export async function applyGrouping(state, specs) {
   };
 }
 
-/** Remove Sidecar requirementOverrides entries for the specified conversations. */
+/** Remove Sidecar topicOverrides entries for the specified conversations. */
 export async function clearGroupingOverrides(state, idSelectors) {
   if (!Array.isArray(idSelectors) || idSelectors.length === 0) {
     throw new Error('Provide at least one conversation ID or prefix to clear');
   }
   const fullIds = idSelectors.map(sel => resolveConversationId(state.conversations, sel));
   const store = new PreferencesStore(state.paths.preferences);
-  const updated = await store.patchRequirementOverrides({}, { remove: fullIds });
+  const updated = await store.patchTopicOverrides({}, { remove: fullIds });
   return {
     ok: true,
     removedIds: fullIds,
-    remainingCount: Object.keys(updated.requirementOverrides || {}).length,
+    remainingCount: Object.keys(updated.topicOverrides || {}).length,
   };
 }
 
@@ -386,7 +386,7 @@ export function verifyGrouping(state, idSelectors) {
   const targetSet = new Set(fullIds);
   const targets = state.conversations.filter(c => targetSet.has(c.id));
   const uniqueReqKeys = [...new Set(targets.map(c => c.reqKey))];
-  const overrides = state.prefs?.requirementOverrides || {};
+  const overrides = state.prefs?.topicOverrides || {};
   const explicitTopicsOnly = state.prefs?.explicitTopicsOnly !== false;
   const perBucket = summarizePerBucket(state.conversations, targetSet, state.inboxModel, state.nowMs, overrides, explicitTopicsOnly);
   const items = targets.map(c => ({
@@ -503,7 +503,7 @@ export function readInboxSummary(state, { includeIdle = false, idleLimit = 30 } 
 export async function dissolveTopic(state, topicQuery) {
   const q = String(topicQuery || '').trim().toLowerCase();
   if (!q) throw new Error('Provide a topic key or name to dissolve');
-  const overrides = state.prefs?.requirementOverrides || {};
+  const overrides = state.prefs?.topicOverrides || {};
   const matchedIds = [];
   for (const [id, entry] of Object.entries(overrides)) {
     const key = String(entry?.key || '').trim().toLowerCase();
@@ -517,12 +517,12 @@ export async function dissolveTopic(state, topicQuery) {
     return { ok: false, query: topicQuery, removedIds: [], remainingCount: Object.keys(overrides).length };
   }
   const store = new PreferencesStore(state.paths.preferences);
-  const updated = await store.patchRequirementOverrides({}, { remove: matchedIds });
+  const updated = await store.patchTopicOverrides({}, { remove: matchedIds });
   return {
     ok: true,
     query: topicQuery,
     removedIds: matchedIds,
-    remainingCount: Object.keys(updated.requirementOverrides || {}).length,
+    remainingCount: Object.keys(updated.topicOverrides || {}).length,
   };
 }
 

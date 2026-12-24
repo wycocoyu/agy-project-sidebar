@@ -124,7 +124,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
   process.once(sig, () => void shutdown());
 }
 
-async function applyRequirementOverridePayload(payload) {
+async function applyTopicOverridePayload(payload) {
   const body = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
   let updates = {};
   let remove = Array.isArray(body.remove) ? body.remove : [];
@@ -140,9 +140,9 @@ async function applyRequirementOverridePayload(payload) {
   } else if (body.set && typeof body.set === 'object' && !Array.isArray(body.set)) {
     updates = body.set;
   }
-  const updated = await preferences.patchRequirementOverrides(updates, { remove });
+  const updated = await preferences.patchTopicOverrides(updates, { remove });
   collector.invalidateCache();
-  return { requirementOverrides: updated.requirementOverrides };
+  return { topicOverrides: updated.topicOverrides };
 }
 
 if (isHostSidecar) {
@@ -153,7 +153,7 @@ if (isHostSidecar) {
     const prefs = await preferences.get();
     return collector.snapshot({
       showArchived: prefs.showArchived,
-      requirementOverrides: prefs.requirementOverrides,
+      topicOverrides: prefs.topicOverrides,
       explicitTopicsOnly: prefs.explicitTopicsOnly !== false,
     });
   }, 'GET');
@@ -164,11 +164,11 @@ if (isHostSidecar) {
     collector.invalidateCache();
     return updated;
   }, 'POST');
-  app.api('/api/requirement-overrides', async () => {
+  app.api('/api/topic-overrides', async () => {
     const prefs = await preferences.get();
-    return { requirementOverrides: prefs.requirementOverrides };
+    return { topicOverrides: prefs.topicOverrides };
   }, 'GET');
-  app.api('/api/requirement-overrides', data => applyRequirementOverridePayload(data), 'POST');
+  app.api('/api/topic-overrides', data => applyTopicOverridePayload(data), 'POST');
   app.run();
   integration.start();
 } else if (process.argv.includes('--bootstrap')) {
@@ -190,7 +190,7 @@ if (isHostSidecar) {
       const data = await collector.snapshot({
         force: url.searchParams.get('force') === '1',
         showArchived: prefs.showArchived,
-        requirementOverrides: prefs.requirementOverrides,
+        topicOverrides: prefs.topicOverrides,
         explicitTopicsOnly: prefs.explicitTopicsOnly !== false,
       });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -216,11 +216,11 @@ if (isHostSidecar) {
         return;
       }
     }
-    if (url.pathname === '/api/requirement-overrides') {
+    if (url.pathname === '/api/topic-overrides') {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       if (req.method === 'GET') {
         const prefs = await preferences.get();
-        res.end(JSON.stringify({ requirementOverrides: prefs.requirementOverrides }));
+        res.end(JSON.stringify({ topicOverrides: prefs.topicOverrides }));
         return;
       }
       if (req.method === 'POST') {
@@ -228,7 +228,7 @@ if (isHostSidecar) {
         for await (const c of req) body += c;
         let parsed;
         try { parsed = JSON.parse(body || '{}'); } catch { res.writeHead(400); res.end(JSON.stringify({ error: 'Invalid JSON' })); return; }
-        res.end(JSON.stringify(await applyRequirementOverridePayload(parsed)));
+        res.end(JSON.stringify(await applyTopicOverridePayload(parsed)));
         return;
       }
     }
