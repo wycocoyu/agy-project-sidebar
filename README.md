@@ -2,21 +2,147 @@
 
 [中文文档](README.zh-CN.md)
 
-Zero-chrome **Multi-Select Group By + Requirement** extension for Antigravity's official `Display Options -> Group By` menu, built cleanly with **AGY Sidecar (`restart_policy: "always"`) + Loopback CDP Runtime UI** (`DevToolsActivePort`).
+Zero-chrome **Multi-Select Group By + Topic** extension for Antigravity's official
+`Display Options -> Group By` menu, built cleanly with
+**AGY Sidecar (`restart_policy: "always"`) + Loopback CDP Runtime UI** (`DevToolsActivePort`).
 
 ## Why It Never Disappears on Restart or Update
 
-Legacy web-bundle patches modified `/Applications/Antigravity.app` binaries and injected regex replacements into minified `main.js`. Every Antigravity auto-update overwrote those files and invalidated minified symbols.
+Legacy web-bundle patches modified `/Applications/Antigravity.app` binaries and injected
+regex replacements into minified `main.js`. Every Antigravity auto-update overwrote those
+files and invalidated minified symbols.
 
-`agy-project-sidebar` never modifies `/Applications/Antigravity.app`. It runs as a standard plugin under `~/.gemini/config/plugins/agy-project-sidebar/` and extends Antigravity's official `Group By` menu directly, cleanly coexisting alongside [`wycocoyu/agy-context-dashboard`](https://github.com/wycocoyu/agy-context-dashboard).
+`agy-project-sidebar` never modifies `/Applications/Antigravity.app`. It runs as a standard
+plugin under `~/.gemini/config/plugins/agy-project-sidebar/` and extends Antigravity's
+official `Group By` menu directly, cleanly coexisting alongside
+[`wycocoyu/agy-context-dashboard`](https://github.com/wycocoyu/agy-context-dashboard).
+
+Antigravity `2.43.1` renamed the `Group By` menu anchors from `group-by-option-*` to
+`customize-group-by-option-*`. The plugin matches both spellings, so the injected `Topic`
+row still lands on 2.43.x and on the older builds already covered.
+
+## Native in 2.43.1 vs Added by the Plugin
+
+Verified against AGY Desktop `2.43.1` with `agy` CLI `1.6.4`.
+
+**Native, left untouched:**
+
+- `Group By` offers only `Project`, `Status`, `None`
+
+- `Sort By` (`Last Updated`), `Filters`, the `Archived Only` switch and the collapsed
+  `Advanced` section
+
+- `sidebar-inbox-mode`, plus drag-to-reorder of sidebar sections
+  (`sidebar-section-id`, `sidebar-section-drop-id`)
+
+**Added by this plugin:**
+
+- A `Topic` row inside the native `Group By` submenu
+
+- Ordered multi-select on that native menu (`Status + Topic`, `Project + Topic`,
+  shown as `1 ✓`, `2 ✓`)
+
+- The nested collapsible tree rendered from the selected dimensions
+
+- Group-level sticky status, and the Inbox actions layered on native Inbox mode
+
+Clicking `None` clears the multi-select and hands rendering straight back to native
+Antigravity.
 
 ## Features
 
-- **Zero Extra Sidebar Bars**: Adds zero custom toolbars, search boxes, or floating buttons to the sidebar.
-- **Official Multi-Select `Group By` (`Status + Requirement`, `Project + Requirement`, etc.)**: Appends `Requirement` directly inside Antigravity's official `Display Options` -> `Group By` submenu (`Project / Requirement / Repo / Environment / Status / None`) and turns `Group By` into an ordered multi-select menu (`1 ✓`, `2 ✓`). Clicking `None` clears multi-select and yields back to official Antigravity immediately.
-- **Multi-Level Collapsible Nested Tree**: Renders nested collapsible hierarchy sections (e.g. `In Progress -> MUL-797` and `Idle -> #2814 / Q137 / Standalone`) from Antigravity's full SQLite database + `language_server` projects while keeping `Pinned Conversations` and the `Conversations` header live.
-- **Bundled `agy-sidebar-grouping` Skill**: Ships a plugin skill (`skills/agy-sidebar-grouping`) with a read-only preview CLI so Antigravity agents can search historical chats, verify cross-project prefix tokens (`COC-4` vs `Issue 4`), and bundle related sessions via `agy-rename` without altering timestamps.
-- **Zero-Dependency**: Runs directly on Antigravity Helper's bundled Node v24 (`node:sqlite`, global `WebSocket`) + Python 3 standard library.
+- **Zero Extra Sidebar Bars**: adds zero custom toolbars, search boxes, or floating buttons
+  to the sidebar.
+
+- **Official Multi-Select `Group By`**: appends `Topic` into the native
+  `Display Options -> Group By` submenu (which natively lists only
+  `Project / Status / None`) and turns it into an ordered multi-select menu
+  (`1 ✓`, `2 ✓`). `Sort By`, `Filters`, `Archived Only` and `Advanced` stay native and
+  unchanged.
+
+- **Multi-Level Collapsible Nested Tree**: renders nested hierarchy sections
+  (e.g. `In Progress -> MUL-797` and `Idle -> #2814 / Q137 / Standalone`) from
+  Antigravity's full SQLite database + `language_server` projects while keeping
+  `Pinned Conversations` and the `Conversations` header live.
+
+- **Group-Level Sticky Status**: a Topic group crosses between `Running` and `Idle` as one
+  unit instead of session by session. See the section below.
+
+- **Inbox Actions on Top of Native Inbox**: `Follow-up` pin, `Snooze`, `Settle all` and a
+  24h auto-retire, layered over native `sidebar-inbox-mode` rather than replacing it.
+  See the section below.
+
+- **Bundled `agy-sidebar-grouping` Skill**: ships a plugin skill
+  (`skills/agy-sidebar-grouping`) with a read-only preview CLI so Antigravity agents can
+  search historical chats, verify cross-project prefix tokens (`COC-4` vs `Issue 4`), and
+  bundle related sessions via `agy-rename` without altering timestamps.
+
+- **Zero-Dependency**: runs directly on Antigravity Helper's bundled Node v24
+  (`node:sqlite`, global `WebSocket`) + Python 3 standard library.
+
+## Group-Level Sticky Status
+
+Conversation status is aggregated per Topic group, so members no longer migrate between
+sections on their own.
+
+- While at least one member of a group is still `Running`, the whole group stays in the
+  `Running` section.
+
+- A member that finishes does not sink into `Idle` by itself. It stays inside the group,
+  is labelled `Done · kept in group`, and sorts to the tail of the group.
+
+- Once every member of the group is idle, the whole group moves to `Idle` in one step, as
+  an atomic unit.
+
+- A new conversation that joins an already-idle group lifts the entire group back into
+  `Running`.
+
+- The retirement clock anchors on the moment the group as a whole turned idle, reusing the
+  existing 24h auto-retire.
+
+- Stickiness has no toggle. Standalone conversations without a Topic do not get it.
+
+## Inbox Actions on Top of Native
+
+Native `2.43.1` already ships `sidebar-inbox-mode` and section drag-to-reorder, so the
+plugin does not rebuild an Inbox. It adds these actions to the native list:
+
+- **`Follow-up` pin**: keep a settled conversation pinned, and keep it out of `Settle all`.
+
+- **`Snooze`**: hide an entry until a chosen time; a later update or new user input
+  cancels it early.
+
+- **`Settle all`**: settle a whole group in one click, with undo, and follow-up-protected
+  entries left alone.
+
+- **`24h` auto-retire**: an entry retires automatically 24h after it settled; for a Topic
+  group the clock starts when the whole group turns idle.
+
+## Compatibility
+
+| Item | Value |
+| :--- | :--- |
+| Desktop tested | 2.43.1 |
+| CLI tested | 1.6.4 |
+| Menu anchors | dual-named |
+| Bundle edits | 0 |
+
+## Naming Note (Open TODO)
+
+`Topic` is the user-facing dimension name; the persisted spelling is still historical.
+
+- Storage key: `requirementOverrides` in the Sidecar `preferences.json`
+
+- Stored dimension id: `groupByDimensions: ["requirement"]`
+
+- Injected menu anchor id: `agy-group-by-option-requirement`
+
+> [!WARNING]
+> TODO for the code owners, not fixed by this README: `compat/sidebar-widget.cjs` on the
+> baseline still queries only `group-by-option-*` and never
+> `customize-group-by-option-*`, and `compat/preferences.mjs` still validates the dimension
+> id `requirement` only. The dual-anchor statement above and a `topic` dimension id become
+> true once the widget and strings branches land their changes.
 
 ## Quick Install
 

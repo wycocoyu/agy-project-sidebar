@@ -2,7 +2,7 @@
 name: agy-sidebar-grouping
 description: >-
   Read the full Antigravity sidebar inbox and organize, aggregate, or ungroup
-  conversations into explicit sidebar topics using agy-project-sidebar Sidecar
+  conversations into explicit sidebar Topics using agy-project-sidebar Sidecar
   requirementOverrides. Use whenever the user asks to read/review their inbox,
   group/bundle sessions into a topic, attach a session to a topic, or
   ungroup/dissolve a topic.
@@ -15,44 +15,95 @@ ungroup related sessions into sidebar **Topics** via Sidecar
 `requirementOverrides` (`preferences.json`) without mutating conversation
 titles, SQLite DB, `.pbtxt` files, or `last_modified_time`.
 
+## Terminology (UI vs Storage)
+
+- **Topic** is the user-facing dimension name: the `话题 / Topic` row the plugin adds
+  to the native `Group By` menu (native `2.43.1` alone only offers
+  `Project / Status / None`).
+
+- **`requirementOverrides`** is the historical persisted key that still stores those
+  topics inside the Sidecar `preferences.json`. Keep using this spelling when referring
+  to the file, the `/api/requirement-overrides` endpoint, or script internals.
+
+- A topic entry is `{ conversationId: { key, label } }`; topic keys use the
+  `TOPIC:<name>` form, and legacy issue keys such as `COC-4` remain supported.
+
+- TODO (docs follow-up, code-owned): if the Sidecar later exposes a `topicOverrides`
+  alias, re-check this file and the script flags before renaming anything here.
+
 ## Explicit Opt-In Boundary (Default Standalone)
 
-- **Default standalone**: Every new conversation stays a flat standalone session in the Inbox view (`explicitTopicsOnly: true`). Never auto-create or silently merge topics unless the user explicitly asks to organize, aggregate, or clean up sessions.
-- **Zero title / DB mutation**: Write only to Sidecar `requirementOverrides` via `preview-grouping.mjs` (or `/api/requirement-overrides`). Never edit AGY SQLite, `.pbtxt` files, or `last_modified_time`.
-- **Cross-project topics by default**: Prefer `--topic "<话题名>"` (writes `TOPIC:<name>`), which spans workspaces cleanly without splitting across projects.
+- **Default standalone**: every new conversation stays a flat standalone session in the
+  Inbox view (`explicitTopicsOnly: true`). Never auto-create or silently merge topics
+  unless the user explicitly asks to organize, aggregate, or clean up sessions.
+
+- **Zero title / DB mutation**: write only to Sidecar `requirementOverrides` via
+  `preview-grouping.mjs` (or `/api/requirement-overrides`). Never edit AGY SQLite,
+  `.pbtxt` files, or `last_modified_time`.
+
+- **Cross-project topics by default**: prefer `--topic "<话题名>"` (writes
+  `TOPIC:<name>`), which spans workspaces cleanly without splitting across projects.
+
+- **Grouping changes section behaviour**: conversations that share a topic are moved
+  between `Running` and `Idle` as one unit, and the 24h inbox retirement clock starts
+  when the whole group turns idle. Say so before bundling sessions the user still
+  expects to see individually.
+
+## Script Path
+
+Installed path (created by `manage.py install`, which copies `plugin.json`, `assets`,
+`compat`, `sidecars` and `skills` into the plugin directory):
+
+```bash
+~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs
+```
+
+That directory only exists once the plugin is installed. If it is missing, run the script
+from the checkout instead (`<repo>/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs`)
+or install first.
 
 ## Workflow
 
-Script path: `~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs`
-
 1. **Read the entire Inbox (and current topics)**:
+
    ```bash
    node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs inbox
    ```
-   Pass `--include-idle --limit 30` to also include recent `Idle` sessions, or `--json` for structured data. To list only existing topics:
+
+   Pass `--include-idle --limit 30` to also include recent `Idle` sessions, or `--json`
+   for structured data. To list only existing topics:
+
    ```bash
    node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs topics
    ```
 
 2. **Search historical sessions by keyword (when aggregating older threads)**:
+
    ```bash
    node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs search "<keyword>"
    ```
 
 3. **Aggregate sessions into a topic (dry-run then apply)**:
+
    ```bash
    node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs apply \
      --topic "AGY侧边栏重构" \
      <id1> <id2>
    ```
-   (Use `check` instead of `apply` if you want a dry-run preview first. Issue keys like `--key "COC-4" --label "..."` remain supported.)
+
+   Use `check` instead of `apply` for a dry-run preview first. Issue keys such as
+   `--key "COC-4" --label "..."` remain supported.
 
 4. **Ungroup specific sessions OR dissolve an entire topic**:
+
    - Restore selected sessions back to standalone:
+
      ```bash
      node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs clear <id1> <id2>
      ```
+
    - Dissolve an entire topic back to standalone sessions:
+
      ```bash
      node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs dissolve "AGY侧边栏重构"
      ```
