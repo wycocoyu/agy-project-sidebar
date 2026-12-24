@@ -520,3 +520,205 @@ test('Placeholder topic key matches what the resolver produces in both spellings
     groupIdleAtMs: {},
   }).items.map(t => t.key), ['TOPIC:real']);
 });
+
+// The seam the pure-function suite could not reach: proving the entries are actually attached to the
+// menu node, in a stable position, exactly once, and without the "open without a tracked target"
+// fallback. Without this a whole-map of correct logic can still render nothing at all.
+test('Row context menu attaches the injected topic entries to the DOM tree', async () => {
+  const widgetMount = require('../compat/sidebar-widget.cjs');
+  const orig = {
+    window: globalThis.window,
+    document: globalThis.document,
+    observer: globalThis.MutationObserver,
+    raf: globalThis.requestAnimationFrame,
+    interval: globalThis.setInterval,
+    clear: globalThis.clearInterval,
+    warn: console.warn,
+  };
+  const warns = [];
+  let moCallback = null;
+
+  const matches = (node, selector) => selector.split(',').map(part => part.trim()).some(part => {
+    const attrs = [...part.matchAll(/\[([a-z-]+)="([^"]+)"\]/g)];
+    if (!attrs.length) return false;
+    return attrs.every(m => String(node.getAttribute(m[1]) ?? node[m[1]] ?? '') === m[2]);
+  });
+  const mkNode = (tag, attrs = {}) => {
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      children: [],
+      parentNode: null,
+      get parentElement() { return this.parentNode; },
+      attrs: { ...attrs },
+      style: {},
+      id: attrs.id || '',
+      textContent: attrs.text || '',
+      listeners: new Map(),
+      classList: { add() {}, remove() {}, contains: () => false },
+      setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      appendChild(c) {
+        c.parentNode = this;
+        this.children.push(c);
+        return c;
+      },
+      insertBefore(c, ref) {
+        c.parentNode = this;
+        const at = ref ? this.children.indexOf(ref) : -1;
+        this.children.splice(at < 0 ? this.children.length : at, 0, c);
+        return c;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const i = this.parentNode.children.indexOf(this);
+        if (i >= 0) this.parentNode.children.splice(i, 1);
+        this.parentNode = null;
+      },
+      addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(fn); },
+      removeEventListener() {},
+      contains(other) {
+        if (other === this) return true;
+        return this.children.some(c => c.contains?.(other));
+      },
+      closest(selector) {
+        let cur = this;
+        while (cur) {
+          if (matches(cur, selector)) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelectorAll(selector) {
+        const out = [];
+        const walk = n => { for (const c of n.children) { if (matches(c, selector)) out.push(c); walk(c); } };
+        walk(this);
+        return out;
+      },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
+      getBoundingClientRect: () => ({ x: 10, y: 10, left: 10, top: 10, right: 120, bottom: 40, width: 110, height: 30 }),
+    };
+    return node;
+  };
+
+  const row = mkNode('div', { 'data-testid': 'conversation-row-sidebar', 'data-cascade-id': 'conv-ctx-1' });
+  const kebab = mkNode('button', { 'data-testid': 'conversation-kebab' });
+  row.appendChild(kebab);
+
+  const menu = mkNode('div', { role: 'menu' });
+  const nativeOrder = [
+    'conversation-rename-menu-item', 'conversation-pin-menu-item', 'conversation-mark-read-menu-item',
+    'conversation-copy-submenu', 'conversation-split-submenu', 'conversation-archive-menu-item', 'conversation-delete-menu-item',
+  ];
+  for (const testid of nativeOrder) menu.appendChild(mkNode('div', { role: 'menuitem', 'data-testid': testid }));
+
+  const listEl = mkNode('div', { 'data-testid': 'conversation-list-sidebar' });
+  listEl.__reactFiber$ctx = {
+    type: () => ({ $$typeof: Symbol.for('react.element'), type: 'div', props: {} }),
+    memoizedProps: { surface: 'sidebar', items: [], subtitleContext: { setting: 'on', groupBy: 'status' } },
+    return: null,
+  };
+  const varsHost = mkNode('div', { class: 'agy-layout-vars' });
+  const body = mkNode('body');
+  body.appendChild(row);
+  body.appendChild(menu);
+  body.appendChild(listEl);
+  body.appendChild(varsHost);
+
+  const doc = {
+    body,
+    head: mkNode('head'),
+    documentElement: mkNode('html'),
+    createElement: tag => mkNode(tag),
+    createElementNS: (_ns, tag) => mkNode(tag),
+    getElementById: id => [varsHost, listEl, menu].find(n => n.id === id) || (id === 'agy-project-sidebar-style' ? null : null),
+    querySelector: sel => body.querySelector(sel),
+    querySelectorAll: sel => body.querySelectorAll(sel),
+    addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+  };
+
+  const win = {
+    location: { pathname: '/c/conv-ctx-1', href: 'http://127.0.0.1:63280/c/conv-ctx-1' },
+    innerWidth: 1200,
+    innerHeight: 800,
+    handlers: new Map(),
+    addEventListener(type, fn, capture) { if (!this.handlers.has(type)) this.handlers.set(type, new Set()); this.handlers.get(type).add(fn); },
+    removeEventListener(type, fn) { this.handlers.get(type)?.delete(fn); },
+    emit(type, event) { for (const fn of this.handlers.get(type) || []) fn(event); },
+    dispatchEvent() {},
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    requestAnimationFrame: cb => { cb(); return 1; },
+    __agyProjectSidebarHost: {
+      getTree: async () => ({
+        projects: [{ id: 'p1', name: 'Alpha' }],
+        conversations: [
+          { id: 'conv-ctx-1', title: '1116 | 功能 | COC-9 ctx case', statusGroup: 'idle', isUnread: false, updatedAtMs: Date.now(), projectKey: 'p1' },
+          { id: 'conv-ctx-2', title: '1116 | 设计 | COC-9 sibling', statusGroup: 'idle', isUnread: false, updatedAtMs: Date.now() - 60_000, projectKey: 'p1' },
+        ],
+        preferences: {
+          groupByDimensions: ['status', 'topic'],
+          inboxEnabled: true,
+          collapsedGroupKeys: [],
+          topicOverrides: { 'conv-ctx-2': { key: 'TOPIC:已有话题', label: '已有话题' } },
+          groupIdleAtMs: {},
+          language: 'zh-CN',
+        },
+      }),
+      setPreferences: async patch => patch,
+    },
+  };
+  win.window = win;
+  win.top = win;
+
+  globalThis.window = win;
+  globalThis.document = doc;
+  globalThis.MutationObserver = class { constructor(cb) { moCallback = cb; } observe() {} disconnect() {} };
+  globalThis.requestAnimationFrame = cb => { cb(); return 1; };
+  globalThis.setInterval = () => 1;
+  globalThis.clearInterval = () => {};
+  console.warn = (...args) => { warns.push(args.join(' ')); };
+
+  try {
+    widgetMount({ updateConversationAnnotations: () => ({}) });
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    // the initial mount sync legitimately warns (no row menu has been opened yet); only a warn after
+    // the menu was opened with a known target would mean the tracking path is broken
+    const warnsBefore = warns.length;
+    win.emit('pointerdown', { target: kebab });
+    moCallback?.();
+
+    const injected = menu.querySelectorAll('[data-agy-ctx="true"]');
+    const ids = injected.map(n => n.getAttribute('data-testid'));
+    // D23: "new topic and assign" is unconditional, so an open row menu must never show zero entries
+    assert.equal(injected.length >= 1, true, `injected=${injected.length} (${ids.join(',')}); warns=${warns.join(' | ') || 'none'}`);
+    assert.equal(ids.includes('conversation-new-topic-menu-item'), true);
+
+    const slots = menu.children.map(n => n.getAttribute('data-testid'));
+    assert.equal(slots.indexOf('conversation-new-topic-menu-item') < slots.indexOf('conversation-copy-submenu'), true);
+
+    // re-entrant syncs must not stack a second copy of anything
+    moCallback?.();
+    win.emit('pointerdown', { target: kebab });
+    moCallback?.();
+    assert.deepEqual(
+      menu.querySelectorAll('[data-agy-ctx="true"]').map(n => n.getAttribute('data-testid')).sort(),
+      ids.slice().sort(),
+    );
+    // the tracked-target fallback must not fire once the row is known
+    assert.equal(
+      warns.slice(warnsBefore).filter(w => /without a tracked conversation target/.test(w)).length,
+      0,
+      `unexpected warns: ${warns.slice(warnsBefore).join(' | ')}`,
+    );
+  } finally {
+    globalThis.window?.__agyProjectSidebarDispose?.();
+    globalThis.window = orig.window;
+    globalThis.document = orig.document;
+    globalThis.MutationObserver = orig.observer;
+    globalThis.requestAnimationFrame = orig.raf;
+    globalThis.setInterval = orig.interval;
+    globalThis.clearInterval = orig.clear;
+    console.warn = orig.warn;
+  }
+});
