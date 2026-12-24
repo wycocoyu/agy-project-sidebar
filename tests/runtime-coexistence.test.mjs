@@ -1015,3 +1015,107 @@ test('Group By anchors resolve both testid spellings and the dimension vocabular
     .filter(joined => joined === canonical);
   assert.deepEqual(clones, []);
 });
+
+test('Topic group stickiness holds finished members, moves all-idle groups atomically and spares standalone chats', () => {
+  const {
+    assignRequirements,
+    buildReqClusters,
+    classifyInboxConversation,
+    partitionInboxBuckets,
+    reconcileGroupIdleAtMs,
+    buildVirtualItemsForDims,
+  } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+
+  const hr = 3600_000;
+  const now = 1_800_000_000_000;
+  const inbox = { enabled: true, enabledAtMs: now - 60 * hr, autoRetireHours: 24, settled: {}, followUp: {}, snoozed: {} };
+  const topicOverrides = {
+    'r-run': { key: 'TOPIC:Running', label: 'Running topic' },
+    'r-done': { key: 'TOPIC:Running', label: 'Running topic' },
+    'a-old': { key: 'TOPIC:Atomic', label: 'Atomic topic' },
+    'a-new': { key: 'TOPIC:Atomic', label: 'Atomic topic' },
+  };
+  const row = (id, statusGroup, ageMs) => ({
+    id, title: `plain chat ${id}`, statusGroup, isUnread: false, updatedAtMs: now - ageMs, projectKey: 'p1',
+  });
+  const rows = [
+    row('r-run', 'in_progress', 5 * 60_000),
+    row('r-done', 'idle', 2 * hr),
+    row('a-old', 'idle', 40 * hr),
+    row('a-new', 'idle', 2 * hr),
+    row('no-topic', 'idle', 2 * hr),
+  ];
+  const byId = id => rows.find(r => r.id === id);
+
+  const scoped = assignRequirements(rows, { topicOverrides, explicitTopicsOnly: false });
+  const { clusters, standaloneRows } = buildReqClusters(scoped, 'last_updated');
+
+  // (a) a finished member of a still-running Topic group stays in the group instead of sinking to Idle
+  const running = clusters.find(c => c.items.some(i => i.id === 'r-done'));
+  assert.equal(running.highestStatus, 'in_progress');
+  assert.deepEqual(running.heldDoneIds, ['r-done']);
+  assert.equal(classifyInboxConversation(byId('r-done'), inbox, now, null).bucket, 'inbox');
+  const held = classifyInboxConversation(byId('r-done'), inbox, now, { heldDone: true });
+  assert.deepEqual(held, { bucket: 'active', reason: 'topic_held', isTopicHeld: true, anchorMs: now - 2 * hr });
+  assert.equal(partitionInboxBuckets([byId('r-done')], inbox, now, new Map([['r-done', { heldDone: true }]])).inboxEntries.length, 0);
+
+  const emptyAnchors = {};
+  assert.equal(reconcileGroupIdleAtMs([{ topicKey: running.reqKey, allIdle: false }], emptyAnchors, now), emptyAnchors);
+
+  const heldLayout = buildVirtualItemsForDims(rows, ['status', 'topic'], {
+    inbox, nowMs: now, topicOverrides, groupIdleAtMs: {},
+  });
+  const heldHeader = heldLayout.find(x => x._agyKind === 'req-header' && x._agyHeldDone > 0);
+  assert.ok(heldHeader);
+  assert.equal(heldHeader.id.includes(running.reqKey), true);
+  assert.equal(heldLayout.some(x => x.type === 'row' && x.cascadeId === 'r-done' && x.groupId === 'status-idle'), false);
+  assert.equal(heldLayout.some(x => x.type === 'row' && x.cascadeId === 'r-done' && x.groupId === 'inbox'), false);
+
+  const foldKey = heldHeader.id.replace('header-agy-req:', '');
+  const revealed = buildVirtualItemsForDims(rows, ['status', 'topic'], {
+    inbox, nowMs: now, topicOverrides, groupIdleAtMs: {}, expandedReadIdleKeys: [foldKey],
+  });
+  const revealedRow = revealed.find(x => x.type === 'row' && x.cascadeId === 'r-done');
+  assert.ok(revealedRow);
+  assert.equal(revealedRow.groupId.startsWith('agy-nested-'), true);
+
+  // (b) an all-idle group is stamped once per group, and the stamp is reused without refreshing
+  const atomic = clusters.find(c => c.items.some(i => i.id === 'a-old'));
+  assert.equal(atomic.highestStatus, 'idle');
+  assert.deepEqual(atomic.heldDoneIds, []);
+  const groups = clusters.map(c => ({ topicKey: c.reqKey, allIdle: c.highestStatus === 'idle' }));
+  const stamped = reconcileGroupIdleAtMs(groups, {}, now - 2 * hr);
+  assert.deepEqual(stamped, { [atomic.reqKey]: now - 2 * hr });
+  assert.equal(reconcileGroupIdleAtMs(groups, stamped, now), stamped);
+
+  // the group stamp is what keeps the stale member from retiring alone ahead of its fresher sibling
+  assert.equal(classifyInboxConversation(byId('a-old'), inbox, now, null).isAutoRetired, true);
+  const anchoredOld = classifyInboxConversation(byId('a-old'), inbox, now, { groupIdleAtMs: stamped[atomic.reqKey] });
+  const anchoredNew = classifyInboxConversation(byId('a-new'), inbox, now, { groupIdleAtMs: stamped[atomic.reqKey] });
+  assert.equal(anchoredOld.bucket, 'inbox');
+  assert.equal(anchoredOld.anchorMs, now - 2 * hr);
+  assert.equal(anchoredOld.anchorMs, anchoredNew.anchorMs);
+
+  // (c) a fresh conversation re-activating an idle group drops that group's stamp and keeps every other stamp
+  const bounced = reconcileGroupIdleAtMs([{ topicKey: atomic.reqKey, allIdle: false }], stamped, now);
+  assert.notEqual(bounced, stamped);
+  assert.equal(Object.prototype.hasOwnProperty.call(bounced, atomic.reqKey), false);
+  assert.deepEqual(stamped, { [atomic.reqKey]: now - 2 * hr });
+
+  const mixed = { [atomic.reqKey]: now - 3 * hr, 'TOPIC:Elsewhere': now - 4 * hr };
+  const afterMixed = reconcileGroupIdleAtMs([{ topicKey: atomic.reqKey, allIdle: false }], mixed, now);
+  assert.equal(afterMixed['TOPIC:Elsewhere'], now - 4 * hr);
+
+  // (d) a conversation without a Topic is never held and never gains a group anchor
+  assert.deepEqual(standaloneRows.map(c => c.id), ['no-topic']);
+  assert.deepEqual(
+    classifyInboxConversation(byId('no-topic'), inbox, now, null),
+    classifyInboxConversation(byId('no-topic'), inbox, now, undefined),
+  );
+  const anchoredLayout = buildVirtualItemsForDims(rows, ['status', 'topic'], {
+    inbox, nowMs: now, topicOverrides, groupIdleAtMs: stamped,
+  });
+  assert.equal(anchoredLayout.some(x => x.type === 'row' && x.cascadeId === 'no-topic' && x.groupId === 'inbox'), true);
+  const partitioned = partitionInboxBuckets(rows, inbox, now, new Map([[atomic.reqKey, { groupIdleAtMs: stamped[atomic.reqKey] }]]));
+  assert.equal(partitioned.inboxEntries.some(e => e.conv.id === 'no-topic'), true);
+});
