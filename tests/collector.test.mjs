@@ -301,7 +301,7 @@ test('buildSidebarSnapshot enforces strict 3-tier resolution (overrides > title 
   const snap = buildSidebarSnapshot({
     rawProjects,
     rows,
-    requirementOverrides: {
+    topicOverrides: {
       'ov-1': { key: 'COC-4', label: 'COC-4 统一需求组' },
       'ov-2': { key: 'ISSUE:COC-4', label: 'COC-4 统一需求组' },
       'iss-p1': { key: 'Issue 17', label: 'Issue 17 Coco' },
@@ -337,7 +337,7 @@ test('buildSidebarSnapshot enforces strict 3-tier resolution (overrides > title 
 
   const assigned = assignRequirements(
     [{ id: 'x1', title: '1120 | 设计 | Q137 延时分析', projectKey: 'p-coco' }],
-    { requirementOverrides: {} },
+    { topicOverrides: {} },
   );
   assert.equal(assigned[0].reqKey, 'ISSUE:Q137');
 });

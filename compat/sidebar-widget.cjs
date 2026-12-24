@@ -247,8 +247,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   }
 
   function assignRequirements(convs, opts = {}) {
-    const overrides = opts?.requirementOverrides && typeof opts.requirementOverrides === 'object'
-      ? opts.requirementOverrides
+    const overrides = opts?.topicOverrides && typeof opts.topicOverrides === 'object'
+      ? opts.topicOverrides
       : {};
     const explicitTopicsOnly = opts?.explicitTopicsOnly === true;
     const prepared = (convs || []).map(c => {
@@ -1448,7 +1448,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       collapseReadIdle: '▾ 收起 {n} 条已读空闲会话',
     };
     const scoped = assignRequirements(convs || [], {
-      requirementOverrides: opts.requirementOverrides,
+      topicOverrides: opts.topicOverrides,
       explicitTopicsOnly: opts.explicitTopicsOnly === true,
     });
     if (opts.outScopedById instanceof Map) {
@@ -3735,7 +3735,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         activeChatId: currentChatId(),
         isHistory,
         sortBy: nativeSettings.sortBy,
-        requirementOverrides: state.prefs.topicOverrides,
+        topicOverrides: state.prefs.topicOverrides,
         groupIdleAtMs: state.prefs.groupIdleAtMs,
         outTopicHeldById,
         outTopicGroups,

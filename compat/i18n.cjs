@@ -3,7 +3,6 @@ module.exports = function createI18n(lang = 'zh-CN') {
     'zh-CN': {
       labels: {
         project: 'Project',
-        requirement: '话题',
         topic: '话题',
         repo: 'Repo',
         location: 'Environment',
@@ -14,7 +13,7 @@ module.exports = function createI18n(lang = 'zh-CN') {
       topicGroup: '话题分组',
       topicStandalone: '独立会话',
       topicHeldDone: '已完成 · 留组',
-      topicGroupHeld: '整组保持',
+      topicGroupHeld: '整组保持 {n} 条',
       topicGroupIdle: '整组空闲',
       viewInbox: '收件箱',
       viewTopics: '话题',
@@ -61,7 +60,6 @@ module.exports = function createI18n(lang = 'zh-CN') {
     en: {
       labels: {
         project: 'Project',
-        requirement: 'Topics',
         topic: 'Topics',
         repo: 'Repo',
         location: 'Environment',
@@ -72,7 +70,7 @@ module.exports = function createI18n(lang = 'zh-CN') {
       topicGroup: 'Topics',
       topicStandalone: 'Standalone',
       topicHeldDone: 'Done · held',
-      topicGroupHeld: 'Group held',
+      topicGroupHeld: '{n} done · held',
       topicGroupIdle: 'Group idle',
       viewInbox: 'Inbox',
       viewTopics: 'Topics',

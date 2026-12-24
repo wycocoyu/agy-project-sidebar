@@ -22,7 +22,8 @@ test('renderer source strictly isolates namespaces, removes custom bars, and sup
   assert.equal(src.includes('agy-req-groups-viewport'), false);
   assert.equal(src.includes('agy-req-row'), false);
   assert.equal(src.includes('__agyProjectSidebarCallV1'), true);
-  assert.equal(src.includes('agy-group-by-option-requirement'), true);
+  assert.equal(src.includes('agy-group-by-option-topic'), true);
+  assert.equal(src.includes('customize-group-by-option-'), true);
   assert.equal(src.includes('group-by-submenu-trigger'), true);
   assert.equal(src.includes('data-agy-order'), true);
   assert.equal(src.includes('buildVirtualItemsForDims'), true);
@@ -44,9 +45,9 @@ test('renderer source strictly isolates namespaces, removes custom bars, and sup
   }, 9222), false);
 
   const createI18n = require('../compat/i18n.cjs');
-  assert.equal(createI18n('zh-CN').labels.requirement, '话题');
+  assert.equal(createI18n('zh-CN').labels.topic, '话题');
   assert.equal(createI18n('zh-CN').markGroupRead, '本组全部标为已读');
-  assert.equal(createI18n('en').labels.requirement, 'Topics');
+  assert.equal(createI18n('en').labels.topic, 'Topics');
   assert.equal(createI18n('en').labels.status, 'Status');
   assert.equal(createI18n('en').markGroupRead, 'Mark group as read');
 });
@@ -313,7 +314,7 @@ test('Requirement, Status + Requirement, and Requirement + Status produce distin
 
 test('Inbox Triage state machine covers watermark, read-stays-in-inbox, 24h auto-retire, follow-up, snooze, settle, and layout integration', () => {
   const widgetMount = require('../compat/sidebar-widget.cjs');
-  const { classifyInboxConversation, partitionInboxBuckets, buildVirtualItemsForDims } = widgetMount({ __unitTestOnly: true });
+  const { classifyInboxConversation, partitionInboxBuckets, buildVirtualItemsForDims, normalizeDims } = widgetMount({ __unitTestOnly: true });
 
   const hr = 3600_000;
   const t0 = 1_700_000_000_000;
@@ -430,7 +431,13 @@ test('Inbox Triage state machine covers watermark, read-stays-in-inbox, 24h auto
     const idleI = items.findIndex(x => x.id === 'header-status-idle');
 
     assert.ok(progI >= 0 && progI < inboxI && inboxI < snoozeI && snoozeI < idleI);
-    assert.equal(items[inboxI].count, 2);
+    // Topic stickiness only engages when the Topic dimension participates in the layout:
+    // read-recent shares topic ISSUE:9 with the running c-run, so a Topic layout holds it in the
+    // group instead of pulling it into Inbox, which then carries followup-old only.
+    const topicHeld = normalizeDims(dims).includes('topic');
+    assert.equal(items[inboxI].count, topicHeld ? 1 : 2);
+    assert.equal(items.some(x => x.type === 'row' && x.cascadeId === 'read-recent' && x.groupId === 'inbox'), !topicHeld);
+    assert.equal(items.some(x => x._agyKind === 'req-header' && x._agyHeldDone === 1), topicHeld);
     assert.equal(items[inboxI].isCollapsed, false);
     assert.equal(items[snoozeI].count, 1);
     assert.equal(items[snoozeI].isCollapsed, true);
@@ -581,7 +588,7 @@ test('2.35.0 additive mode yields to native single-dim/None, respects subtitleCo
     { id: 't-solo', title: '1202 | 杂项 | Issue 99 未归话题单会话', statusGroup: 'idle', updatedAtMs: nowMs - 30_000, projectKey: 'p1' },
   ], ['requirement'], {
     explicitTopicsOnly: true,
-    requirementOverrides: {
+    topicOverrides: {
       't-new': { key: 'TOPIC:侧边栏双视图', label: '侧边栏双视图' },
       't-old': { key: 'TOPIC:侧边栏双视图', label: '侧边栏双视图' },
     },
@@ -664,7 +671,7 @@ test('2.35.0 additive mode yields to native single-dim/None, respects subtitleCo
   assert.equal(matchesNativeFilter({ id: 'b', envKind: 'cloud', updatedAtMs: now - 2 * day, userInputAtMs: now - 2 * day }, null, nativeSettings.activeFilters, new Set(), now), false);
   assert.equal(matchesNativeFilter({ id: 'c', envKind: 'local', updatedAtMs: now - 10 * day, userInputAtMs: now - 10 * day }, null, nativeSettings.activeFilters, new Set(), now), false);
 
-  // 5) Sort Conversations: Last Prompt uses userInputAtMs instead of updatedAtMs + optional Inbox disabled + 3-tier requirementOverrides
+  // 5) Sort Conversations: Last Prompt uses userInputAtMs instead of updatedAtMs + optional Inbox disabled + 3-tier topicOverrides
   const sortConvs = [
     { id: 'bg-renamed', title: '1115 | 功能 | MUL-10 background rename', projectKey: 'p1', statusGroup: 'idle', isUnread: false, userInputAtMs: now - 5 * day, updatedAtMs: now - 1000 },
     { id: 'recent-prompt', title: '1115 | 功能 | MUL-20 fresh prompt', projectKey: 'p1', statusGroup: 'idle', isUnread: false, userInputAtMs: now - 60_000, updatedAtMs: now - 2 * day },
@@ -675,7 +682,7 @@ test('2.35.0 additive mode yields to native single-dim/None, respects subtitleCo
   const byLastPrompt = buildVirtualItemsForDims(sortConvs, ['status', 'requirement'], {
     sortBy: 'last_user_prompt',
     inbox: undefined,
-    requirementOverrides: { overridden: { key: 'ISSUE:COC-99', label: 'COC-99 Overridden' } },
+    topicOverrides: { overridden: { key: 'ISSUE:COC-99', label: 'COC-99 Overridden' } },
   });
   assert.equal(byLastPrompt.some(x => x.id === 'header-inbox'), false);
   assert.ok(byLastPrompt.some(x => x._agyKind === 'req-header' && x.label === 'COC-99 Overridden'));
