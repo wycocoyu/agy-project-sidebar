@@ -3,7 +3,7 @@
 [中文文档](README.zh-CN.md)
 
 Zero-chrome **Multi-Select Group By + Topics** extension for Antigravity's official
-`Display Options -> Group By` menu, built cleanly with
+`Display Options -> Group By` menu and conversation-row context menu, built cleanly with
 **AGY Sidecar (`restart_policy: "always"`) + Loopback CDP Runtime UI** (`DevToolsActivePort`).
 
 ## Why It Never Disappears on Restart or Update
@@ -35,6 +35,9 @@ Verified against AGY Desktop `2.43.1` with `agy` CLI `1.6.4`.
 - `sidebar-inbox-mode`, plus drag-to-reorder of sidebar sections
   (`sidebar-section-id`, `sidebar-section-drop-id`)
 
+- The conversation-row context menu itself: `Rename`, `Pin`, `Mark Unread`, `Copy`,
+  `Split`, `Archive`, `Delete`
+
 **Added by this plugin:**
 
 - A `Topics` row inside the native `Group By` submenu
@@ -45,6 +48,8 @@ Verified against AGY Desktop `2.43.1` with `agy` CLI `1.6.4`.
 - The nested collapsible tree rendered from the selected dimensions
 
 - Group-level sticky status, and the Inbox actions layered on native Inbox mode
+
+- Topic actions injected into that same row menu, using the native item naming family
 
 Clicking `None` clears the multi-select and hands rendering straight back to native
 Antigravity.
@@ -64,6 +69,9 @@ Antigravity.
   (e.g. `In Progress -> MUL-797` and `Idle -> #2814 / Q137 / Standalone`) from
   Antigravity's full SQLite database + `language_server` projects while keeping
   `Pinned Conversations` and the `Conversations` header live.
+
+- **Right-Click Topic Actions**: assign, move, or un-assign a conversation from its own
+  row menu, with inline topic naming instead of a dialog. See the section below.
 
 - **Group-Level Sticky Status**: a topic group crosses between `Running` and `Idle` as one
   unit instead of session by session. See the section below.
@@ -109,6 +117,43 @@ sections on their own.
 - The per-row `Done · held` badge is visible once the group tail is expanded
   (`▸ Show {n} read idle`); while collapsed, the group header states the held count
   instead (`{n} done · held`).
+
+## Right-Click Topic Actions
+
+Antigravity already gives every conversation row a context menu. The plugin injects its
+topic actions into that menu and reuses the native
+`conversation-<action>-menu-item` / `conversation-<action>-submenu` naming family, so the
+items render as part of the native menu instead of as a custom overlay.
+
+**Menu items**
+
+- `New topic & assign`: always present, on a grouped or a standalone row alike
+
+- `Move to topic`: a submenu of existing topics, most recently used first, capped at
+  8 entries with a trailing `More…` item; shown only once at least one topic exists
+
+- `Remove from topic`: the last entry of that submenu, restoring the row to standalone
+
+**Inline naming instead of a dialog**
+
+- Picking `New topic & assign` turns the group header into an edit field
+
+- `Enter` commits, `Esc` aborts and leaves the conversation standalone
+
+- A name that matches an existing topic assigns to it rather than creating a duplicate
+
+**Deliberate boundaries**
+
+- No multi-select batch move in the menu; batching stays in the CLI
+  (`preview-grouping.mjs apply`)
+
+- Dissolving a topic and renaming a topic are not menu items; they stay CLI / skill flows
+
+- The menu introduces no new storage: it writes the same `topicOverrides` entries the CLI
+  writes, so a menu move and a CLI move are interchangeable
+
+- Moving a row changes group membership, which is the input to sticky status: the moved
+  conversation then follows the target group's section behaviour
 
 ## Inbox Actions on Top of Native
 

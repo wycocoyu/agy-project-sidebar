@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-面向 Antigravity 官方 `Display Options -> Group By` 菜单的零额外控件
+面向 Antigravity 官方 `Display Options -> Group By` 菜单与会话行右键菜单的零额外控件
 **多选组合分组 + 话题（Topics）** 扩展插件，基于
 **AGY 原生 Sidecar（`restart_policy: "always"`）+ 本机回环 CDP 运行时注入**（`DevToolsActivePort`）实现。
 
@@ -33,6 +33,8 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 - 原生 `sidebar-inbox-mode`，以及侧栏分组段拖拽排序
   （`sidebar-section-id`、`sidebar-section-drop-id`）
 
+- 会话行右键菜单本身：`Rename`、`Pin`、`Mark Unread`、`Copy`、`Split`、`Archive`、`Delete`
+
 **插件新增：**
 
 - 原生 `Group By` 子菜单内的 `话题（Topics）` 项
@@ -42,6 +44,8 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 - 按所选维度顺序渲染的多级可折叠分组树
 
 - 组级粘性状态，以及叠加在原生 Inbox 之上的 Inbox 动作
+
+- 注入到同一个会话行右键菜单里的话题动作，沿用原生菜单项命名族
 
 点击 `None` 会清空多选，把渲染直接交还原生 Antigravity。
 
@@ -58,6 +62,8 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
   项目信息按所选维度顺序生成多级分组树（如 `In Progress -> MUL-797`、
   `Idle -> #2814 / Q137 / Standalone`），同时保留上方 `Pinned Conversations`
   与 `Conversations` 操作头原生可用。
+
+- **会话行右键菜单话题动作**：在会话自己的右键菜单里新建并归入、移动、移除话题，命名走组头内联输入而不是弹窗，详见下文。
 
 - **组级粘性状态**：话题组作为整体在 `Running` 与 `Idle` 之间迁移，不再逐个会话跨区，详见下文。
 
@@ -90,6 +96,37 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 - 粘性只在状态为外层维度（`状态 + 话题`）时生效；外层话题、内层状态的组合会在组内按状态再切子标题，不做跨区粘性。
 
 - 「已完成 · 留组」徽标在展开组尾后可见；收起时组头直接给出留组条数（「整组保持 N 条」）。
+
+## 会话行右键菜单的话题动作
+
+原生已给每个会话行配了右键菜单，插件只往这个菜单里注入话题动作，并沿用原生
+`conversation-<action>-menu-item` / `conversation-<action>-submenu` 命名族，所以项看起来就是原生菜单的一部分，不另起浮层。
+
+**菜单项**
+
+- `新建话题并归入`：始终出现，分组会话和独立会话都有
+
+- `移动到话题`：二级子菜单，按最近使用排序，上限 8 条并附一条 `更多…`；仅在已有至少 1 个话题时出现
+
+- `从话题移除`：该子菜单的最后一项，把会话恢复成独立态
+
+**内联命名，不弹对话框**
+
+- 选 `新建话题并归入` 后，组头就地变成输入态
+
+- `Enter` 提交，`Esc` 放弃并让会话回到独立
+
+- 名字命中已有同名话题时直接归入，不重复建一个
+
+**刻意不做的事**
+
+- 菜单不支持多选批量移动，批量仍走 CLI（`preview-grouping.mjs apply`）
+
+- 解散话题与话题重命名不进菜单，继续走 CLI / 技能流程
+
+- 菜单不新增存储字段，写的就是 CLI 写的同一份 `topicOverrides`，两边可互相替代
+
+- 移动会改变组成员，而成员正是粘性状态的输入：被移动的会话随后按目标话题所在组的规则跨区
 
 ## 叠加在原生之上的 Inbox 动作
 
