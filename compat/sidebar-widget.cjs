@@ -1931,6 +1931,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const CTX_MENU_ANCHOR_TESTIDS = ['conversation-mark-read-menu-item', 'conversation-rename-menu-item', 'conversation-archive-menu-item', 'conversation-delete-menu-item'];
   const ctxTargetState = { warned: false };
   const topicBridgeState = { warned: false };
+  const ctxDiag = { menusSeen: 0, injected: 0, skippedNoTarget: 0, lastError: null, errorStep: null };
   const groupByAnchorState = { missing: false };
 
   function reportGroupByAnchor(found, where) {
@@ -3103,8 +3104,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       closeMoveTopicPopover();
       return;
     }
+    ctxDiag.menusSeen += 1;
     const convId = state.contextConvId;
     if (!convId) {
+      ctxDiag.skippedNoTarget += 1;
       if (!ctxTargetState.warned) {
         ctxTargetState.warned = true;
         console.warn('[agy-project-sidebar] row menu open without a tracked conversation target; topic actions skipped');
@@ -3123,6 +3126,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       closeOpenOverlayMenus();
       startTopicNaming(convId);
     }, false);
+    ctxDiag.injected += 1;
     if (spec.showMoveSubmenu) {
       ensureCtxItem(menu, CTX_MOVE_TOPIC_TESTID, t.ctxMoveToTopic, node => openMoveTopicPopover(node, { expanded: false }), true);
     } else {
@@ -3131,10 +3135,23 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
   }
 
+  function resolveCascadeIdFromNode(node) {
+    let cur = node;
+    let hops = 0;
+    while (cur && hops < 12) {
+      const id = cur.getAttribute?.('data-cascade-id');
+      if (id) return id;
+      cur = cur.parentElement;
+      hops += 1;
+    }
+    return null;
+  }
+
   const onRowMenuTrigger = ev => {
     const trigger = ev.target?.closest?.('[data-testid="conversation-kebab"],[data-testid="conversation-archive-button"]');
     const row = trigger || ev.target?.closest?.('[data-testid="conversation-row-sidebar"]');
-    const id = row?.getAttribute?.('data-cascade-id');
+    if (!row) return;
+    const id = resolveCascadeIdFromNode(row);
     if (id) state.contextConvId = id;
   };
 
@@ -4568,18 +4585,39 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     host.appendChild(btn);
   }
 
+  window.__agyProjectSidebarDiag = () => ({
+    contextConvId: state.contextConvId,
+    topicNamingPhase: state.topicNaming?.phase || null,
+    pendingTopicConvId: state.pendingTopic?.convId || null,
+    bridgeAvailable: typeof window.__agyProjectSidebarHost?.patchTopics === 'function',
+    ...ctxDiag,
+  });
+
   window.__agyProjectSidebarReveal = revealActiveConversation;
+
+  const runSyncStep = (name, fn) => {
+    try {
+      fn();
+    } catch (err) {
+      ctxDiag.lastError = String(err?.message || err);
+      if (ctxDiag.errorStep !== name) {
+        ctxDiag.errorStep = name;
+        console.error(`[agy-project-sidebar] sync step ${name} failed`, err);
+      }
+    }
+  };
 
   const scheduleSync = () => {
     if (syncScheduled) return;
     syncScheduled = true;
     requestAnimationFrame(() => {
       syncScheduled = false;
-      ensureNativeListPatched();
-      syncOfficialMenus();
-      syncRowInboxControls();
-      syncViewToggleButton();
-      syncRevealButton();
+      runSyncStep('ensureNativeListPatched', ensureNativeListPatched);
+      runSyncStep('syncOfficialMenus', syncOfficialMenus);
+      runSyncStep('syncRowInboxControls', syncRowInboxControls);
+      runSyncStep('syncRowTopicMenu', syncRowTopicMenu);
+      runSyncStep('syncViewToggleButton', syncViewToggleButton);
+      runSyncStep('syncRevealButton', syncRevealButton);
     });
   };
 
@@ -4631,6 +4669,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     state.pendingTopic = null;
     window.removeEventListener('popstate', onRouteChange);
     delete window.__agyProjectSidebarReveal;
+    delete window.__agyProjectSidebarDiag;
     document.getElementById(REVEAL_BTN_ID)?.remove();
     document.getElementById(VIEW_TOGGLE_BTN_ID)?.remove();
     document.getElementById(MENU_OPT_ID)?.remove();
