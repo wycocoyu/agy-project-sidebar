@@ -3,7 +3,7 @@
 [中文文档](README.zh-CN.md)
 
 Zero-chrome **Multi-Select Group By + Topics** extension for Antigravity's official
-`Display Options -> Group By` menu, built cleanly with
+`Display Options -> Group By` menu and conversation-row context menu, built cleanly with
 **AGY Sidecar (`restart_policy: "always"`) + Loopback CDP Runtime UI** (`DevToolsActivePort`).
 
 ## Why It Never Disappears on Restart or Update
@@ -35,6 +35,9 @@ Verified against AGY Desktop `2.43.1` with `agy` CLI `1.6.4`.
 - `sidebar-inbox-mode`, plus drag-to-reorder of sidebar sections
   (`sidebar-section-id`, `sidebar-section-drop-id`)
 
+- The conversation-row context menu itself: `Rename`, `Pin`, `Mark Unread`, `Copy`,
+  `Split`, `Archive`, `Delete`
+
 **Added by this plugin:**
 
 - A `Topics` row inside the native `Group By` submenu
@@ -45,6 +48,8 @@ Verified against AGY Desktop `2.43.1` with `agy` CLI `1.6.4`.
 - The nested collapsible tree rendered from the selected dimensions
 
 - Group-level sticky status, and the Inbox actions layered on native Inbox mode
+
+- Topic actions injected into that same row menu, using the native item naming family
 
 Clicking `None` clears the multi-select and hands rendering straight back to native
 Antigravity.
@@ -65,11 +70,14 @@ Antigravity.
   Antigravity's full SQLite database + `language_server` projects while keeping
   `Pinned Conversations` and the `Conversations` header live.
 
+- **Right-Click Topic Actions**: assign, move, or un-assign a conversation from its own
+  row menu, with inline topic naming instead of a dialog. See the section below.
+
 - **Group-Level Sticky Status**: a topic group crosses between `Running` and `Idle` as one
   unit instead of session by session. See the section below.
 
-- **Inbox Actions on Top of Native Inbox**: `Follow-up` pin, `Snooze`, `Settle all` and a
-  24h auto-retire, layered over native `sidebar-inbox-mode` rather than replacing it.
+- **Inbox Actions on Top of Native Inbox**: `Follow-up` pin, `Settle all` and a 24h
+  auto-retire, layered over native `sidebar-inbox-mode` rather than replacing it.
   See the section below.
 
 - **Bundled `agy-sidebar-grouping` Skill**: ships a plugin skill
@@ -110,15 +118,67 @@ sections on their own.
   (`▸ Show {n} read idle`); while collapsed, the group header states the held count
   instead (`{n} done · held`).
 
+## Right-Click Topic Actions
+
+Antigravity already gives every conversation row a context menu. The plugin injects its
+topic actions into that menu and reuses the native
+`conversation-<action>-menu-item` / `conversation-<action>-submenu` naming family, so the
+entries sit inside the native menu. The four injected nodes are
+`conversation-new-topic-menu-item`, `conversation-move-topic-submenu`,
+`conversation-remove-topic-menu-item` and `conversation-move-topic-more-menu-item`.
+
+**Menu items**
+
+- `New topic & assign`: always present, on a grouped or a standalone row alike
+
+- `Move to topic`: a submenu of existing topics, most recently used first, capped at
+  8 entries with a trailing `More…` item; shown only once at least one topic exists
+
+- `More…` opens the remaining topics in a plugin-drawn popover (`agy-move-topic-popover`),
+  the only surface this feature renders outside the native menu
+
+- `Remove from topic`: the last entry of that submenu. It deletes the row's explicit
+  override, offers undo, and appears only when such an override exists — a topic inferred
+  from the row title has nothing to remove
+
+**Inline naming instead of a dialog**
+
+- Picking `New topic & assign` turns the group header into an edit field, and adds
+  `Topics` to the current `Group By` selection when it is missing, since the header is what
+  carries the input
+
+- `Enter` commits; `Esc` restores whatever topic the row had before, so a standalone row
+  stays standalone and a row already in a topic goes back to it
+
+- Cancelling also puts the earlier `Group By` selection back; committing keeps `Topics` in it
+
+- A name that matches an existing topic assigns to it rather than creating a duplicate
+
+**Deliberate boundaries**
+
+- No multi-select batch move in the menu; batching stays in the CLI
+  (`preview-grouping.mjs apply`)
+
+- Dissolving a topic and renaming a topic are not menu items; they stay CLI / skill flows
+
+- The menu introduces no new storage: it writes the same `topicOverrides` entries the CLI
+  writes, so a menu move and a CLI move are interchangeable
+
+- Nothing is written while the inline field is open: the pending name lives in memory only,
+  so closing, crashing or reloading mid-naming cannot leave a half-made topic on disk
+
+- If the Sidecar write bridge is missing, the action is refused with a
+  `Topic write unavailable` toast rather than rewriting the whole topic map
+
+- Moving a row changes group membership, which is the input to sticky status: the moved
+  conversation then follows the target group's section behaviour
+
 ## Inbox Actions on Top of Native
 
 Native `2.43.1` already ships `sidebar-inbox-mode` and section drag-to-reorder, so the
 plugin does not rebuild an Inbox. It adds these actions to the native list:
 
 - **`Follow-up` pin**: keep a settled conversation pinned, and keep it out of `Settle all`.
-
-- **`Snooze`**: hide an entry until a chosen time; a later update or new user input
-  cancels it early.
 
 - **`Settle all`**: settle a whole group in one click, with undo, and follow-up-protected
   entries left alone.
