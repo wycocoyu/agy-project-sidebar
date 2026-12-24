@@ -137,13 +137,18 @@ entries sit inside the native menu. The four injected nodes are
 - `More…` opens the remaining topics in a plugin-drawn popover (`agy-move-topic-popover`),
   the only surface this feature renders outside the native menu
 
-- `Remove from topic`: the last entry of that submenu, restoring the row to standalone
+- `Remove from topic`: the last entry of that submenu. It deletes the row's explicit
+  override, offers undo, and appears only when such an override exists — a topic inferred
+  from the row title has nothing to remove
 
 **Inline naming instead of a dialog**
 
-- Picking `New topic & assign` turns the group header into an edit field
+- Picking `New topic & assign` turns the group header into an edit field, and adds
+  `Topics` to the current `Group By` selection when it is missing, since the header is what
+  carries the input
 
-- `Enter` commits, `Esc` aborts and leaves the conversation standalone
+- `Enter` commits; `Esc` restores whatever topic the row had before, so a standalone row
+  stays standalone and a row already in a topic goes back to it
 
 - A name that matches an existing topic assigns to it rather than creating a duplicate
 
@@ -156,6 +161,9 @@ entries sit inside the native menu. The four injected nodes are
 
 - The menu introduces no new storage: it writes the same `topicOverrides` entries the CLI
   writes, so a menu move and a CLI move are interchangeable
+
+- Nothing is written while the inline field is open: the pending name lives in memory only,
+  so closing, crashing or reloading mid-naming cannot leave a half-made topic on disk
 
 - Moving a row changes group membership, which is the input to sticky status: the moved
   conversation then follows the target group's section behaviour
