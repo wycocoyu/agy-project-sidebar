@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import { PreferencesStore } from '../compat/preferences.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -104,4 +108,64 @@ test('Moving conversations between topics recomputes stickiness instead of trust
   assert.equal(afterEmpty['TOPIC:beta'], seeded['TOPIC:beta']);
   assert.equal(afterEmpty['TOPIC:zeta'], seeded['TOPIC:zeta']);
   assert.equal(emptied.clusters.some(c => c.reqKey === 'TOPIC:beta'), false);
+});
+
+// Round 2 criteria 3 and 6 at the storage seam: the row menu must be only another entry point into
+// the one existing source of truth, and "remove from topic" must reach the same disk state the CLI
+// clear/dissolve already produces.
+test('Row-menu writes stay inside topicOverrides and removal means the entry is gone', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-ctx-'));
+  try {
+    const prefsPath = join(dir, 'preferences.json');
+    const store = new PreferencesStore(prefsPath);
+    const seed = await store.set({
+      topicOverrides: {
+        'c-1': { key: 'TOPIC:alpha', label: 'Alpha' },
+        'c-2': { key: 'TOPIC:beta', label: 'Beta' },
+        'c-3': { key: 'TOPIC:beta', label: 'Beta' },
+      },
+      groupByDimensions: ['status', 'topic'],
+      groupIdleAtMs: { 'TOPIC:beta': 111 },
+    });
+    const seedDisk = JSON.parse(readFileSync(prefsPath, 'utf8'));
+    const seedTopKeys = Object.keys(seedDisk).sort();
+
+    // 1) "move to topic" rewrites only that conversation's entry
+    const moved = await store.patchTopicOverrides({ 'c-2': { key: 'TOPIC:alpha', label: 'Alpha' } });
+    assert.deepEqual(moved.topicOverrides['c-2'], { key: 'TOPIC:alpha', label: 'Alpha' });
+    assert.deepEqual(moved.topicOverrides['c-1'], seed.topicOverrides['c-1']);
+    assert.deepEqual(moved.topicOverrides['c-3'], seed.topicOverrides['c-3']);
+
+    // 2) "remove from topic" deletes the entry; an empty object left in its place would be a second
+    //    representation of "ungrouped" and the sticky layer would still see a group key
+    const removed = await store.patchTopicOverrides({}, { remove: ['c-3'] });
+    assert.equal(Object.prototype.hasOwnProperty.call(removed.topicOverrides, 'c-3'), false);
+    const nulled = await store.patchTopicOverrides({ 'c-1': null });
+    assert.equal(Object.prototype.hasOwnProperty.call(nulled.topicOverrides, 'c-1'), false);
+    assert.deepEqual(nulled.topicOverrides, { 'c-2': { key: 'TOPIC:alpha', label: 'Alpha' } });
+    assert.deepEqual(Object.keys(nulled.topicOverrides).sort(), ['c-2']);
+
+    // 3) the trap this pins: an empty override is dropped by the trust boundary, so a UI that used
+    //    { key: '', label: '' } to mean "remove" would silently keep the conversation in its group
+    const added = await store.patchTopicOverrides({ 'c-9': { key: 'TOPIC:keep', label: 'Keep' } });
+    const blankAttempt = await store.patchTopicOverrides({ 'c-9': { key: '', label: '' } });
+    assert.deepEqual(blankAttempt.topicOverrides, added.topicOverrides);
+    assert.deepEqual(blankAttempt.topicOverrides['c-9'], { key: 'TOPIC:keep', label: 'Keep' });
+
+    // 4) INBOX is a distinct persisted meaning, not the ungrouped state
+    const pinned = await store.patchTopicOverrides({ 'c-9': { key: 'INBOX', label: '' } });
+    assert.deepEqual(pinned.topicOverrides['c-9'], { key: 'INBOX', label: '' });
+
+    // 5) zero new storage: every write above left the other preferences and the key set untouched
+    const finalDisk = JSON.parse(readFileSync(prefsPath, 'utf8'));
+    assert.deepEqual(Object.keys(finalDisk).sort(), seedTopKeys);
+    assert.deepEqual(finalDisk.topicOverrides, pinned.topicOverrides);
+    assert.deepEqual(finalDisk.groupByDimensions, ['status', 'topic']);
+    assert.deepEqual(finalDisk.groupIdleAtMs, { 'TOPIC:beta': 111 });
+    for (const key of ['topicLastUsedMs', 'topicOrder', 'topicPinned', 'requirementOverrides']) {
+      assert.equal(Object.prototype.hasOwnProperty.call(finalDisk, key), false);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
