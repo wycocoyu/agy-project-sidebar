@@ -257,6 +257,7 @@ function rendererBridge(binding) {
     getPreferences: () => call('preferences', {}),
     setPreferences: input => call('preferences', input),
     patchInbox: input => call('inboxPatch', input),
+    patchTopics: input => call('topicPatch', input),
   };
 }
 
@@ -475,6 +476,11 @@ export class RuntimeUi {
       } else if (req.type === 'inboxPatch') {
         const delta = req.input && typeof req.input === 'object' ? req.input : {};
         result = await this.preferences.patchInboxState(delta);
+      } else if (req.type === 'topicPatch') {
+        const input = req.input && typeof req.input === 'object' ? req.input : {};
+        const updates = input.updates && typeof input.updates === 'object' && !Array.isArray(input.updates) ? input.updates : {};
+        const remove = Array.isArray(input.remove) ? input.remove.filter(id => typeof id === 'string' && id) : [];
+        result = await this.preferences.patchTopicOverrides(updates, { remove });
       } else {
         return;
       }
