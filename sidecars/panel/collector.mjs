@@ -2,7 +2,9 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { request } from 'node:http';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
+import { homedir } from 'node:os';
+import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { platformPaths } from '../../compat/platform.mjs';
@@ -76,6 +78,24 @@ export function extractProjectFolderPaths(project) {
     if (normalized && !paths.includes(normalized)) paths.push(normalized);
   }
   return paths;
+}
+
+export function readProjectsFromDisk(dir = join(homedir(), '.gemini', 'config', 'projects')) {
+  let names = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const n of names) {
+    if (!n.endsWith('.json')) continue;
+    try {
+      const proj = JSON.parse(readFileSync(join(dir, n), 'utf8'));
+      if (proj && proj.id && proj.projectResources) out.push(proj);
+    } catch { /* boundary: skip unreadable project file */ }
+  }
+  return out;
 }
 
 export function filterRealProjects(rawProjects, sidecarProjectIds = new Set()) {
@@ -657,7 +677,7 @@ export class SidebarCollector {
 
   async fetchProjectsCached(force = false) {
     const now = Date.now();
-    if (!force && now - this.projectsCache.fetchedAt < 15000 && this.projectsCache.rawProjects.length) {
+    if (!force && now - this.projectsCache.fetchedAt < 15000) {
       return this.projectsCache;
     }
 
@@ -671,7 +691,10 @@ export class SidebarCollector {
 
     try {
       const ep = await this.ensureEndpoint();
-      if (!ep) return { fetchedAt: now, rawProjects: this.projectsCache.rawProjects, sidecarProjectIds };
+      if (!ep) {
+        this.projectsCache = { fetchedAt: now, rawProjects: readProjectsFromDisk(), sidecarProjectIds };
+        return this.projectsCache;
+      }
 
       const [sidecarRes, listRes] = await Promise.all([
         connectRpcPost(ep.port, ep.token, 'GetSidecars', {}).catch(() => ({ sidecars: [] })),
@@ -691,7 +714,8 @@ export class SidebarCollector {
       return this.projectsCache;
     } catch {
       this.lsEndpoint = null;
-      return { fetchedAt: now, rawProjects: this.projectsCache.rawProjects, sidecarProjectIds };
+      this.projectsCache = { fetchedAt: now, rawProjects: readProjectsFromDisk(), sidecarProjectIds };
+      return this.projectsCache;
     }
   }
 
