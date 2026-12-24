@@ -314,7 +314,7 @@ test('Requirement, Status + Requirement, and Requirement + Status produce distin
   assert.equal(itemsRS[itemsRS.length - 1].label, 'Standalone');
 });
 
-test('Inbox Triage state machine covers watermark, read-stays-in-inbox, 24h auto-retire, follow-up, snooze, settle, and layout integration', () => {
+test('Inbox Triage state machine covers watermark, read-stays-in-inbox, 24h auto-retire, follow-up, settle, and layout integration', () => {
   const widgetMount = require('../compat/sidebar-widget.cjs');
   const { classifyInboxConversation, partitionInboxBuckets, buildVirtualItemsForDims, normalizeDims } = widgetMount({ __unitTestOnly: true });
 
@@ -393,22 +393,20 @@ test('Inbox Triage state machine covers watermark, read-stays-in-inbox, 24h auto
     'inbox',
   );
 
-  // 8) Snooze hides until due, wakes early on new turn, grants full autoRetireHours from wokeAtMs, then retires later
-  assert.equal(
-    classifyInboxConversation({ id: 'snoozed-future', statusGroup: 'idle', isUnread: false, updatedAtMs: t0 + 3 * hr }, baseInbox, now).bucket,
-    'snoozed',
-  );
-  const woke = classifyInboxConversation({ id: 'snoozed-woke', statusGroup: 'idle', isUnread: false, updatedAtMs: t0 - 72 * hr }, baseInbox, now);
-  assert.equal(woke.bucket, 'inbox');
-  assert.equal(woke.isWoke, true);
-  assert.equal(
-    classifyInboxConversation({ id: 'snoozed-early-turn', statusGroup: 'idle', isUnread: true, updatedAtMs: t0 + 8 * hr }, baseInbox, now).bucket,
-    'inbox',
-  );
-  assert.equal(
-    classifyInboxConversation({ id: 'snoozed-expired-old', statusGroup: 'idle', isUnread: false, updatedAtMs: t0 - 40 * hr }, baseInbox, now).bucket,
-    'idle',
-  );
+  // 8) The retired Snooze bucket must never come back: entries still present in inboxSnoozed have to
+  //    fall through to the ordinary watermark rules instead of producing a fourth classification.
+  const legacySnooze = ['snoozed-future', 'snoozed-woke', 'snoozed-early-turn', 'snoozed-expired-old']
+    .map(id => ({ id, statusGroup: 'idle', isUnread: false, updatedAtMs: t0 + 3 * hr }));
+  for (const conv of legacySnooze) {
+    const cls = classifyInboxConversation(conv, baseInbox, now);
+    assert.equal(['inbox', 'idle', 'active'].includes(cls.bucket), true, `${conv.id} landed in the retired bucket ${cls.bucket}`);
+    assert.equal(Boolean(cls.isSnoozed), false);
+    assert.equal(Boolean(cls.isWoke), false);
+    assert.equal(Boolean(cls.snoozedUntilMs), false);
+  }
+  const legacyPartition = partitionInboxBuckets(legacySnooze, baseInbox, now);
+  assert.equal(Object.prototype.hasOwnProperty.call(legacyPartition, 'snoozedEntries'), false);
+  assert.deepEqual(Object.keys(legacyPartition).sort(), ['inboxEntries', 'metaById', 'remainingConvs']);
 
   // 9) Manual Mark Unread surfaces historical conversation in Inbox
   assert.equal(
@@ -416,7 +414,7 @@ test('Inbox Triage state machine covers watermark, read-stays-in-inbox, 24h auto
     'inbox',
   );
 
-  // 10) Status + Status+Requirement layouts place Inbox + collapsed Snoozed below Active and above Idle with unique cascadeIds
+  // 10) Status + Status+Requirement layouts place Inbox below Active and above Idle with unique cascadeIds
   const sample = [
     { id: 'c-run', title: '1115 | 功能 | #9 active work', statusGroup: 'in_progress', isUnread: false, updatedAtMs: now - 1000 },
     { id: 'read-recent', title: '1115 | 功能 | #9 reviewed awaiting settle', statusGroup: 'idle', isUnread: false, updatedAtMs: t0 + 5 * hr },
@@ -429,45 +427,49 @@ test('Inbox Triage state machine covers watermark, read-stays-in-inbox, 24h auto
     const items = buildVirtualItemsForDims(sample, dims, { inbox: baseInbox, nowMs: now });
     const progI = items.findIndex(x => x.id === 'header-status-in-progress');
     const inboxI = items.findIndex(x => x.id === 'header-inbox');
-    const snoozeI = items.findIndex(x => x.id === 'header-inbox-snoozed');
     const idleI = items.findIndex(x => x.id === 'header-status-idle');
 
-    assert.ok(progI >= 0 && progI < inboxI && inboxI < snoozeI && snoozeI < idleI);
+    assert.ok(progI >= 0 && progI < inboxI && inboxI < idleI);
+    assert.equal(items.some(x => x.id === 'header-inbox-snoozed'), false);
     // Topic stickiness only engages when the Topic dimension participates in the layout:
     // read-recent shares topic ISSUE:9 with the running c-run, so a Topic layout holds it in the
     // group instead of pulling it into Inbox, which then carries followup-old only.
     const topicHeld = normalizeDims(dims).includes('topic');
-    assert.equal(items[inboxI].count, topicHeld ? 1 : 2);
+    assert.equal(items[inboxI].count, topicHeld ? 2 : 3);
     assert.equal(items.some(x => x.type === 'row' && x.cascadeId === 'read-recent' && x.groupId === 'inbox'), !topicHeld);
     assert.equal(items.some(x => x._agyKind === 'req-header' && x._agyHeldDone === 1), topicHeld);
     assert.equal(items[inboxI].isCollapsed, false);
-    assert.equal(items[snoozeI].count, 1);
-    assert.equal(items[snoozeI].isCollapsed, true);
-    assert.equal(items.some(x => x.type === 'row' && x.cascadeId === 'snoozed-future'), false);
+    assert.equal(items.some(x => x.type === 'row' && x.cascadeId === 'snoozed-future' && x.groupId === 'inbox'), true);
 
     // Every emitted row cascadeId appears at most once
     const rowIds = items.filter(x => x.type === 'row').map(x => x.cascadeId);
     assert.equal(new Set(rowIds).size, rowIds.length);
   }
 
-  // Expanding Snoozed reveals snoozed row cleanly
-  const expItems = buildVirtualItemsForDims(sample, ['status'], {
+  // Collapsing Inbox hides its rows, and the retired Snoozed toggle key is inert: it must not collapse
+  // or expand anything any more.
+  const collapsedInbox = buildVirtualItemsForDims(sample, ['status'], {
     inbox: baseInbox,
     nowMs: now,
-    collapsedKeys: ['exp:inbox:snoozed'],
+    collapsedKeys: ['col:inbox'],
   });
-  assert.equal(expItems.some(x => x.type === 'row' && x.cascadeId === 'snoozed-future'), true);
+  assert.equal(collapsedInbox.find(x => x.id === 'header-inbox').isCollapsed, true);
+  assert.equal(collapsedInbox.some(x => x.type === 'row' && x.cascadeId === 'snoozed-future'), false);
+  assert.equal(buildVirtualItemsForDims(sample, ['status'], {
+    inbox: baseInbox, nowMs: now, collapsedKeys: ['exp:inbox:snoozed'],
+  }).find(x => x.id === 'header-inbox').isCollapsed, false);
 
-  // partitionInboxBuckets ranks Unread/Woke > Follow-up > Regular recent
+  // partitionInboxBuckets ranks Follow-up above Regular recent, and a pre-watermark conversation stays out
   const ranked = partitionInboxBuckets([
     { id: 'read-recent', statusGroup: 'idle', isUnread: false, updatedAtMs: now - 1000 },
     { id: 'followup-old', statusGroup: 'idle', isUnread: false, updatedAtMs: t0 - 96 * hr },
     { id: 'snoozed-woke', statusGroup: 'idle', isUnread: false, updatedAtMs: t0 - 72 * hr },
   ], baseInbox, now);
-  assert.deepEqual(ranked.inboxEntries.map(e => e.conv.id), ['snoozed-woke', 'followup-old', 'read-recent']);
+  assert.deepEqual(ranked.inboxEntries.map(e => e.conv.id), ['followup-old', 'read-recent']);
+  assert.equal(Object.prototype.hasOwnProperty.call(ranked, 'snoozedEntries'), false);
 });
 
-test('resolveRevealPlan expands collapsed ancestors, Snoozed, Plan A read-idle fold, and Show-more pagination precisely', () => {
+test('resolveRevealPlan expands collapsed ancestors, Inbox, Plan A read-idle fold, and Show-more pagination precisely', () => {
   const widgetMount = require('../compat/sidebar-widget.cjs');
   const { resolveRevealPlan } = widgetMount({ __unitTestOnly: true });
 
@@ -475,7 +477,7 @@ test('resolveRevealPlan expands collapsed ancestors, Snoozed, Plan A read-idle f
   const sample = [
     { id: 'run-a', projectKey: 'p1', title: '1116 | 功能 | COC-4 live work', statusGroup: 'in_progress', isUnread: false, updatedAtMs: now },
     { id: 'idle-folded', projectKey: 'p1', title: '1116 | 调试 | COC-4 read idle sibling', statusGroup: 'idle', isUnread: false, updatedAtMs: now - 10_000 },
-    { id: 'snoozed-1', projectKey: 'p1', title: '1116 | 分析 | Q94 snoozed chat', statusGroup: 'idle', isUnread: false, updatedAtMs: now - 20_000 },
+    { id: 'snoozed-1', projectKey: 'p1', title: '1116 | 分析 | Q94 retired-snooze chat', statusGroup: 'idle', isUnread: false, updatedAtMs: now - 2_000 },
     { id: 'other-1', projectKey: 'p2', title: '1115 | 设计 | MUL-700 unrelated', statusGroup: 'idle', isUnread: false, updatedAtMs: now - 30_000 },
   ];
   // Add 50 standalone/grouped items past 40-cluster pagination in Requirement mode
@@ -524,14 +526,15 @@ test('resolveRevealPlan expands collapsed ancestors, Snoozed, Plan A read-idle f
   assert.deepEqual(plan2.readIdleKeys, ['status:in_progress/req:ISSUE:COC-4']);
   assert.equal(plan2.items[plan2.virtualIndex].cascadeId, 'idle-folded');
 
-  // 3) Collapsed Snoozed bucket
+  // 3) A conversation left over in inboxSnoozed now lives in Inbox, so reveal has to expand the
+  //    collapsed Inbox section instead of a dedicated bucket
   const plan3 = resolveRevealPlan(sample, ['status', 'requirement'], 'snoozed-1', {
-    collapsedKeys: [],
+    collapsedKeys: ['col:inbox'],
     inbox: inboxCfg,
     nowMs: now,
   });
   assert.equal(plan3.found, true);
-  assert.deepEqual(plan3.toggleOps, [{ toggleKey: 'exp:inbox:snoozed', action: 'add' }]);
+  assert.deepEqual(plan3.toggleOps, [{ toggleKey: 'col:inbox', action: 'delete' }]);
   assert.equal(plan3.items[plan3.virtualIndex].cascadeId, 'snoozed-1');
 
   // 4) Paginated cluster #48 in Requirement-only view
