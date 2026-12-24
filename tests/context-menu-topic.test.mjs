@@ -196,3 +196,34 @@ test('Whole-map preference writes clobber concurrent topic entries while patch w
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Stated as an invariant rather than a race window (R2): patch-shaped writes converge to the same
+// terminal map regardless of the order two writers land in, and a remove really disappears.
+test('Patched topic writes converge regardless of the order two writers land in', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-ctx-merge-'));
+  try {
+    const runInOrder = async order => {
+      const store = new PreferencesStore(join(dir, `preferences-${order}.json`));
+      await store.set({ topicOverrides: { a: { key: 'TOPIC:alpha', label: 'Alpha' }, b: { key: 'TOPIC:beta', label: 'Beta' } } });
+      const dropB = () => store.patchTopicOverrides({ c: { key: 'TOPIC:gamma', label: 'Gamma' } }, { remove: ['b'] });
+      const dropA = () => store.patchTopicOverrides({ d: { key: 'TOPIC:delta', label: 'Delta' } }, { remove: ['a'] });
+      if (order === 0) {
+        await dropB();
+        await dropA();
+      } else {
+        await dropA();
+        await dropB();
+      }
+      return (await store.get()).topicOverrides;
+    };
+
+    const forward = await runInOrder(0);
+    const reversed = await runInOrder(1);
+    assert.deepEqual(Object.keys(forward).sort(), ['c', 'd']);
+    assert.deepEqual(forward, reversed);
+    assert.equal(Object.prototype.hasOwnProperty.call(forward, 'a'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(forward, 'b'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
