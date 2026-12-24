@@ -477,12 +477,20 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return null;
   }
 
+  function sameDims(a, b) {
+    const left = Array.isArray(a) ? a : null;
+    const right = Array.isArray(b) ? b : null;
+    if (left === null || right === null) return left === right;
+    if (left.length !== right.length) return false;
+    return left.every((dim, i) => dim === right[i]);
+  }
+
   function transitionTopicNaming(current, event) {
     if (event?.type === 'enter') {
       const convId = String(event.convId || '');
       if (!convId) return { state: null, effect: null };
       return {
-        state: { convId, phase: 'naming', draft: '', previousEntry: event.previousEntry || null },
+        state: { convId, phase: 'naming', draft: '', previousEntry: event.previousEntry || null, prevGroupBy: event.prevGroupBy === undefined ? null : event.prevGroupBy },
         effect: {
           type: 'provisional',
           convId,
@@ -1888,6 +1896,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       transitionTopicNaming,
       topicEffectToPatch,
       normalizeTopicName,
+      sameDims,
       PENDING_TOPIC_KEY,
       TOPIC_MENU_LIMIT,
       shouldUseCustomGrouping,
@@ -1915,6 +1924,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const MOVE_TOPIC_POPOVER_ID = 'agy-move-topic-popover';
   const CTX_MENU_ANCHOR_TESTIDS = ['conversation-mark-read-menu-item', 'conversation-rename-menu-item', 'conversation-archive-menu-item', 'conversation-delete-menu-item'];
   const ctxTargetState = { warned: false };
+  const topicBridgeState = { warned: false };
   const groupByAnchorState = { missing: false };
 
   function reportGroupByAnchor(found, where) {
@@ -1980,6 +1990,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       ctxRemoveFromTopic: raw.ctxRemoveFromTopic || 'Remove from topic',
       ctxTopicInlinePlaceholder: raw.ctxTopicInlinePlaceholder || 'New topic name',
       ctxTopicExists: raw.ctxTopicExists || 'Existing topic, assigning to it',
+      ctxBridgeUnavailable: raw.ctxBridgeUnavailable || 'Topic write unavailable',
       statusBlocked: raw.statusBlocked || 'Blocked',
       statusInProgress: raw.statusInProgress || 'In Progress',
       statusIdle: raw.statusIdle || 'Idle',
@@ -2502,6 +2513,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     topicHeldById: new Map(),
     contextConvId: null,
     topicNaming: null,
+    namingPrevGroupBy: null,
     pendingTopic: null,
     moveTopicsExpanded: false,
     scopedById: new Map(),
@@ -2841,21 +2853,18 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     if (!patch) return;
     state.pendingTopic = null;
     const host = window.__agyProjectSidebarHost;
-    if (typeof host?.patchTopics === 'function') {
-      await host.patchTopics(patch);
-      void updatePrefs({});
+    if (typeof host?.patchTopics !== 'function') {
+      if (!topicBridgeState.warned) {
+        topicBridgeState.warned = true;
+        console.warn('[agy-project-sidebar] topicPatch bridge missing (renderer/runtime skew); topic write skipped instead of rewriting the whole topicOverrides map');
+      }
+      const t = getI18n(state.prefs.language);
+      showSidebarToast(t.ctxBridgeUnavailable, null, 2600);
+      requestReactRefresh();
       return;
     }
-    const base = state.prefs.topicOverrides && typeof state.prefs.topicOverrides === 'object'
-      ? state.prefs.topicOverrides
-      : {};
-    const next = { ...base };
-    for (const id of patch.remove || []) delete next[id];
-    for (const [id, entry] of Object.entries(patch.updates || {})) {
-      if (entry === null) delete next[id];
-      else next[id] = entry;
-    }
-    void updatePrefs({ topicOverrides: next });
+    await host.patchTopics(patch);
+    void updatePrefs({});
   }
 
   function applyTopicEffect(effect) {
@@ -2888,14 +2897,16 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     if (!convId) return;
     if (state.topicNaming) cancelTopicNaming();
     const dims = getEffectiveDims();
-    if (!dims.includes('topic')) void updatePrefs({ groupByDimensions: [...dims, 'topic'] });
+    const prevGroupBy = Array.isArray(state.prefs.groupByDimensions) ? [...state.prefs.groupByDimensions] : null;
     const res = transitionTopicNaming(null, {
       type: 'enter',
       convId,
       previousEntry: conversationTopicOverride(convId),
+      prevGroupBy,
     });
     state.topicNaming = res.state;
     applyTopicEffect(res.effect);
+    if (!dims.includes('topic')) void updatePrefs({ groupByDimensions: [...dims, 'topic'] });
   }
 
   function commitTopicNaming() {
@@ -2910,9 +2921,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   function cancelTopicNaming() {
     if (!state.topicNaming) return;
+    const prevGroupBy = state.topicNaming.prevGroupBy;
     const res = transitionTopicNaming(state.topicNaming, { type: 'cancel' });
     state.topicNaming = res.state;
     applyTopicEffect(res.effect);
+    if (Array.isArray(prevGroupBy) ? !sameDims(prevGroupBy, state.prefs.groupByDimensions) : Boolean(state.prefs.groupByDimensions)) {
+      void updatePrefs({ groupByDimensions: prevGroupBy });
+    }
   }
 
   function moveConversationToTopic(convId, topic) {
