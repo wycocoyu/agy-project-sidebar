@@ -72,7 +72,7 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 
 - **内置 `agy-sidebar-grouping` 收纳技能**：随插件同步安装
   `skills/agy-sidebar-grouping` 及只读预检脚本，让 AGY Agent
-  能检索历史会话、校验跨项目前缀 token（`COC-4` 与 `Issue 4`），并把同主题会话归成一个话题。
+  能检索历史会话、校验跨项目前缀 token（`COC-4` 与 `Issue 4`），并把相关会话归成一个话题。
 
 - **零第三方依赖**：直接跑在 Antigravity Helper 内置 Node v24（`node:sqlite`、全局
   `WebSocket`）+ Python 3 标准库上。
