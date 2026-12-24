@@ -243,6 +243,37 @@ python3 ./manage.py enable
 python3 ./manage.py uninstall
 ```
 
+### Reading the install output
+
+`install` prints JSON. These are the fields worth glancing at:
+
+- `source.dir` and `source.head` — which checkout was copied, so an update that appears to do
+  nothing can be traced to the wrong tree
+
+- `status: installed` plus `copied: 6` — the checkout was complete and matched `origin/main`
+
+- `status: installed-unverified-source` — that checkout cannot be compared to the published
+  history; `source.reason` is `not-a-git-checkout` or `missing-origin-main`, and a matching
+  warning line goes to stderr
+
+- `copied: 0` with a full `selfCopySkipped` list — you ran the installed copy of the script
+  against itself, so nothing changed; run `manage.py` from your clone instead
+
+### Relaunching the host
+
+Nothing restarts Antigravity by itself. `manage.py status` reports `autoRelaunchDebug: false`
+out of the box, and the debug port only returns once you open the generated launcher or run:
+
+```bash
+python3 ./manage.py launch --relaunch   # quits the running instance, then relaunches with a debug port
+python3 ./manage.py launch --dry-run    # prints what it would do and touches nothing
+```
+
+Unattended recovery is opt-in via `manage.py set-auto-relaunch on`. If a scheduled relaunch
+fails, the cause surfaces as `inlineIntegration.relaunchFault` (`spawn-failed` or
+`script-missing`) rather than quietly burning the cooldown window; `set-auto-relaunch off`
+turns it back off.
+
 ## Run Tests
 
 ```bash
