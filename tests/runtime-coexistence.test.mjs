@@ -953,14 +953,17 @@ test('Every i18n key consumed through a count placeholder carries {n} in both di
   // 2) widget fallback literals must equal the canonical dictionary, so a reworded key cannot
   // leave the fallback path rendering an older phrase.
   const fallbacks = new Map();
-  for (const match of widgetSrc.matchAll(/\braw\.(topic[A-Za-z0-9_]+)(?: \|\| raw\.[A-Za-z0-9_]+)? \|\| '([^']*)'/g)) {
+  for (const match of widgetSrc.matchAll(/\braw\.((?:topic|ctx)[A-Za-z0-9_]+)(?: \|\| raw\.[A-Za-z0-9_]+)? \|\| '([^']*)'/g)) {
     fallbacks.set(match[1], match[2]);
   }
-  assert.equal(fallbacks.size >= 5, true);
-  const en = dicts[1][1];
+  const [zhDict, enDict] = [dicts[0][1], dicts[1][1]];
+  assert.equal(fallbacks.has('ctxNewTopic') && fallbacks.has('topicHeldDone'), true);
   for (const [key, literal] of fallbacks) {
-    assert.equal(en[key], literal, `i18n en.${key} drifted from the widget fallback literal`);
-    assert.equal(typeof dicts[0][1][key], 'string', `i18n zh.${key} is missing while widget falls back to it`);
+    // widget keeps two fallback conventions (some literals mirror zh, some en); what must never happen
+    // is a third variant that no dictionary ships, because that is how a reworded key goes unnoticed.
+    assert.equal(typeof enDict[key], 'string', `i18n en.${key} is missing while widget falls back to it`);
+    assert.equal(typeof zhDict[key], 'string', `i18n zh.${key} is missing while widget falls back to it`);
+    assert.equal(literal === enDict[key] || literal === zhDict[key], true, `widget fallback for ${key} matches neither dictionary`);
   }
 });
 

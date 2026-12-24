@@ -438,3 +438,32 @@ test('Inline topic naming never persists the placeholder and only commits a real
   assert.equal(prefixed.effect.key, 'TOPIC:TOPIC:已存在前缀');
   assert.equal(prefixed.effect.key === PENDING_TOPIC_KEY, false);
 });
+
+// Standing defence for the class of residue that `rg -i snooze` cannot see: a copy key whose feature
+// is gone, or a key that only the fallback table knows about, stays green forever unless reachability
+// is asserted. Every published key must have at least one render-site consumer.
+test('Every i18n copy key is consumed at a render site', () => {
+  const i18nSrc = readFileSync(new URL('../compat/i18n.cjs', import.meta.url), 'utf8');
+  const createI18n = require('../compat/i18n.cjs');
+  const zh = createI18n('zh-CN');
+  const keys = Object.keys(zh).filter(k => k !== 'labels');
+
+  const sources = [
+    '../compat/sidebar-widget.cjs',
+    '../compat/runtime-ui.mjs',
+    '../compat/preferences.mjs',
+    '../sidecars/panel/main.mjs',
+    '../sidecars/panel/collector.mjs',
+    '../sidecars/panel/panel-page.mjs',
+    '../skills/agy-sidebar-grouping/scripts/preview-grouping.mjs',
+  ].map(spec => readFileSync(new URL(spec, import.meta.url), 'utf8')).join('\n');
+
+  assert.equal(keys.length >= 40, true);
+  for (const key of keys) {
+    assert.equal(
+      new RegExp(`\\bt\\.${key}\\b`).test(sources),
+      true,
+      `i18n key ${key} has no t.${key} consumer: dead copy left behind by a removed feature`,
+    );
+  }
+});
