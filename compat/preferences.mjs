@@ -29,11 +29,11 @@ function toNonNegInt(value, fallback = 0) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : fallback;
 }
 
-function sanitizeIdMap(rawMap, parseEntry, sortValue, maxEntries) {
+function sanitizeIdMap(rawMap, parseEntry, sortValue, maxEntries, maxKeyLen = 128) {
   if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
   const entries = [];
   for (const [key, val] of Object.entries(rawMap)) {
-    if (typeof key !== 'string' || !key || key.length > 128) continue;
+    if (typeof key !== 'string' || !key || key.length > maxKeyLen) continue;
     const parsed = parseEntry(val);
     if (parsed != null) entries.push([key, parsed]);
   }
@@ -67,7 +67,8 @@ function parseSnoozedEntry(val) {
 }
 
 function parseIdleAtMs(val) {
-  return typeof val === 'number' && Number.isInteger(val) && val > 0 ? val : null;
+  if (typeof val !== 'number' || !Number.isInteger(val) || val <= 0) return null;
+  return val <= Date.now() + 3_600_000 ? val : null;
 }
 
 export function parseTopicOverrideEntry(val) {
@@ -160,7 +161,7 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
   const topicOverrides = sanitizeIdMap(rawOverrides, parseTopicOverrideEntry, () => 0, 2000);
 
   const rawGroupIdle = 'groupIdleAtMs' in raw ? raw.groupIdleAtMs : base.groupIdleAtMs;
-  const groupIdleAtMs = sanitizeIdMap(rawGroupIdle, parseIdleAtMs, v => v, 1000);
+  const groupIdleAtMs = sanitizeIdMap(rawGroupIdle, parseIdleAtMs, v => v, 1000, 320);
 
   return {
     language,
