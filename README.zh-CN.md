@@ -100,13 +100,18 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 ## 会话行右键菜单的话题动作
 
 原生已给每个会话行配了右键菜单，插件只往这个菜单里注入话题动作，并沿用原生
-`conversation-<action>-menu-item` / `conversation-<action>-submenu` 命名族，所以项看起来就是原生菜单的一部分，不另起浮层。
+`conversation-<action>-menu-item` / `conversation-<action>-submenu` 命名族，所以这几项就在原生菜单里面。
+
+注入的四个节点：`conversation-new-topic-menu-item`、`conversation-move-topic-submenu`、
+`conversation-remove-topic-menu-item`、`conversation-move-topic-more-menu-item`。
 
 **菜单项**
 
 - `新建话题并归入`：始终出现，分组会话和独立会话都有
 
 - `移动到话题`：二级子菜单，按最近使用排序，上限 8 条并附一条 `更多…`；仅在已有至少 1 个话题时出现
+
+- `更多…` 把剩下的话题开在插件自绘的浮层里（`agy-move-topic-popover`），这是本轮唯一在原生菜单之外自绘的面
 
 - `从话题移除`：该子菜单的最后一项，把会话恢复成独立态
 

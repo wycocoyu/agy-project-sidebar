@@ -123,7 +123,9 @@ sections on their own.
 Antigravity already gives every conversation row a context menu. The plugin injects its
 topic actions into that menu and reuses the native
 `conversation-<action>-menu-item` / `conversation-<action>-submenu` naming family, so the
-items render as part of the native menu instead of as a custom overlay.
+entries sit inside the native menu. The four injected nodes are
+`conversation-new-topic-menu-item`, `conversation-move-topic-submenu`,
+`conversation-remove-topic-menu-item` and `conversation-move-topic-more-menu-item`.
 
 **Menu items**
 
@@ -131,6 +133,9 @@ items render as part of the native menu instead of as a custom overlay.
 
 - `Move to topic`: a submenu of existing topics, most recently used first, capped at
   8 entries with a trailing `More…` item; shown only once at least one topic exists
+
+- `More…` opens the remaining topics in a plugin-drawn popover (`agy-move-topic-popover`),
+  the only surface this feature renders outside the native menu
 
 - `Remove from topic`: the last entry of that submenu, restoring the row to standalone
 
