@@ -160,7 +160,7 @@ def stop_bootstrap_process():
             pass
 
 
-def start_bootstrap_if_needed(restart_if_running: bool = False):
+def start_bootstrap_if_needed(restart_if_running: bool = False, popen_fn=subprocess.Popen):
     owner = read_json(OWNER_FILE, None)
     if not restart_if_running and owner and owner.get('tier') == 2 and pid_alive(owner.get('pid')):
         return 'host-sidecar'
@@ -201,7 +201,7 @@ def start_bootstrap_if_needed(restart_if_running: bool = False):
     log_path = PANEL_DATA / 'bootstrap.log'
     main_mjs = PLUGIN_DIR / 'sidecars' / 'panel' / 'main.mjs'
     with open(log_path, 'ab') as logf:
-        subprocess.Popen(
+        popen_fn(
             [*cmd_prefix, str(main_mjs), '--bootstrap'],
             cwd=str(PLUGIN_DIR / 'sidecars' / 'panel'),
             env=env,
@@ -262,7 +262,7 @@ def verify_destination_safe():
             raise RuntimeError(f'Unexpected plugin at {PLUGIN_DIR}; refusing overwrite')
 
 
-def cmd_install(with_launcher: bool = False):
+def cmd_install(with_launcher: bool = False, popen_fn=subprocess.Popen):
     provenance = source_provenance()
     verify_source_complete()
     verify_destination_safe()
@@ -281,7 +281,7 @@ def cmd_install(with_launcher: bool = False):
             shutil.copy2(src, dst)
         copied.append(name)
     settings = update_settings({'enabled': True, 'manageScript': str(PLUGIN_DIR / 'manage.py')})
-    mode = start_bootstrap_if_needed(restart_if_running=True)
+    mode = start_bootstrap_if_needed(restart_if_running=True, popen_fn=popen_fn)
     launcher = install_launcher() if with_launcher else None
     print(json.dumps({
         'status': 'installed' if provenance['verified'] else 'installed-unverified-source',
