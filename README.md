@@ -56,10 +56,12 @@ Antigravity.
 
 ## Features
 
-- **No Extra Side Rail**: nothing replaces or reshapes the native list. The plugin adds two
-  header buttons (a Topics / Inbox view switch and Reveal in sidebar) rendered with the
-  app's own button classes, plus the row actions inside native menus — no custom panel,
-  search box, or second sidebar.
+- **No Second Sidebar**: the plugin mounts no panel, search box, or side rail of its own. It
+  wraps the native conversation list's renderer in place — delegating straight back to native
+  whenever custom grouping is not in use, and restoring the original component on disable —
+  keeps the native header and pinned section live, then adds two header buttons (a Topics /
+  Inbox view switch and Reveal in sidebar) rendered with the app's own button classes, plus
+  the row actions inside native menus.
 
 - **Official Multi-Select `Group By`**: appends `Topics` into the native
   `Display Options -> Group By` submenu (which natively lists only
