@@ -721,9 +721,10 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
     assert.equal(diagAfterOpen.lastError ?? null, null);
     assert.equal(diagAfterOpen.menusSeen > mountDiag.menusSeen, true, `menu open was never observed: ${JSON.stringify(diagAfterOpen)}`);
 
-    // passes counts sync runs while nodes counts attached entries. `before` is captured after the
-    // submenu has already been attached, so the equality below is about a no-op sync; sampling earlier
-    // than the submenu branch is a legitimate state where nodes goes 1 -> 2 and this check must not run.
+    // passes counts sync runs while nodes counts attached entries. This block requires the nodes
+    // sample to run AFTER the showMoveSubmenu branch (widget 0d1c5a1): moving that sample back above
+    // the branch makes `after.nodes === before.nodes` hold vacuously on the first pass (dom=2, diag=1),
+    // so these assertions are the order guard, not a snapshot of the current layout.
     const diagBeforeExtra = win.__agyProjectSidebarDiag();
     moCallback?.();
     await tick();
