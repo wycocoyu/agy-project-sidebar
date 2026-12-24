@@ -30,6 +30,10 @@ titles, SQLite DB, `.pbtxt` files, or `last_modified_time`.
 - A topic entry is `{ conversationId: { key, label } }`; topic keys use the
   `TOPIC:<name>` form, and legacy issue keys such as `COC-4` remain supported.
 
+- `groupIdleAtMs` holds one idle-since timestamp per topic key. Entries are not reclaimed
+  when a topic dissolves: they age out through the newest-1000 cap instead, so dissolving
+  and recreating a topic can inherit a stale anchor until the group turns idle again.
+
 ## Explicit Opt-In Boundary (Default Standalone)
 
 - **Default standalone**: every new conversation stays a flat standalone session in the

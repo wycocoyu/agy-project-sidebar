@@ -102,6 +102,14 @@ sections on their own.
 
 - Stickiness has no toggle. Standalone conversations without a topic do not get it.
 
+- Stickiness applies while status is the outer dimension (`Status + Topics`). With
+  `Topics` outer and `Status` inner, rows are sub-sectioned by status inside each group,
+  so no cross-section stickiness applies there.
+
+- The per-row `Done · held` badge is visible once the group tail is expanded
+  (`▸ Show {n} read idle`); while collapsed, the group header carries the
+  `Group held` marker instead.
+
 ## Inbox Actions on Top of Native
 
 Native `2.43.1` already ships `sidebar-inbox-mode` and section drag-to-reorder, so the
