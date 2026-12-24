@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { makeRendererSource, RuntimeUi, validTarget } from '../compat/runtime-ui.mjs';
+import { makeRendererSource, RuntimeUi, validTarget, discoverTargets, DebugPortError, relaunchDue } from '../compat/runtime-ui.mjs';
 import { DEFAULT_PREFERENCES, PreferencesStore, VALID_DIMENSIONS } from '../compat/preferences.mjs';
 
 const require = createRequire(import.meta.url);
@@ -1118,4 +1118,154 @@ test('Topic group stickiness holds finished members, moves all-idle groups atomi
   assert.equal(anchoredLayout.some(x => x.type === 'row' && x.cascadeId === 'no-topic' && x.groupId === 'inbox'), true);
   const partitioned = partitionInboxBuckets(rows, inbox, now, new Map([[atomic.reqKey, { groupIdleAtMs: stamped[atomic.reqKey] }]]));
   assert.equal(partitioned.inboxEntries.some(e => e.conv.id === 'no-topic'), true);
+});
+
+test('RuntimeUi classifies every DevToolsActivePort failure and reports the reason to onMissingDebugPort', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-dport-'));
+  const cases = [
+    { name: 'missing-debug-port', readImpl: async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); } },
+    { name: 'invalid-debug-port', readImpl: async () => 'not-a-port\n/devtools/page/1' },
+    { name: 'debug-port-stale', readImpl: async () => '59999\n/devtools/page/1' },
+  ];
+  try {
+    // 1) the classifier itself: three distinct physical causes, each with an actionable hint
+    for (const c of cases) {
+      let caught = null;
+      try {
+        await discoverTargets(dir, c.readImpl);
+      } catch (error) {
+        caught = error;
+      }
+      assert.ok(caught instanceof DebugPortError, `${c.name} must surface as DebugPortError`);
+      assert.equal(caught.reason, c.name);
+      assert.equal(typeof caught.hint, 'string');
+      assert.equal(caught.hint.includes('manage.py'), true);
+    }
+
+    // 2) tick() forwards that reason to the host integration, and stays alive when the listener throws
+    for (const c of cases) {
+      const reports = [];
+      const spawns = [];
+      const ui = new RuntimeUi({
+        snapshot: async () => ({ projects: [], conversations: [] }),
+        preferences: { get: async () => ({}) },
+        source: '',
+        profile: dir,
+        dataDir: dir,
+        settingsFile: join(dir, 'settings.json'),
+        manageScript: '/tmp/agy-ps-manage.py',
+        discover: () => discoverTargets(dir, c.readImpl),
+        spawnImpl: (bin, args) => { spawns.push({ bin, args }); return { on() {}, unref() {} }; },
+        nowFn: () => 1_800_000_000_000,
+        onMissingDebugPort: payload => { reports.push(payload); },
+      });
+      await ui.tick();
+      assert.equal(reports.length, 1, `${c.name} must be reported exactly once per tick`);
+      assert.equal(reports[0].reason, c.name);
+      assert.equal(reports[0].relaunch.scheduled, false);
+      assert.equal(reports[0].relaunch.reason, 'disabled');
+      assert.equal(reports[0].hint.includes('manage.py'), true);
+      assert.equal(ui.health.state, 'waiting');
+      assert.equal(ui.health.reason, c.name);
+      assert.equal(spawns.length, 0);
+
+      const screaming = new RuntimeUi({
+        snapshot: async () => ({ projects: [], conversations: [] }),
+        preferences: { get: async () => ({}) },
+        source: '',
+        profile: dir,
+        dataDir: dir,
+        settingsFile: join(dir, 'settings.json'),
+        discover: () => discoverTargets(dir, c.readImpl),
+        spawnImpl: () => ({ on() {}, unref() {} }),
+        onMissingDebugPort: () => { throw new Error('listener exploded'); },
+      });
+      await screaming.tick();
+      assert.equal(screaming.health.reason, c.name);
+      assert.equal(screaming.health.state, 'waiting');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('RuntimeUi spawns a debug relaunch only when autoRelaunchDebug is on, then throttles to 2 per window', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-relaunch-'));
+  const base = 1_800_000_000_000;
+  const failingDiscover = async () => { throw new DebugPortError('missing-debug-port', 'DevToolsActivePort is absent'); };
+  const build = ({ dataDir, settingsFile, autoRelaunch, nowFn }) => {
+    const spawns = [];
+    const ui = new RuntimeUi({
+      snapshot: async () => ({ projects: [], conversations: [] }),
+      preferences: { get: async () => ({}) },
+      source: '',
+      profile: dataDir,
+      dataDir,
+      settingsFile,
+      manageScript: '/tmp/agy-ps-manage.py',
+      autoRelaunch,
+      discover: failingDiscover,
+      spawnImpl: (bin, args, options) => { spawns.push({ bin, args, options }); return { on() {}, unref() {} }; },
+      nowFn,
+    });
+    return { ui, spawns };
+  };
+
+  try {
+    // the throttle is not what keeps the host alive: an unthrottled decision needs an explicit opt-in
+    assert.deepEqual(relaunchDue({ guard: null, now: base }), { due: true, reason: null, retryInMs: 0 });
+
+    const off = mkdtempSync(join(dir, 'off-'));
+    writeFileSync(join(off, 'settings.json'), JSON.stringify({ theme: 'dark' }));
+    const disabled = build({
+      dataDir: off,
+      settingsFile: join(off, 'settings.json'),
+      autoRelaunch: null,
+      nowFn: () => base,
+    });
+    await disabled.ui.tick();
+    await disabled.ui.tick();
+    assert.deepEqual(disabled.spawns, []);
+    assert.equal(disabled.ui.health.relaunch, 'disabled');
+    assert.equal(existsSync(join(off, 'debug-relaunch-guard.json')), false);
+    assert.equal(JSON.parse(readFileSync(join(off, 'integration-state.json'), 'utf8')).relaunch, 'disabled');
+
+    // explicit opt-in by constructor flag, then by the persisted settings.json key
+    for (const [label, setup] of [
+      ['flag', { autoRelaunch: true, writeSettings: false }],
+      ['settings', { autoRelaunch: null, writeSettings: true }],
+    ]) {
+      const on = mkdtempSync(join(dir, `on-${label}-`));
+      const settingsFile = join(on, 'settings.json');
+      if (setup.writeSettings) writeFileSync(settingsFile, JSON.stringify({ autoRelaunchDebug: true }));
+      let now = base;
+      const harness = build({ dataDir: on, settingsFile, autoRelaunch: setup.autoRelaunch, nowFn: () => now });
+      await harness.ui.tick();
+      assert.equal(harness.spawns.length, 1, `${label}: exactly one spawn on the first failure`);
+      assert.equal(harness.spawns[0].bin, process.env.AGY_SIDEBAR_PYTHON || 'python3');
+      assert.deepEqual(harness.spawns[0].args, ['/tmp/agy-ps-manage.py', 'launch', '--relaunch']);
+      assert.equal(harness.spawns[0].options.detached, true);
+      assert.equal(harness.ui.health.relaunch, 'scheduled');
+      const guard = JSON.parse(readFileSync(join(on, 'debug-relaunch-guard.json'), 'utf8'));
+      assert.deepEqual(guard.history, [base]);
+      assert.equal(guard.reason, 'missing-debug-port');
+
+      await harness.ui.tick();
+      assert.equal(harness.ui.health.relaunch, 'cooldown');
+      assert.equal(harness.spawns.length, 1);
+
+      now = base + 61_000;
+      await harness.ui.tick();
+      assert.equal(harness.spawns.length, 2);
+      assert.deepEqual(JSON.parse(readFileSync(join(on, 'debug-relaunch-guard.json'), 'utf8')).history, [base, base + 61_000]);
+
+      now = base + 121_001;
+      await harness.ui.tick();
+      assert.equal(harness.ui.health.relaunch, 'attempt-limit');
+      assert.deepEqual(JSON.parse(readFileSync(join(on, 'debug-relaunch-guard.json'), 'utf8')).history, [base, base + 61_000]);
+      assert.equal(harness.spawns.length, 2);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
