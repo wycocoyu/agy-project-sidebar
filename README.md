@@ -76,8 +76,8 @@ Antigravity.
 - **Group-Level Sticky Status**: a topic group crosses between `Running` and `Idle` as one
   unit instead of session by session. See the section below.
 
-- **Inbox Actions on Top of Native Inbox**: `Follow-up` pin, `Snooze`, `Settle all` and a
-  24h auto-retire, layered over native `sidebar-inbox-mode` rather than replacing it.
+- **Inbox Actions on Top of Native Inbox**: `Follow-up` pin, `Settle all` and a 24h
+  auto-retire, layered over native `sidebar-inbox-mode` rather than replacing it.
   See the section below.
 
 - **Bundled `agy-sidebar-grouping` Skill**: ships a plugin skill
@@ -161,9 +161,6 @@ Native `2.43.1` already ships `sidebar-inbox-mode` and section drag-to-reorder, 
 plugin does not rebuild an Inbox. It adds these actions to the native list:
 
 - **`Follow-up` pin**: keep a settled conversation pinned, and keep it out of `Settle all`.
-
-- **`Snooze`**: hide an entry until a chosen time; a later update or new user input
-  cancels it early.
 
 - **`Settle all`**: settle a whole group in one click, with undo, and follow-up-protected
   entries left alone.

@@ -67,7 +67,7 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 
 - **组级粘性状态**：话题组作为整体在 `Running` 与 `Idle` 之间迁移，不再逐个会话跨区，详见下文。
 
-- **叠加在原生 Inbox 之上的动作**：`Follow-up` 钉住、`Snooze`、`Settle all` 与 24h
+- **叠加在原生 Inbox 之上的动作**：`Follow-up` 钉住、`Settle all` 与 24h
   自动退场，都是补在原生 `sidebar-inbox-mode` 之上，不是自建 Inbox，详见下文。
 
 - **内置 `agy-sidebar-grouping` 收纳技能**：随插件同步安装
@@ -133,8 +133,6 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 原生 `2.43.1` 已自带 `sidebar-inbox-mode` 与分组段拖拽，插件不再重造 Inbox，只在原生列表上补这些动作：
 
 - **`Follow-up` 钉住**：把已 settle 的会话钉在组内，且不受 `Settle all` 影响。
-
-- **`Snooze`**：按所选时间隐藏条目，期间有新输出或新用户输入则提前取消。
 
 - **`Settle all`**：一键整组 settle，支持撤销，并跳过 `Follow-up` 保护的条目。
 
