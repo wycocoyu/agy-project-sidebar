@@ -2322,51 +2322,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 [data-testid="conversation-row-sidebar"]:hover .agy-topic-pill,
 [data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-topic-pill,
 [data-testid="conversation-row-sidebar"]:hover .agy-topic-held,
-[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-ctx-chevron {
-  display: inline-flex;
-  align-items: center;
-  opacity: 0.6;
-  flex-shrink: 0;
-}
-.agy-move-topic-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-#${MOVE_TOPIC_POPOVER_ID} {
-  position: fixed;
-  z-index: 99999;
-  min-width: 168px;
-  max-width: 268px;
-  max-height: 340px;
-  overflow-y: auto;
-  padding: 4px;
-  border-radius: 10px;
-  background: var(--popover, var(--background, #ffffff));
-  border: 1px solid var(--border, rgba(127,127,127,0.22));
-  box-shadow: 0 8px 24px rgba(0,0,0,0.14);
-}
-#${MOVE_TOPIC_POPOVER_ID} .agy-move-topic-remove {
-  margin-top: 2px;
-  border-top: 1px solid var(--border, rgba(127,127,127,0.18));
-  border-radius: 0 0 8px 8px;
-  padding-top: 5px;
-}
-.agy-topic-inline-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.5;
-  color: var(--foreground, inherit);
-  background: var(--background, #ffffff);
-  border: 1px solid var(--primary, #2563eb);
-  border-radius: 6px;
-  padding: 0 6px;
-  outline: none;
-}
-.agy-topic-held {
+[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-topic-held {
   opacity: 0;
 }
 .agy-inbox-pop-item {
