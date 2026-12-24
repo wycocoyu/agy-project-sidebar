@@ -213,6 +213,46 @@ def start_bootstrap_if_needed(restart_if_running: bool = False):
     return 'bootstrap-started'
 
 
+def git_output(args, cwd: Path):
+    try:
+        out = subprocess.run(['git', *args], cwd=str(cwd), capture_output=True, text=True, check=False, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return (out.stdout or '').strip() or None
+
+
+def source_provenance():
+    """Which checkout is being installed, and whether it can be compared to the published history."""
+    head = git_output(['rev-parse', '--short', 'HEAD'], SOURCE)
+    if head is None:
+        return {'dir': str(SOURCE), 'head': None, 'upstream': None, 'verified': False, 'reason': 'not-a-git-checkout'}
+    upstream = git_output(['rev-parse', '--short', 'origin/main'], SOURCE)
+    if upstream is None:
+        return {'dir': str(SOURCE), 'head': head, 'upstream': None, 'verified': False, 'reason': 'missing-origin-main'}
+    behind = git_output(['rev-list', '--count', f'{upstream}..{head}'], SOURCE)
+    ahead = git_output(['rev-list', '--count', f'{head}..{upstream}'], SOURCE)
+    return {
+        'dir': str(SOURCE),
+        'head': head,
+        'upstream': upstream,
+        'aheadOfUpstream': int(ahead) if ahead and ahead.isdigit() else None,
+        'behindUpstream': int(behind) if behind and behind.isdigit() else None,
+        'verified': True,
+        'reason': None,
+    }
+
+
+def verify_source_complete():
+    missing = [name for name in RUNTIME_ITEMS if not (SOURCE / name).exists()]
+    if missing:
+        raise RuntimeError(
+            f'Source checkout {SOURCE} is missing {missing} from RUNTIME_ITEMS; '
+            f'refusing to install an incomplete plugin (an old checkout also leaves manageScript dangling)'
+        )
+
+
 def verify_destination_safe():
     if PLUGIN_DIR.is_symlink():
         raise RuntimeError(f'Refusing to overwrite symlinked plugin directory: {PLUGIN_DIR}')
@@ -223,28 +263,44 @@ def verify_destination_safe():
 
 
 def cmd_install(with_launcher: bool = False):
+    provenance = source_provenance()
+    verify_source_complete()
     verify_destination_safe()
     PLUGIN_DIR.mkdir(parents=True, exist_ok=True)
+    copied = []
+    skipped_self = []
     for name in RUNTIME_ITEMS:
         src = SOURCE / name
         dst = PLUGIN_DIR / name
         if src.resolve() == dst.resolve():
+            skipped_self.append(name)
             continue
         if src.is_dir():
             shutil.copytree(src, dst, dirs_exist_ok=True, ignore=IGNORE)
         else:
             shutil.copy2(src, dst)
+        copied.append(name)
     settings = update_settings({'enabled': True, 'manageScript': str(PLUGIN_DIR / 'manage.py')})
     mode = start_bootstrap_if_needed(restart_if_running=True)
     launcher = install_launcher() if with_launcher else None
     print(json.dumps({
-        'status': 'installed',
+        'status': 'installed' if provenance['verified'] else 'installed-unverified-source',
         'pluginDir': str(PLUGIN_DIR),
+        'source': provenance,
+        'copied': len(copied),
+        'copiedItems': copied,
+        'selfCopySkipped': skipped_self,
         'runtimeActivation': mode,
         'launcher': launcher,
         'autoRelaunchDebug': settings.get('autoRelaunchDebug', False) is True,
         'note': 'Sidecar plugin installed cleanly with zero Antigravity app-bundle edits; survives restarts & updates.',
     }, ensure_ascii=False, indent=2))
+    if not provenance['verified']:
+        print(
+            f"warning: source-unverified ({provenance['reason']}) at {provenance['dir']}: "
+            f"installed code cannot be compared to origin/main, so a stale checkout is possible.",
+            file=sys.stderr,
+        )
 
 
 def cmd_set_enabled(enabled: bool):
