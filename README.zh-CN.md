@@ -210,6 +210,20 @@ python3 ./manage.py uninstall
 
 - `copied: 0` 且 `selfCopySkipped` 列满：你拿安装副本那份脚本装它自己，什么都没拷，改回仓内目录重跑
 
+### 关于重启宿主
+
+插件不会自己重启 Antigravity。装完之后 `manage.py status` 里 `autoRelaunchDebug` 默认是
+`false`，调试端口只有在以下两种情况下才会回来：
+
+```bash
+python3 ./manage.py launch --relaunch   # 先退出正在跑的实例，再带调试端口重开
+python3 ./manage.py launch --dry-run    # 只打印会做什么，不碰任何进程
+```
+
+想让 sidecar 在端口消失后自动重开，需要显式 `manage.py set-auto-relaunch on`（`off` 关回去）。
+真的自动重开失败时，`manage.py status` 的 `inlineIntegration.relaunchFault` 会带出脚本路径与原因
+（`spawn-failed` 或 `script-missing`），而不是默默吃掉 60 秒冷却还报「已安排」。
+
 ## 运行测试
 
 ```bash
