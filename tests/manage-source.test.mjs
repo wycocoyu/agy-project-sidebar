@@ -28,6 +28,30 @@ def fingerprint(path):
     return {'missing': False, 'dir': path.is_dir()}
 
 
+def sh(args, cwd):
+    done = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise RuntimeError('git ' + ' '.join(args) + ' -> ' + done.stderr.strip()[:200])
+    return done.stdout.strip()
+
+
+def make_verifiable(name):
+    """A self-contained checkout with its own origin: no dependence on the developer's repo."""
+    dst = make_checkout(name)
+    (dst / '.git').rmdir()
+    sh(['git', 'init', '-q', '--initial-branch=main'], dst)
+    sh(['git', 'config', 'user.email', 'test@example.com'], dst)
+    sh(['git', 'config', 'user.name', 'test'], dst)
+    sh(['git', 'add', '-A'], dst)
+    sh(['git', 'commit', '-q', '-m', 'source'], dst)
+    bare = SANDBOX / (name + '-origin.git')
+    sh(['git', 'init', '-q', '--bare', '--initial-branch=main', str(bare)], SANDBOX)
+    sh(['git', 'remote', 'add', 'origin', str(bare)], dst)
+    sh(['git', 'push', '-q', 'origin', 'HEAD:refs/heads/main'], dst)
+    sh(['git', 'fetch', '-q', 'origin'], dst)
+    return dst
+
+
 def make_checkout(name, drop=None, with_git=True):
     src = Path(os.environ['AGY_PS_REPO'])
     dst = SANDBOX / name
@@ -63,8 +87,8 @@ def spy_popen(sink):
     return popen_fn
 
 
-def run_install(name, drop=None, with_git=True, other_plugin=False, real_source=False):
-    src = Path(os.environ['AGY_PS_REPO']) if real_source else make_checkout(name, drop=drop, with_git=with_git)
+def run_install(name, drop=None, with_git=True, other_plugin=False, verifiable=False):
+    src = make_verifiable(name) if verifiable else make_checkout(name, drop=drop, with_git=with_git)
     home = SANDBOX / ('home-' + name)
     home.mkdir(parents=True, exist_ok=True)
     plugin = relocate(src, home)
@@ -106,7 +130,7 @@ CASES = {
         'install_default': inspect.signature(manage.cmd_install).parameters['popen_fn'].default is subprocess.Popen,
         'bootstrap_default': inspect.signature(manage.start_bootstrap_if_needed).parameters['popen_fn'].default is subprocess.Popen,
     },
-    'complete': lambda: run_install('complete', real_source=True),
+    'complete': lambda: run_install('complete', verifiable=True),
     'partial': lambda: run_install('partial', drop={'assets'}),
     'nogit': lambda: run_install('nogit', with_git=False),
     'occupied': lambda: run_install('occupied', other_plugin=True),
@@ -159,6 +183,7 @@ test('a complete checkout installs every listed item and an unverifiable source 
     assert.equal(good.error, null, `install on a complete checkout raised: ${good.error}`);
     assert.equal(good.status, 'installed');
     assert.equal(good.verified, true);
+    assert.equal(good.reason, null, 'a verified source must not report a reason');
     assert.equal(good.copied, sig.items.length);
     assert.deepEqual(good.plugin_items, sig.items, 'every RUNTIME_ITEM must land in the plugin directory');
 
@@ -170,6 +195,10 @@ test('a complete checkout installs every listed item and an unverifiable source 
 
     const occupied = invoke('occupied', sandbox);
     assert.equal(occupied.error !== null, true, 'a directory owned by another plugin must stay refused');
+
+    // the status line must track verifiability rather than being a constant
+    assert.equal(nogit.verified, false, 'an unverifiable checkout must never report verified');
+    assert.equal(nogit.status === 'installed', nogit.verified === true, 'status must follow provenance, not the happy path');
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
