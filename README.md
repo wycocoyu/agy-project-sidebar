@@ -144,12 +144,9 @@ Sidecar stores them under `topicOverrides`.
 - `req:` inside `collapsedGroupKeys` is an opaque persisted path prefix, not a
   user-visible name, and is deliberately untouched by the rename to `Topics`
 
-> [!WARNING]
-> Open TODO owned by the code branches, not fixed by this README: on the baseline
-> `compat/sidebar-widget.cjs` queries only `group-by-option-*` and never
-> `customize-group-by-option-*`, and the injected menu anchor is still
-> `agy-group-by-option-requirement`. The dual-anchor statement above becomes true once the
-> widget branch lands the fallback and the anchor rename.
+- Both anchor spellings resolve through one helper: the plugin prefix-matches
+  `group-by-option-*` and `customize-group-by-option-*`, and the row it injects is
+  `customize-group-by-option-topic`
 
 ## Quick Install
 

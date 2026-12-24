@@ -122,12 +122,10 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 - 命名话题写入的 topic key 形如 `TOPIC:<name>`
 
 - `collapsedGroupKeys` 里的 `req:` 是不透明持久化路径前缀，不对外可见，
-  本次 Topic 改名刻意不动它
+  本次维度改名刻意不动它
 
-> [!WARNING]
-> 交回代码负责人的 TODO，本 README 不擅自改码：基线 `compat/sidebar-widget.cjs`
-> 仍只查 `group-by-option-*`，没有 `customize-group-by-option-*` 兜底，注入锚点也仍是
-> `agy-group-by-option-requirement`。上面的双命名要等 widget 分支补上兜底与锚点改名才成立。
+- 两种锚点命名走同一个 helper 解析：插件前缀匹配 `group-by-option-*` 与
+  `customize-group-by-option-*`，自己注入的那一项固定为 `customize-group-by-option-topic`
 
 ## 安装与管理
 
