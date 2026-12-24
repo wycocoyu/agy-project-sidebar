@@ -467,3 +467,18 @@ test('Every i18n copy key is consumed at a render site', () => {
     );
   }
 });
+
+// The whole-map write path is gone: topic changes reach the host only through the topicPatch bridge,
+// and the "bridge missing" branch is surfaced instead of silently falling back to a clobbering write.
+test('Renderer topic writes go through the bridge and never fall back to a whole-map write', () => {
+  const widgetSrc = readFileSync(new URL('../compat/sidebar-widget.cjs', import.meta.url), 'utf8');
+
+  assert.equal(widgetSrc.includes('updatePrefs({ topicOverrides'), false);
+  assert.equal(widgetSrc.includes('setPreferences({ topicOverrides'), false);
+  assert.equal(widgetSrc.includes('host.patchTopics(patch)'), true);
+  assert.equal(widgetSrc.includes('typeof host?.patchTopics !=='), true);
+  assert.equal(widgetSrc.includes('t.ctxBridgeUnavailable'), true);
+
+  // and no code path keeps a stale whole-map snapshot around to write back later
+  assert.equal(/topicOverrides:\s*next\b/.test(widgetSrc), false);
+});
