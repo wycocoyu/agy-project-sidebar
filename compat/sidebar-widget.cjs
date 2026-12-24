@@ -394,6 +394,146 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return changed ? next : prevMap;
   }
 
+  const TOPIC_MENU_LIMIT = 8;
+  const TOPIC_INPUT_MAX_LEN = 160;
+  const PENDING_TOPIC_KEY = 'topic:@@naming';
+  const PENDING_TOPIC_LABEL = '…';
+
+  function hashTopicKey(text) {
+    let acc = 0x811c9dc5;
+    for (let i = 0; i < text.length; i += 1) {
+      acc ^= text.charCodeAt(i);
+      acc = Math.imul(acc, 0x01000193) >>> 0;
+    }
+    return acc.toString(36);
+  }
+
+  function resolveTopicSlug(topicKey) {
+    const raw = String(topicKey || '').trim();
+    if (!raw) return '';
+    const readable = raw
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 24);
+    return `${readable || 'topic'}-${hashTopicKey(raw)}`;
+  }
+
+  function normalizeTopicName(rawName) {
+    return String(rawName || '').replace(/\s+/g, ' ').trim().slice(0, TOPIC_INPUT_MAX_LEN);
+  }
+
+  function sortTopicsByRecency(topics, groupIdleAtMs = {}, limit = TOPIC_MENU_LIMIT) {
+    const anchors = groupIdleAtMs && typeof groupIdleAtMs === 'object' ? groupIdleAtMs : {};
+    const scored = [];
+    for (const t of topics || []) {
+      const key = String(t?.key || '');
+      if (!key || key.toUpperCase() === 'INBOX' || key === PENDING_TOPIC_KEY) continue;
+      const lastModifiedMs = Number(t?.lastModifiedMs || 0);
+      scored.push({
+        key,
+        label: String(t?.label || key),
+        lastModifiedMs,
+        recencyMs: Math.max(lastModifiedMs, Number(anchors[key] || 0)),
+      });
+    }
+    scored.sort((a, b) => (b.recencyMs - a.recencyMs)
+      || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const cap = Number.isFinite(limit) && limit > 0 ? limit : scored.length;
+    return scored.slice(0, cap);
+  }
+
+  function buildTopicMenuItems(input = {}) {
+    const limit = Number.isFinite(input.limit) && input.limit > 0 ? input.limit : TOPIC_MENU_LIMIT;
+    const sorted = sortTopicsByRecency(input.topics, input.groupIdleAtMs, limit + 1);
+    const items = sorted.slice(0, limit).map(t => ({
+      key: t.key,
+      label: t.label,
+      recencyMs: t.recencyMs,
+      slug: resolveTopicSlug(t.key),
+      testid: `conversation-move-topic-item-${resolveTopicSlug(t.key)}`,
+    }));
+    return {
+      items,
+      total: sorted.length,
+      showNewTopic: true,
+      showMoveSubmenu: items.length > 0,
+      showMore: sorted.length > limit,
+      showRemove: Boolean(input.hasTopicOverride) && !Boolean(input.alreadyUnassigned),
+    };
+  }
+
+  function matchExistingTopic(topics, rawName) {
+    const name = normalizeTopicName(rawName);
+    if (!name) return null;
+    const lowered = name.toLowerCase().replace(/\s+/g, '');
+    if (!lowered) return null;
+    for (const t of topics || []) {
+      if (!t?.key || t.key === PENDING_TOPIC_KEY) continue;
+      const label = String(t.label || '').toLowerCase().replace(/\s+/g, '');
+      const keyTail = String(t.key).toLowerCase().replace(/^topic:/, '').replace(/\s+/g, '');
+      if (label === lowered || keyTail === lowered) return t;
+    }
+    return null;
+  }
+
+  function transitionTopicNaming(current, event) {
+    if (event?.type === 'enter') {
+      const convId = String(event.convId || '');
+      if (!convId) return { state: null, effect: null };
+      return {
+        state: { convId, phase: 'naming', draft: '', previousEntry: event.previousEntry || null },
+        effect: {
+          type: 'provisional',
+          convId,
+          entry: { key: PENDING_TOPIC_KEY, label: PENDING_TOPIC_LABEL },
+        },
+      };
+    }
+    if (!current) return { state: null, effect: null };
+    if (event?.type === 'draft') {
+      return { state: { ...current, draft: normalizeTopicName(event.value) }, effect: null };
+    }
+    if (event?.type === 'commit') {
+      const name = normalizeTopicName(current.draft);
+      if (!name || name.toUpperCase() === 'INBOX') return { state: current, effect: null };
+      const existing = matchExistingTopic(event.topics, name);
+      return {
+        state: null,
+        effect: {
+          type: 'assign',
+          convId: current.convId,
+          key: existing ? existing.key : `TOPIC:${name}`,
+          label: name,
+          merged: Boolean(existing),
+          previousEntry: current.previousEntry || null,
+        },
+      };
+    }
+    if (event?.type === 'cancel') {
+      return {
+        state: null,
+        effect: { type: 'revert', convId: current.convId, previousEntry: current.previousEntry || null },
+      };
+    }
+    return { state: current, effect: null };
+  }
+
+  function topicEffectToPatch(effect) {
+    if (!effect || !effect.convId) return null;
+    if (effect.type === 'provisional' || effect.type === 'revert') return { updates: {}, remove: [] };
+    if (effect.type === 'assign') {
+      return { updates: { [effect.convId]: { key: effect.key, label: effect.label } }, remove: [] };
+    }
+    if (effect.type === 'unassign') return { updates: {}, remove: [effect.convId] };
+    if (effect.type === 'restore') {
+      return effect.entry
+        ? { updates: { [effect.convId]: effect.entry }, remove: [] }
+        : { updates: {}, remove: [effect.convId] };
+    }
+    return null;
+  }
+
   function getStatusGroup(conv) {
     if (conv.statusGroup === 'blocked' || conv.statusGroup === 'in_progress' || conv.statusGroup === 'idle') {
       return conv.statusGroup;
@@ -543,6 +683,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       _agyRunning: cluster.runningCount + cluster.blockedCount,
       _agyBlocked: cluster.blockedCount,
       _agyHeldDone: cluster.heldDoneCount || 0,
+      _agyTopicKey: cluster.reqKey,
       _agyUnread: cluster.unreadCount,
       _agyUnreadIds: cluster.unreadIds || [],
       _agyTotal: cluster.items.length,
@@ -639,6 +780,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       _agyRunning: cluster.runningCount + cluster.blockedCount,
       _agyBlocked: cluster.blockedCount,
       _agyHeldDone: cluster.heldDoneCount || 0,
+      _agyTopicKey: cluster.reqKey,
       _agyUnread: cluster.unreadCount,
       _agyUnreadIds: cluster.unreadIds || [],
       _agyTotal: cluster.items.length,
@@ -738,16 +880,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       && updatedAtMs > userInputAtMs + EPS_MS;
     const followValid = rawFollowAtMs > 0 && !followNewTurn;
 
-    const rawSnooze = inboxPrefs.snoozed?.[id];
-    const snoozeBaseUpdated = Number(rawSnooze?.updatedMs || 0);
-    const snoozeValid = Boolean(
-      rawSnooze
-      && Number(rawSnooze.untilMs) > 0
-      && Number(rawSnooze.setAtMs) > 0
-      && !(updatedAtMs > snoozeBaseUpdated + EPS_MS)
-      && !(userInputAtMs > Number(rawSnooze.setAtMs) + EPS_MS)
-    );
-
     let winner = null;
     let bestAt = -1;
     if (settledValid && Number(rawSettled.atMs) > bestAt) {
@@ -758,11 +890,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       bestAt = rawFollowAtMs;
       winner = 'followUp';
     }
-    if (snoozeValid && Number(rawSnooze.setAtMs) > bestAt) {
-      bestAt = Number(rawSnooze.setAtMs);
-      winner = 'snooze';
-    }
-
     if (winner === 'followUp') {
       return {
         bucket: 'inbox',
@@ -770,35 +897,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         followUpAtMs: rawFollowAtMs,
         anchorMs: Math.max(rawFollowAtMs, updatedAtMs),
         reason: 'follow_up',
-      };
-    }
-
-    if (winner === 'snooze') {
-      const untilMs = Number(rawSnooze.untilMs);
-      if (nowMs < untilMs) {
-        return {
-          bucket: 'snoozed',
-          isSnoozed: true,
-          snoozedUntilMs: untilMs,
-          anchorMs: untilMs,
-          reason: 'snoozed',
-        };
-      }
-      const wokeAnchorMs = Math.max(updatedAtMs, untilMs);
-      if (conv.markedAsUnread || nowMs - wokeAnchorMs <= retireWindowMs) {
-        return {
-          bucket: 'inbox',
-          isWoke: true,
-          wokeAtMs: untilMs,
-          anchorMs: wokeAnchorMs,
-          reason: 'woke',
-        };
-      }
-      return {
-        bucket: 'idle',
-        isAutoRetired: true,
-        anchorMs: wokeAnchorMs,
-        reason: 'woke_retired',
       };
     }
 
@@ -855,7 +953,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   function partitionInboxBuckets(convs, inboxPrefs, nowMs = Date.now(), groupCtxById = null) {
     const inboxEntries = [];
-    const snoozedEntries = [];
     const remainingConvs = [];
     const metaById = new Map();
 
@@ -864,15 +961,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       metaById.set(c.id, cls);
       if (cls.bucket === 'inbox') {
         inboxEntries.push({ conv: c, cls });
-      } else if (cls.bucket === 'snoozed') {
-        snoozedEntries.push({ conv: c, cls });
       } else {
         remainingConvs.push(c);
       }
     }
 
     const inboxRank = entry => {
-      if (entry.conv.isUnread || entry.cls.isWoke || entry.cls.isManualUnread) return 0;
+      if (entry.conv.isUnread || entry.cls.isManualUnread) return 0;
       if (entry.cls.isFollowUp) return 1;
       return 2;
     };
@@ -884,19 +979,17 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       return (b.cls.anchorMs || b.conv.updatedAtMs || 0) - (a.cls.anchorMs || a.conv.updatedAtMs || 0);
     });
 
-    snoozedEntries.sort((a, b) => (a.cls.snoozedUntilMs || 0) - (b.cls.snoozedUntilMs || 0));
-
-    return { inboxEntries, snoozedEntries, remainingConvs, metaById };
+    return { inboxEntries, remainingConvs, metaById };
   }
 
-  function buildInboxSectionItems(inboxEntries, snoozedEntries, opts) {
+  function buildInboxSectionItems(inboxEntries, opts) {
     const { t } = opts;
     const out = [];
 
     const inboxToggleKey = 'col:inbox';
     const isInboxCollapsed = resolveHeaderCollapse(inboxEntries.map(e => e.conv), inboxToggleKey, false, opts);
     const inboxUnreadIds = inboxEntries
-      .filter(e => Boolean(e.conv.isUnread) || Boolean(e.cls.isWoke) || Boolean(e.cls.isManualUnread))
+      .filter(e => Boolean(e.conv.isUnread) || Boolean(e.cls.isManualUnread))
       .map(e => e.conv.id)
       .filter(Boolean);
     const inboxSettleableIds = inboxEntries
@@ -941,46 +1034,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           label: `${t.showMore || 'Show more'} (${inboxEntries.length - visible.length})`,
           _agyIndentPx: 0,
         });
-      }
-    }
-
-    if (snoozedEntries.length > 0) {
-      const snoozeToggleKey = 'exp:inbox:snoozed';
-      const isSnoozeCollapsed = resolveHeaderCollapse(snoozedEntries.map(e => e.conv), snoozeToggleKey, true, opts);
-      out.push({
-        type: 'header',
-        id: 'header-inbox-snoozed',
-        label: t.snoozedTitle || 'Snoozed',
-        count: snoozedEntries.length,
-        isCollapsed: isSnoozeCollapsed,
-        _agyKind: 'top-header',
-        _agyIconName: 'snooze',
-        _agyInboxKind: 'snoozed',
-        _agyDepth: 0,
-        _agyToggleKey: snoozeToggleKey,
-      });
-
-      if (!isSnoozeCollapsed) {
-        const sVisible = sliceWithReveal(snoozedEntries, 40, 'inbox:snoozed', e => opts?._revealMatchFn?.(e.conv), opts);
-        for (const e of sVisible) {
-          out.push({
-            type: 'row',
-            id: e.conv.id,
-            cascadeId: e.conv.id,
-            isIndented: true,
-            groupId: 'inbox-snoozed',
-          });
-        }
-        if (snoozedEntries.length > sVisible.length) {
-          out.push({
-            type: 'show-more',
-            id: 'show-more-agy-page:inbox:snoozed',
-            groupId: 'agy-page:inbox:snoozed',
-            isIndented: false,
-            label: `${t.showMore || 'Show more'} (${snoozedEntries.length - sVisible.length})`,
-            _agyIndentPx: 0,
-          });
-        }
       }
     }
 
@@ -1439,7 +1492,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       statusInProgress: 'In Progress',
       statusIdle: 'Idle',
       inboxTitle: 'Inbox',
-      snoozedTitle: 'Snoozed',
       envLocal: 'This Computer',
       envCloud: 'Remote',
       standalone: 'Standalone',
@@ -1508,12 +1560,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
 
     const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
-    const { inboxEntries, snoozedEntries, remainingConvs, metaById } = partitionInboxBuckets(scoped, inboxPrefs, nowMs, groupCtxById);
+    const { inboxEntries, remainingConvs, metaById } = partitionInboxBuckets(scoped, inboxPrefs, nowMs, groupCtxById);
     if (opts.outMetaById instanceof Map) {
       for (const [k, v] of metaById.entries()) opts.outMetaById.set(k, v);
     }
 
-    const inboxItems = buildInboxSectionItems(inboxEntries, snoozedEntries, sharedOpts);
+    const inboxItems = buildInboxSectionItems(inboxEntries, sharedOpts);
 
     if (dimList[0] === 'status') {
       return emitGenericDims(remainingConvs, dimList, '', 0, {
@@ -1829,6 +1881,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       queryGroupByOption,
       reconcileGroupIdleAtMs,
       buildReqClusters,
+      buildTopicMenuItems,
+      resolveTopicSlug,
+      sortTopicsByRecency,
+      matchExistingTopic,
+      transitionTopicNaming,
+      topicEffectToPatch,
+      normalizeTopicName,
+      PENDING_TOPIC_KEY,
+      TOPIC_MENU_LIMIT,
       shouldUseCustomGrouping,
       estimateItemTopPx,
       splitPrefixAndMainItems,
@@ -1846,6 +1907,14 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const STYLE_ID = 'agy-project-sidebar-style';
   const MENU_OPT_ID = 'agy-group-by-option-topic';
   const MANAGED_GROUP_CLASS = 'agy-req-submenu-managed';
+  const OVERLAY_MENU_ITEM_CLS = 'agy-overlay-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground justify-between';
+  const CTX_NEW_TOPIC_TESTID = 'conversation-new-topic-menu-item';
+  const CTX_MOVE_TOPIC_TESTID = 'conversation-move-topic-submenu';
+  const CTX_REMOVE_TOPIC_TESTID = 'conversation-remove-topic-menu-item';
+  const CTX_MOVE_MORE_TESTID = 'conversation-move-topic-more-menu-item';
+  const MOVE_TOPIC_POPOVER_ID = 'agy-move-topic-popover';
+  const CTX_MENU_ANCHOR_TESTIDS = ['conversation-mark-read-menu-item', 'conversation-rename-menu-item', 'conversation-archive-menu-item', 'conversation-delete-menu-item'];
+  const ctxTargetState = { warned: false };
   const groupByAnchorState = { missing: false };
 
   function reportGroupByAnchor(found, where) {
@@ -1873,16 +1942,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     computer: 'M160-160q-33 0-56.5-23.5T80-240v-480q0-33 23.5-56.5T160-800h640q33 0 56.5 23.5T880-720v480q0 33-23.5 56.5T800-160H160Zm0-80h640v-480H160v480Z',
     cloud: 'M260-160q-91 0-155.5-63T40-377q0-78 47-139t123-78q25-92 100-149t170-57q117 0 198.5 81.5T760-520q69 8 114.5 59.5T920-340q0 75-52.5 127.5T740-160H260Zm0-80h480q42 0 71-29t29-71q0-42-29-71t-71-29h-60v-80q0-83-58.5-141.5T480-720q-83 0-141.5 58.5T280-520h-20q-58 0-99 41t-41 99q0 58 41 99t99 41Z',
     inbox: 'M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h560q33 0 56.5 23.5T840-760v560q0 33-23.5 56.5T760-120H200Zm0-80h560v-120H640q-30 38-71.5 59T480-240q-47 0-88.5-21T320-320H200v120Zm280-120q38 0 69-22t43-58h168v-360H200v360h168q12 36 43 58t69 22ZM200-200h560-560Z',
-    snooze: 'M480-80q-75 0-140.5-28.5t-114-77q-48.5-48.5-77-114T120-440q0-75 28.5-140.5t77-114q48.5-48.5 114-77T480-880q75 0 140.5 28.5t114 77q48.5 48.5 77 114T840-440q0 75-28.5 140.5t-77 114q-48.5 48.5-114 77T480-80Zm0-80q116 0 198-82t82-198q0-116-82-198t-198-82q-116 0-198 82t-82 198q0 116 82 198t198 82Zm116-148 56-56-132-132v-184h-80v216l156 156ZM224-854l56 56-170 170-56-56 170-170Zm512 0 170 170-56 56-170-170 56-56Z',
     check: 'M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z',
     done_all: 'M268-240 42-466l57-56 170 170 56 56-57 56Zm226 0L268-466l56-57 170 170 368-368 56 57-424 424Zm0-226-57-56 198-198 57 56-198 198Z',
     push_pin: 'm640-480 80 80v80H520v240l-40 40-40-40v-240H240v-80l80-80v-280h-40v-80h400v80h-40v280Zm-286 0h252l-46-46v-314H400v314l-46 46Zm126 0Z',
-    wake: 'M380-240 240-380l56-56 84 84 224-224 56 56-280 280ZM480-80q-75 0-140.5-28.5t-114-77q-48.5-48.5-77-114T120-440q0-75 28.5-140.5t77-114q48.5-48.5 114-77T480-880q75 0 140.5 28.5t114 77q48.5 48.5 77 114T840-440q0 75-28.5 140.5t-77 114q-48.5 48.5-114 77T480-80Zm0-80q116 0 198-82t82-198q0-116-82-198t-198-82q-116 0-198 82t-82 198q0 116 82 198t198 82ZM224-854l56 56-170 170-56-56 170-170Zm512 0 170 170-56 56-170-170 56-56Z',
   };
 
   const MENU_INBOX_TOGGLE_ID = 'agy-menu-inbox-toggle';
   const MENU_INBOX_RETIRE_ID = 'agy-menu-inbox-retire';
-  const SNOOZE_POPOVER_ID = 'agy-inbox-snooze-popover';
   const INBOX_TOAST_ID = 'agy-inbox-toast';
   const REVEAL_BTN_ID = 'agy-reveal-sidebar-btn';
   const VIEW_TOGGLE_BTN_ID = 'agy-view-toggle-btn';
@@ -1908,23 +1974,22 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       topicHeldDone: raw.topicHeldDone || 'Done · held',
       topicGroupHeld: raw.topicGroupHeld || '{n} done · held',
       topicGroupIdle: raw.topicGroupIdle || 'Group idle',
+      ctxNewTopic: raw.ctxNewTopic || 'New topic & assign',
+      ctxMoveToTopic: raw.ctxMoveToTopic || 'Move to topic',
+      ctxMoreTopics: raw.ctxMoreTopics || 'More…',
+      ctxRemoveFromTopic: raw.ctxRemoveFromTopic || 'Remove from topic',
+      ctxTopicInlinePlaceholder: raw.ctxTopicInlinePlaceholder || 'New topic name',
+      ctxTopicExists: raw.ctxTopicExists || 'Existing topic, assigning to it',
       statusBlocked: raw.statusBlocked || 'Blocked',
       statusInProgress: raw.statusInProgress || 'In Progress',
       statusIdle: raw.statusIdle || 'Idle',
       inboxTitle: raw.inboxTitle || '收件箱',
-      snoozedTitle: raw.snoozedTitle || '延后',
       actionSettle: raw.actionSettle || '已完成',
       actionFollowUp: raw.actionFollowUp || '待续保留',
       actionUnfollowUp: raw.actionUnfollowUp || '取消待续',
-      actionSnooze: raw.actionSnooze || '延后',
-      actionWake: raw.actionWake || '立即唤醒',
       actionKeepInbox: raw.actionKeepInbox || '加入收件箱',
-      snooze2h: raw.snooze2h || '2 小时后',
-      snoozeTomorrow: raw.snoozeTomorrow || '明早 09:00',
-      snooze3d: raw.snooze3d || '3 天后',
       undo: raw.undo || '撤销',
       toastSettled: raw.toastSettled || '已移至 Idle',
-      toastSnoozed: raw.toastSnoozed || '已延后至 {time}',
       toastFollowUp: raw.toastFollowUp || '已锁定在收件箱',
       menuInboxTriage: raw.menuInboxTriage || '收件箱工作流',
       menuAutoRetire: raw.menuAutoRetire || '自动退场时限',
@@ -2167,9 +2232,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 .agy-inbox-badge[data-agy-kind="followup"] {
   color: #2563eb;
 }
-.agy-inbox-badge[data-agy-kind="woke"] {
-  color: #d97706;
-}
 .agy-topic-pill {
   position: absolute;
   right: 8px;
@@ -2195,6 +2257,50 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   opacity: 0.9;
   white-space: nowrap;
 }
+.agy-ctx-chevron {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+.agy-move-topic-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#${MOVE_TOPIC_POPOVER_ID} {
+  position: fixed;
+  z-index: 99999;
+  min-width: 168px;
+  max-width: 268px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--popover, var(--background, #ffffff));
+  border: 1px solid var(--border, rgba(127,127,127,0.22));
+  box-shadow: 0 8px 24px rgba(0,0,0,0.14);
+}
+#${MOVE_TOPIC_POPOVER_ID} .agy-move-topic-remove {
+  margin-top: 2px;
+  border-top: 1px solid var(--border, rgba(127,127,127,0.18));
+  border-radius: 0 0 8px 8px;
+  padding-top: 5px;
+}
+.agy-topic-inline-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--foreground, inherit);
+  background: var(--background, #ffffff);
+  border: 1px solid var(--primary, #2563eb);
+  border-radius: 6px;
+  padding: 0 6px;
+  outline: none;
+}
 .agy-topic-held {
   position: absolute;
   right: 8px;
@@ -2216,23 +2322,52 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 [data-testid="conversation-row-sidebar"]:hover .agy-topic-pill,
 [data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-topic-pill,
 [data-testid="conversation-row-sidebar"]:hover .agy-topic-held,
-[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-topic-held {
-  opacity: 0;
+[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-ctx-chevron {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.6;
+  flex-shrink: 0;
 }
-#${SNOOZE_POPOVER_ID} {
+.agy-move-topic-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#${MOVE_TOPIC_POPOVER_ID} {
   position: fixed;
   z-index: 99999;
-  min-width: 176px;
+  min-width: 168px;
+  max-width: 268px;
+  max-height: 340px;
+  overflow-y: auto;
   padding: 4px;
   border-radius: 10px;
-  border: 1px solid var(--border, rgba(0,0,0,0.12));
-  background: var(--card, #ffffff);
-  color: var(--foreground, #18181b);
-  box-shadow: 0 8px 24px rgba(0,0,0,0.16);
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+  background: var(--popover, var(--background, #ffffff));
+  border: 1px solid var(--border, rgba(127,127,127,0.22));
+  box-shadow: 0 8px 24px rgba(0,0,0,0.14);
+}
+#${MOVE_TOPIC_POPOVER_ID} .agy-move-topic-remove {
+  margin-top: 2px;
+  border-top: 1px solid var(--border, rgba(127,127,127,0.18));
+  border-radius: 0 0 8px 8px;
+  padding-top: 5px;
+}
+.agy-topic-inline-input {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--foreground, inherit);
+  background: var(--background, #ffffff);
+  border: 1px solid var(--primary, #2563eb);
+  border-radius: 6px;
+  padding: 0 6px;
+  outline: none;
+}
+.agy-topic-held {
+  opacity: 0;
 }
 .agy-inbox-pop-item {
   display: flex;
@@ -2398,7 +2533,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       inboxAutoRetireHours: 24,
       inboxSettled: {},
       inboxFollowUp: {},
-      inboxSnoozed: {},
       explicitTopicsOnly: true,
       topicOverrides: {},
       groupIdleAtMs: {},
@@ -2410,13 +2544,16 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     localViewedMs: new Map(),
     inboxMetaById: new Map(),
     topicHeldById: new Map(),
+    contextConvId: null,
+    topicNaming: null,
+    pendingTopic: null,
+    moveTopicsExpanded: false,
     scopedById: new Map(),
     convById: new Map(),
     nativeAnnotationsCtx: null,
     toastTimer: null,
     flashTimer: null,
     revealSeq: 0,
-    popoverState: null,
     refreshTick: 0,
     prefsSeq: 0,
     triggerRefresh: null,
@@ -2437,7 +2574,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       autoRetireHours: Number(prefs.inboxAutoRetireHours || 24),
       settled: prefs.inboxSettled || {},
       followUp: prefs.inboxFollowUp || {},
-      snoozed: prefs.inboxSnoozed || {},
     };
   }
 
@@ -2454,48 +2590,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return svg;
   }
 
-  function pad2(n) {
-    return String(n).padStart(2, '0');
-  }
-
-  function formatTimeHHMM(ms) {
-    const d = new Date(ms);
-    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  }
-
-  function formatShortUntil(ms, nowMs = Date.now()) {
-    const d = new Date(ms);
-    const now = new Date(nowMs);
-    if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
-      return formatTimeHHMM(ms);
-    }
-    return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${formatTimeHHMM(ms)}`;
-  }
-
-  function computeSnoozeOptions(nowMs, t) {
-    const h2 = nowMs + 2 * 3600000;
-    const tmr = new Date(nowMs);
-    tmr.setDate(tmr.getDate() + 1);
-    tmr.setHours(9, 0, 0, 0);
-    const d3 = nowMs + 72 * 3600000;
-    return [
-      { key: '2h', label: t.snooze2h, untilMs: h2, hint: formatTimeHHMM(h2) },
-      { key: 'tomorrow', label: t.snoozeTomorrow, untilMs: tmr.getTime(), hint: formatTimeHHMM(tmr.getTime()) },
-      { key: '3d', label: t.snooze3d, untilMs: d3, hint: formatShortUntil(d3, nowMs) },
-    ];
-  }
-
   function cloneInboxSnapshot(prefs = state.prefs) {
     return {
       inboxSettled: { ...(prefs.inboxSettled || {}) },
       inboxFollowUp: { ...(prefs.inboxFollowUp || {}) },
-      inboxSnoozed: { ...(prefs.inboxSnoozed || {}) },
     };
-  }
-
-  function closeSnoozePopover() {
-    state.popoverState = null;
-    document.getElementById(SNOOZE_POPOVER_ID)?.remove();
   }
 
   function clearUndoToast() {
@@ -2584,20 +2683,16 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const seq = state.prefsSeq;
     const nextSettled = { ...(state.prefs.inboxSettled || {}) };
     const nextFollow = { ...(state.prefs.inboxFollowUp || {}) };
-    const nextSnoozed = { ...(state.prefs.inboxSnoozed || {}) };
 
     for (const id of delta.unsettle || []) delete nextSettled[id];
     for (const [id, entry] of Object.entries(delta.settle || {})) nextSettled[id] = entry;
     for (const id of delta.unfollowUp || []) delete nextFollow[id];
     for (const [id, ts] of Object.entries(delta.followUp || {})) nextFollow[id] = ts;
-    for (const id of delta.unsnooze || []) delete nextSnoozed[id];
-    for (const [id, entry] of Object.entries(delta.snooze || {})) nextSnoozed[id] = entry;
 
     state.prefs = {
       ...state.prefs,
       inboxSettled: nextSettled,
       inboxFollowUp: nextFollow,
-      inboxSnoozed: nextSnoozed,
     };
     syncOfficialMenus();
     requestReactRefresh();
@@ -2605,7 +2700,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     const host = window.__agyProjectSidebarHost;
     if (typeof host?.patchInbox !== 'function') {
-      void updatePrefs({ inboxSettled: nextSettled, inboxFollowUp: nextFollow, inboxSnoozed: nextSnoozed });
+      void updatePrefs({ inboxSettled: nextSettled, inboxFollowUp: nextFollow });
       return;
     }
 
@@ -2626,10 +2721,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     };
     pushArrChunks('unsettle', delta.unsettle);
     pushArrChunks('unfollowUp', delta.unfollowUp);
-    pushArrChunks('unsnooze', delta.unsnooze);
     pushObjChunks('settle', delta.settle);
     pushObjChunks('followUp', delta.followUp);
-    pushObjChunks('snooze', delta.snooze);
 
     try {
       let lastSaved = null;
@@ -2650,7 +2743,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     if (!id) return;
     const prevSettled = state.prefs.inboxSettled?.[id];
     const prevFollow = state.prefs.inboxFollowUp?.[id];
-    const prevSnoozed = state.prefs.inboxSnoozed?.[id];
     const conv = state.convById.get(id);
     const nowMs = Date.now();
     const entry = {
@@ -2658,19 +2750,17 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       updatedMs: Number(conv?.updatedAtMs || 0),
       ...(conv?.markedAsUnread ? { settledMarkedUnread: true } : {}),
     };
-    closeSnoozePopover();
+    closeMoveTopicPopover();
     const t = getI18n(state.prefs.language);
     showUndoToast(t.toastSettled, () => {
       void applyInboxDelta({
         ...(prevSettled ? { settle: { [id]: prevSettled } } : { unsettle: [id] }),
         ...(prevFollow ? { followUp: { [id]: prevFollow } } : {}),
-        ...(prevSnoozed ? { snooze: { [id]: prevSnoozed } } : {}),
       });
     });
     void applyInboxDelta({
       settle: { [id]: entry },
       unfollowUp: [id],
-      unsnooze: [id],
     });
   }
 
@@ -2681,7 +2771,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const settleMap = {};
     const restoreSettled = {};
     const unsettleOnUndo = [];
-    const restoreSnoozed = {};
     for (const id of cleanIds) {
       const conv = state.convById.get(id);
       settleMap[id] = {
@@ -2691,20 +2780,17 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       };
       if (state.prefs.inboxSettled?.[id]) restoreSettled[id] = state.prefs.inboxSettled[id];
       else unsettleOnUndo.push(id);
-      if (state.prefs.inboxSnoozed?.[id]) restoreSnoozed[id] = state.prefs.inboxSnoozed[id];
     }
-    closeSnoozePopover();
+    closeMoveTopicPopover();
     const t = getI18n(state.prefs.language);
     showUndoToast(t.toastSettledAll.replace('{n}', String(cleanIds.length)), () => {
       void applyInboxDelta({
         settle: restoreSettled,
         unsettle: unsettleOnUndo,
-        snooze: restoreSnoozed,
       });
     });
     void applyInboxDelta({
       settle: settleMap,
-      unsnooze: cleanIds,
     });
   }
 
@@ -2713,109 +2799,17 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const meta = state.inboxMetaById.get(id);
     const nextEnable = typeof forceValue === 'boolean' ? forceValue : !Boolean(meta?.isFollowUp);
     const nowMs = Date.now();
-    closeSnoozePopover();
+    closeMoveTopicPopover();
     if (nextEnable) {
       const t = getI18n(state.prefs.language);
       showSidebarToast(t.toastFollowUp, null, 2400);
       void applyInboxDelta({
         followUp: { [id]: nowMs },
         unsettle: [id],
-        unsnooze: [id],
       });
     } else {
       void applyInboxDelta({ unfollowUp: [id] });
     }
-  }
-
-  function snoozeConversation(id, untilMs) {
-    if (!id || !(untilMs > 0)) return;
-    const prevSettled = state.prefs.inboxSettled?.[id];
-    const prevFollow = state.prefs.inboxFollowUp?.[id];
-    const prevSnoozed = state.prefs.inboxSnoozed?.[id];
-    const conv = state.convById.get(id);
-    const nowMs = Date.now();
-    const entry = {
-      untilMs,
-      setAtMs: nowMs,
-      updatedMs: Number(conv?.updatedAtMs || 0),
-    };
-    closeSnoozePopover();
-    const t = getI18n(state.prefs.language);
-    showUndoToast(t.toastSnoozed.replace('{time}', formatShortUntil(untilMs, nowMs)), () => {
-      void applyInboxDelta({
-        ...(prevSnoozed ? { snooze: { [id]: prevSnoozed } } : { unsnooze: [id] }),
-        ...(prevSettled ? { settle: { [id]: prevSettled } } : {}),
-        ...(prevFollow ? { followUp: { [id]: prevFollow } } : {}),
-      });
-    });
-    void applyInboxDelta({
-      snooze: { [id]: entry },
-      unsettle: [id],
-      unfollowUp: [id],
-    });
-  }
-
-  function wakeConversation(id) {
-    if (!id) return;
-    const conv = state.convById.get(id);
-    const nowMs = Date.now();
-    closeSnoozePopover();
-    void applyInboxDelta({
-      snooze: {
-        [id]: {
-          untilMs: nowMs,
-          setAtMs: nowMs - 1,
-          updatedMs: Number(conv?.updatedAtMs || 0),
-        },
-      },
-      unsettle: [id],
-    });
-  }
-
-  function openSnoozePopover(id, anchorEl) {
-    if (state.popoverState?.cascadeId === id) {
-      closeSnoozePopover();
-      return;
-    }
-    closeSnoozePopover();
-    const nowMs = Date.now();
-    const t = getI18n(state.prefs.language);
-    const opts = computeSnoozeOptions(nowMs, t);
-    const pop = el('div', '');
-    pop.id = SNOOZE_POPOVER_ID;
-    pop.setAttribute('data-cascade-id', id);
-
-    const stopEv = ev => {
-      ev.stopPropagation();
-    };
-    pop.addEventListener('pointerdown', stopEv);
-    pop.addEventListener('mousedown', stopEv);
-
-    for (const opt of opts) {
-      const btn = el('button', 'agy-inbox-pop-item');
-      btn.type = 'button';
-      btn.setAttribute('data-agy-snooze-preset', opt.key);
-      const l = el('span', '', opt.label);
-      const r = el('span', 'agy-inbox-pop-time', opt.hint);
-      btn.appendChild(l);
-      btn.appendChild(r);
-      btn.addEventListener('click', ev => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        snoozeConversation(id, opt.untilMs);
-      });
-      pop.appendChild(btn);
-    }
-
-    document.body.appendChild(pop);
-    const anchorRect = anchorEl.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    const left = Math.min(Math.max(8, anchorRect.left), Math.max(8, window.innerWidth - popRect.width - 8));
-    const fitsBelow = anchorRect.bottom + 4 + popRect.height <= window.innerHeight - 8;
-    const top = fitsBelow ? anchorRect.bottom + 4 : Math.max(8, anchorRect.top - popRect.height - 4);
-    pop.style.left = `${Math.round(left)}px`;
-    pop.style.top = `${Math.round(top)}px`;
-    state.popoverState = { cascadeId: id };
   }
 
   function makeHoverBtn({ iconPath, title, action, active = false, onClick }) {
@@ -2838,6 +2832,332 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     });
     return btn;
   }
+
+  function conversationTopicOverride(convId) {
+    const map = state.prefs.topicOverrides;
+    return map && typeof map === 'object' ? map[convId] || null : null;
+  }
+
+  function conversationAlreadyUnassigned(convId) {
+    const ov = conversationTopicOverride(convId);
+    return Boolean(ov && String(ov.key || '').toUpperCase() === 'INBOX');
+  }
+
+  function conversationHasTopicOverride(convId) {
+    const ov = conversationTopicOverride(convId);
+    return Boolean(ov && String(ov.key || '').toUpperCase() !== 'INBOX');
+  }
+
+  function effectiveTopicOverrides() {
+    const base = state.prefs.topicOverrides && typeof state.prefs.topicOverrides === 'object'
+      ? state.prefs.topicOverrides
+      : {};
+    const pending = state.pendingTopic;
+    if (!pending?.convId || !pending.entry) return base;
+    return { ...base, [pending.convId]: pending.entry };
+  }
+
+  function collectTopicCatalog() {
+    const convs = Array.isArray(state.tree?.conversations) ? state.tree.conversations : [];
+    const overrides = effectiveTopicOverrides();
+    const scoped = assignRequirements(convs, {
+      topicOverrides: overrides,
+      explicitTopicsOnly: state.prefs.explicitTopicsOnly !== false,
+    });
+    const byKey = new Map();
+    for (const c of scoped) {
+      const key = String(c.reqKey || '');
+      if (!key || key === 'INBOX' || key === PENDING_TOPIC_KEY || !c.reqKind || c.reqKind === 'inbox') continue;
+      const ts = Number(c.updatedAtMs || 0);
+      const prev = byKey.get(key);
+      if (!prev) byKey.set(key, { key, label: c.reqLabel || key, lastModifiedMs: ts });
+      else if (ts > prev.lastModifiedMs) prev.lastModifiedMs = ts;
+    }
+    for (const ov of Object.values(overrides || {})) {
+      const key = String(ov?.key || '');
+      if (!key.toLowerCase().startsWith('topic:') || key === PENDING_TOPIC_KEY || byKey.has(key)) continue;
+      byKey.set(key, { key, label: ov.label || key.slice(6), lastModifiedMs: 0 });
+    }
+    return [...byKey.values()];
+  }
+
+  async function writeTopicPatch(patch) {
+    if (!patch) return;
+    state.pendingTopic = null;
+    let base = state.prefs.topicOverrides && typeof state.prefs.topicOverrides === 'object'
+      ? state.prefs.topicOverrides
+      : {};
+    const fresh = await window.__agyProjectSidebarHost?.getPreferences?.();
+    if (fresh && !fresh.offline && fresh.topicOverrides && typeof fresh.topicOverrides === 'object') {
+      base = fresh.topicOverrides;
+    }
+    const next = { ...base };
+    for (const id of patch.remove || []) delete next[id];
+    for (const [id, entry] of Object.entries(patch.updates || {})) {
+      if (entry === null) delete next[id];
+      else next[id] = entry;
+    }
+    void updatePrefs({ topicOverrides: next });
+  }
+
+  function applyTopicEffect(effect) {
+    if (!effect?.convId) return;
+    const t = getI18n(state.prefs.language);
+    if (effect.type === 'provisional') {
+      state.pendingTopic = { convId: effect.convId, entry: effect.entry };
+      requestReactRefresh();
+      requestAnimationFrame(() => syncRowInboxControls());
+      return;
+    }
+    if (effect.type === 'revert') {
+      state.pendingTopic = null;
+      requestReactRefresh();
+      requestAnimationFrame(() => syncRowInboxControls());
+      return;
+    }
+    const patch = topicEffectToPatch(effect);
+    if (!patch) return;
+    void writeTopicPatch(patch);
+    if (effect.type === 'assign') {
+      showSidebarToast(
+        effect.merged ? t.ctxTopicExists : `${t.topicGroup}: ${effect.label}`,
+        () => void writeTopicPatch(topicEffectToPatch({ type: 'restore', convId: effect.convId, entry: effect.previousEntry })),
+      );
+    }
+  }
+
+  function startTopicNaming(convId) {
+    if (!convId) return;
+    if (state.topicNaming) cancelTopicNaming();
+    const dims = getEffectiveDims();
+    if (!dims.includes('topic')) void updatePrefs({ groupByDimensions: [...dims, 'topic'] });
+    const res = transitionTopicNaming(null, {
+      type: 'enter',
+      convId,
+      previousEntry: conversationTopicOverride(convId),
+    });
+    state.topicNaming = res.state;
+    applyTopicEffect(res.effect);
+  }
+
+  function commitTopicNaming() {
+    if (!state.topicNaming) return;
+    const res = transitionTopicNaming(state.topicNaming, {
+      type: 'commit',
+      topics: collectTopicCatalog(),
+    });
+    state.topicNaming = res.state;
+    applyTopicEffect(res.effect);
+  }
+
+  function cancelTopicNaming() {
+    if (!state.topicNaming) return;
+    const res = transitionTopicNaming(state.topicNaming, { type: 'cancel' });
+    state.topicNaming = res.state;
+    applyTopicEffect(res.effect);
+  }
+
+  function moveConversationToTopic(convId, topic) {
+    if (!convId || !topic?.key) return;
+    applyTopicEffect({
+      type: 'assign',
+      convId,
+      key: topic.key,
+      label: topic.label,
+      merged: false,
+      previousEntry: conversationTopicOverride(convId),
+    });
+    closeMoveTopicPopover();
+    closeOpenOverlayMenus();
+  }
+
+  function removeConversationFromTopic(convId) {
+    if (!convId) return;
+    const previous = conversationTopicOverride(convId);
+    const t = getI18n(state.prefs.language);
+    applyTopicEffect({ type: 'unassign', convId });
+    showSidebarToast(t.ctxRemoveFromTopic, () => void writeTopicPatch({ updates: { [convId]: previous }, remove: [] }));
+    closeMoveTopicPopover();
+    closeOpenOverlayMenus();
+  }
+
+  function closeMoveTopicPopover() {
+    document.getElementById(MOVE_TOPIC_POPOVER_ID)?.remove();
+    state.moveTopicsExpanded = false;
+  }
+
+  function openMoveTopicPopover(anchorEl, options = {}) {
+    const convId = state.contextConvId;
+    if (!convId || !anchorEl) return;
+    closeMoveTopicPopover();
+    state.moveTopicsExpanded = options.expanded === true;
+    const t = getI18n(state.prefs.language);
+    const spec = buildTopicMenuItems({
+      topics: collectTopicCatalog(),
+      groupIdleAtMs: state.prefs.groupIdleAtMs,
+      limit: options.expanded ? 200 : TOPIC_MENU_LIMIT,
+      hasTopicOverride: conversationHasTopicOverride(convId),
+      alreadyUnassigned: conversationAlreadyUnassigned(convId),
+    });
+    const pop = el('div', '');
+    pop.id = MOVE_TOPIC_POPOVER_ID;
+    pop.setAttribute('role', 'menu');
+    pop.setAttribute('data-cascade-id', convId);
+    const stopEv = ev => ev.stopPropagation();
+    pop.addEventListener('pointerdown', stopEv);
+    pop.addEventListener('mousedown', stopEv);
+
+    for (const item of spec.items) {
+      const btn = el('button', 'agy-inbox-pop-item');
+      btn.type = 'button';
+      btn.setAttribute('data-testid', item.testid);
+      btn.appendChild(el('span', 'agy-move-topic-name', item.label));
+      const hint = formatRelativeTime(item.recencyMs);
+      if (hint) btn.appendChild(el('span', 'agy-inbox-pop-time', hint));
+      btn.addEventListener('click', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        moveConversationToTopic(convId, item);
+      });
+      pop.appendChild(btn);
+    }
+
+    if (spec.showMore) {
+      const more = el('button', 'agy-inbox-pop-item');
+      more.type = 'button';
+      more.setAttribute('data-testid', CTX_MOVE_MORE_TESTID);
+      more.appendChild(el('span', 'agy-move-topic-name', t.ctxMoreTopics));
+      more.addEventListener('click', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openMoveTopicPopover(anchorEl, { expanded: true });
+      });
+      pop.appendChild(more);
+    }
+
+    if (spec.showRemove) {
+      const remove = el('button', 'agy-inbox-pop-item agy-move-topic-remove');
+      remove.type = 'button';
+      remove.setAttribute('data-testid', CTX_REMOVE_TOPIC_TESTID);
+      remove.appendChild(el('span', 'agy-move-topic-name', t.ctxRemoveFromTopic));
+      remove.addEventListener('click', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        removeConversationFromTopic(convId);
+      });
+      pop.appendChild(remove);
+    }
+
+    document.body.appendChild(pop);
+    const anchorRect = anchorEl.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const flipLeft = anchorRect.right + popRect.width > window.innerWidth - 8;
+    const left = flipLeft
+      ? Math.max(8, anchorRect.left - popRect.width - 2)
+      : Math.min(Math.max(8, anchorRect.right + 2), Math.max(8, window.innerWidth - popRect.width - 8));
+    const top = Math.min(Math.max(8, anchorRect.top), Math.max(8, window.innerHeight - popRect.height - 8));
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function findRowContextMenu() {
+    for (const menu of document.querySelectorAll('[role="menu"]')) {
+      if (menu.id === MOVE_TOPIC_POPOVER_ID) continue;
+      for (const testid of CTX_MENU_ANCHOR_TESTIDS) {
+        if (menu.querySelector(`[data-testid="${testid}"]`)) return menu;
+      }
+    }
+    return null;
+  }
+
+  function findCtxRow(menu, testid) {
+    const node = menu.querySelector(`[data-testid="${testid}"]`);
+    const row = node?.closest?.('[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"]');
+    return row && menu.contains(row) ? row : null;
+  }
+
+  function ctxInsertionRef(menu) {
+    const copyRow = findCtxRow(menu, 'conversation-copy-submenu');
+    if (copyRow) return copyRow;
+    const markRow = findCtxRow(menu, 'conversation-mark-read-menu-item');
+    if (markRow?.nextElementSibling) return markRow.nextElementSibling;
+    const deleteRow = findCtxRow(menu, 'conversation-delete-menu-item');
+    return deleteRow?.nextElementSibling || null;
+  }
+
+  function ensureCtxItem(menu, testid, label, onActivate, withChevron) {
+    let node = menu.querySelector(`[data-testid="${testid}"][data-agy-ctx="true"]`);
+    if (node) {
+      const labelSpan = node.querySelector('span.truncate');
+      if (labelSpan && labelSpan.textContent !== label) labelSpan.textContent = label;
+      return node;
+    }
+    node = el('div', OVERLAY_MENU_ITEM_CLS);
+    node.setAttribute('role', 'menuitem');
+    node.setAttribute('tabindex', '-1');
+    node.setAttribute('data-testid', testid);
+    node.setAttribute('data-agy-ctx', 'true');
+    const labelSpan = el('span', 'truncate', label);
+    labelSpan.setAttribute('data-testid', testid);
+    node.appendChild(labelSpan);
+    if (withChevron) {
+      const chev = el('span', 'agy-ctx-chevron');
+      chev.appendChild(svgDomIcon(ICON_PATHS.chevron, 13));
+      node.appendChild(chev);
+    }
+    attachMenuHoverHighlight(node, menu);
+    node.addEventListener('pointerdown', ev => ev.stopPropagation());
+    node.addEventListener('click', ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onActivate(node, ev);
+    });
+    const ref = ctxInsertionRef(menu);
+    if (ref?.parentElement) ref.parentElement.insertBefore(node, ref);
+    else menu.appendChild(node);
+    return node;
+  }
+
+  function syncRowTopicMenu() {
+    const menu = findRowContextMenu();
+    if (!menu) {
+      closeMoveTopicPopover();
+      return;
+    }
+    const convId = state.contextConvId;
+    if (!convId) {
+      if (!ctxTargetState.warned) {
+        ctxTargetState.warned = true;
+        console.warn('[agy-project-sidebar] row menu open without a tracked conversation target; topic actions skipped');
+      }
+      return;
+    }
+    ctxTargetState.warned = false;
+    const t = getI18n(state.prefs.language);
+    const spec = buildTopicMenuItems({
+      topics: collectTopicCatalog(),
+      groupIdleAtMs: state.prefs.groupIdleAtMs,
+      hasTopicOverride: conversationHasTopicOverride(convId),
+      alreadyUnassigned: conversationAlreadyUnassigned(convId),
+    });
+    ensureCtxItem(menu, CTX_NEW_TOPIC_TESTID, t.ctxNewTopic, () => {
+      closeOpenOverlayMenus();
+      startTopicNaming(convId);
+    }, false);
+    if (spec.showMoveSubmenu) {
+      ensureCtxItem(menu, CTX_MOVE_TOPIC_TESTID, t.ctxMoveToTopic, node => openMoveTopicPopover(node, { expanded: false }), true);
+    } else {
+      menu.querySelector(`[data-testid="${CTX_MOVE_TOPIC_TESTID}"][data-agy-ctx="true"]`)?.remove();
+      closeMoveTopicPopover();
+    }
+  }
+
+  const onRowMenuTrigger = ev => {
+    const trigger = ev.target?.closest?.('[data-testid="conversation-kebab"],[data-testid="conversation-archive-button"]');
+    const row = trigger || ev.target?.closest?.('[data-testid="conversation-row-sidebar"]');
+    const id = row?.getAttribute?.('data-cascade-id');
+    if (id) state.contextConvId = id;
+  };
 
   function syncTopicHeldBadges(listEl, t) {
     if (!listEl) return;
@@ -2869,12 +3189,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     syncTopicHeldBadges(listEl, i18n);
     if (!enabled && !showTopicPills) {
       for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill')) n.remove();
-      closeSnoozePopover();
+      closeMoveTopicPopover();
       return;
     }
     if (!listEl) return;
     const t = i18n;
-    const nowMs = Date.now();
     const rows = listEl.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
 
     for (const row of rows) {
@@ -2903,7 +3222,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         continue;
       }
 
-      const desiredSig = `${meta.bucket}|${meta.isFollowUp ? 1 : 0}|${meta.isWoke ? 1 : 0}|${meta.snoozedUntilMs || 0}|${state.prefs.language}`;
+      const desiredSig = `${meta.bucket}|${meta.isFollowUp ? 1 : 0}|${state.prefs.language}`;
       if (actions) {
         if (!existingCtrl || existingCtrl.getAttribute('data-agy-sig') !== desiredSig) {
           existingCtrl?.remove();
@@ -2916,25 +3235,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
               action: 'followup',
               active: Boolean(meta.isFollowUp),
               onClick: () => toggleFollowUpConversation(id),
-            }));
-            wrap.appendChild(makeHoverBtn({
-              iconPath: ICON_PATHS.snooze,
-              title: t.actionSnooze,
-              action: 'snooze',
-              onClick: btn => openSnoozePopover(id, btn),
-            }));
-            wrap.appendChild(makeHoverBtn({
-              iconPath: ICON_PATHS.check,
-              title: t.actionSettle,
-              action: 'settle',
-              onClick: () => settleConversation(id),
-            }));
-          } else if (meta.bucket === 'snoozed') {
-            wrap.appendChild(makeHoverBtn({
-              iconPath: ICON_PATHS.wake,
-              title: t.actionWake,
-              action: 'wake',
-              onClick: () => wakeConversation(id),
             }));
             wrap.appendChild(makeHoverBtn({
               iconPath: ICON_PATHS.check,
@@ -2961,14 +3261,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         badgeKind = 'followup';
         badgeText = '📌';
         badgeTitle = t.actionFollowUp;
-      } else if (meta.bucket === 'inbox' && meta.isWoke) {
-        badgeKind = 'woke';
-        badgeText = '⏰';
-        badgeTitle = t.snoozedTitle;
-      } else if (meta.bucket === 'snoozed' && meta.snoozedUntilMs) {
-        badgeKind = 'snoozed';
-        badgeText = `⏰ ${formatShortUntil(meta.snoozedUntilMs, nowMs)}`;
-        badgeTitle = badgeText;
       }
 
       if (!badgeKind) {
@@ -3070,7 +3362,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     const inboxEnabled = state.prefs.inboxEnabled !== false;
     const retireHours = Number(state.prefs.inboxAutoRetireHours || 24);
-    const baseItemCls = 'agy-overlay-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground justify-between';
+    const baseItemCls = OVERLAY_MENU_ITEM_CLS;
 
     let toggleItem = menuBox.querySelector(`#${MENU_INBOX_TOGGLE_ID}`);
     if (!toggleItem) {
@@ -3600,7 +3892,36 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
             { className: 'inline-flex items-center gap-1.5 min-w-0 flex-1' },
             h('span', { className: 'agy-req-chev shrink-0' }, svgReactIcon(ICON_PATHS.chevron, 14)),
             h('span', { className: 'shrink-0 opacity-85 inline-flex' }, svgReactIcon(ICON_PATHS.sell, 14)),
-            h('span', { className: 'truncate text-[12.5px] font-medium' }, item.label),
+            state.topicNaming?.phase === 'naming' && item._agyTopicKey === PENDING_TOPIC_KEY
+              ? h('input', {
+                  type: 'text',
+                  className: 'agy-topic-inline-input',
+                  'aria-label': t.ctxTopicInlinePlaceholder,
+                  placeholder: t.ctxTopicInlinePlaceholder,
+                  defaultValue: state.topicNaming.draft,
+                  maxLength: 160,
+                  autoFocus: true,
+                  onPointerDown: ev => ev.stopPropagation(),
+                  onMouseDown: ev => ev.stopPropagation(),
+                  onClick: ev => ev.stopPropagation(),
+                  onInput: ev => {
+                    const res = transitionTopicNaming(state.topicNaming, { type: 'draft', value: ev?.target?.value });
+                    state.topicNaming = res.state;
+                  },
+                  onKeyDown: ev => {
+                    if (ev.key === 'Enter') {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      commitTopicNaming();
+                    } else if (ev.key === 'Escape') {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      cancelTopicNaming();
+                    }
+                  },
+                  onBlur: () => cancelTopicNaming(),
+                })
+              : h('span', { className: 'truncate text-[12.5px] font-medium' }, item.label),
           ),
           rightEl,
         ),
@@ -3735,7 +4056,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         activeChatId: currentChatId(),
         isHistory,
         sortBy: nativeSettings.sortBy,
-        topicOverrides: state.prefs.topicOverrides,
+        topicOverrides: effectiveTopicOverrides(),
         groupIdleAtMs: state.prefs.groupIdleAtMs,
         outTopicHeldById,
         outTopicGroups,
@@ -3866,10 +4187,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const onWindowMenuEvent = e => {
     if (bypassingMenuIntercept) return;
     const targetEl = e.target;
-    if (e.type === 'pointerdown' && state.popoverState) {
-      const pop = document.getElementById(SNOOZE_POPOVER_ID);
-      if (pop && !pop.contains(targetEl) && !targetEl?.closest?.('[data-agy-action="snooze"]')) {
-        closeSnoozePopover();
+    if (e.type === 'pointerdown' && state.moveTopicsExpanded) {
+      const pop = document.getElementById(MOVE_TOPIC_POPOVER_ID);
+      if (pop && !pop.contains(targetEl) && !targetEl?.closest?.(`[data-testid="${CTX_MOVE_TOPIC_TESTID}"]`)) {
+        closeMoveTopicPopover();
       }
     }
 
@@ -3960,6 +4281,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   for (const ev of INTERCEPT_EVENTS) {
     window.addEventListener(ev, onWindowMenuEvent, true);
   }
+  window.addEventListener('contextmenu', onRowMenuTrigger, true);
+  window.addEventListener('pointerdown', onRowMenuTrigger, true);
 
   let polling = false;
   async function pollTree(force = false) {
@@ -4126,6 +4449,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         expandedLimits: state.expandedLimits,
         activeChatId: targetId,
         isHistory: false,
+        topicOverrides: effectiveTopicOverrides(),
         inbox: state.prefs.inboxEnabled !== false ? getInboxPrefsFromState(state.prefs) : undefined,
         nowMs: Date.now(),
         t,
@@ -4285,6 +4609,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     requestReactRefresh();
     requestAnimationFrame(() => {
       syncRowInboxControls();
+      syncRowTopicMenu();
       syncViewToggleButton();
       syncRevealButton();
     });
@@ -4303,6 +4628,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   ensureNativeListPatched();
   syncOfficialMenus();
   syncRowInboxControls();
+  syncRowTopicMenu();
   syncViewToggleButton();
   syncRevealButton();
   void pollTree(true);
@@ -4312,11 +4638,18 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     clearInterval(pollTimer);
     clearUndoToast();
     clearRevealFlash();
-    closeSnoozePopover();
+    closeMoveTopicPopover();
     mo.disconnect();
     for (const ev of INTERCEPT_EVENTS) {
       window.removeEventListener(ev, onWindowMenuEvent, true);
     }
+    window.removeEventListener('contextmenu', onRowMenuTrigger, true);
+    window.removeEventListener('pointerdown', onRowMenuTrigger, true);
+    closeMoveTopicPopover();
+    for (const n of document.querySelectorAll('[data-agy-ctx="true"]')) n.remove();
+    state.contextConvId = null;
+    state.topicNaming = null;
+    state.pendingTopic = null;
     window.removeEventListener('popstate', onRouteChange);
     delete window.__agyProjectSidebarReveal;
     document.getElementById(REVEAL_BTN_ID)?.remove();
