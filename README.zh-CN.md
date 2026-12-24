@@ -108,21 +108,23 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 | 菜单锚点 | 双命名兼容 |
 | 安装包改动 | 0 处 |
 
-## 命名说明（遗留 TODO）
+## 存储键与历史拼写
 
-`话题（Topic）` 是面向用户的维度名，落盘键名仍是历史拼写。
+`话题（Topic）` 是面向用户的维度名，Sidecar 侧统一存在 `topicOverrides` 下。
 
-- 存储键：Sidecar `preferences.json` 的 `requirementOverrides`
+- `preferences.json` 当前键：`topicOverrides` 与 `groupIdleAtMs`
 
-- 维度 id：`groupByDimensions: ["requirement"]`
+- `requirementOverrides`，以及写成 `requirement` 的 `groupByDimensions` 条目，
+  只在读取时作为历史输入兼容，读入即归一化
 
-- 注入锚点 id：`agy-group-by-option-requirement`
+- Sidecar 端点：`/api/topic-overrides`
+
+- 命名话题写入的 topic key 形如 `TOPIC:<name>`
 
 > [!WARNING]
 > 交回代码负责人的 TODO，本 README 不擅自改码：基线 `compat/sidebar-widget.cjs`
-> 仍只查 `group-by-option-*`，没有 `customize-group-by-option-*` 兜底；
-> `compat/preferences.mjs` 也仍只认维度 id `requirement`。上面「双命名兼容」以及
-> `topic` 维度 id 要等 widget 与 strings 分支落地后才成立。
+> 仍只查 `group-by-option-*`，没有 `customize-group-by-option-*` 兜底，注入锚点也仍是
+> `agy-group-by-option-requirement`。上面的双命名要等 widget 分支补上兜底与锚点改名才成立。
 
 ## 安装与管理
 

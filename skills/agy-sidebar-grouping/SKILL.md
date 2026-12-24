@@ -3,7 +3,7 @@ name: agy-sidebar-grouping
 description: >-
   Read the full Antigravity sidebar inbox and organize, aggregate, or ungroup
   conversations into explicit sidebar Topics using agy-project-sidebar Sidecar
-  requirementOverrides. Use whenever the user asks to read/review their inbox,
+  topicOverrides. Use whenever the user asks to read/review their inbox,
   group/bundle sessions into a topic, attach a session to a topic, or
   ungroup/dissolve a topic.
 ---
@@ -12,7 +12,7 @@ description: >-
 
 Read all current Antigravity Inbox conversations and explicitly aggregate or
 ungroup related sessions into sidebar **Topics** via Sidecar
-`requirementOverrides` (`preferences.json`) without mutating conversation
+`topicOverrides` (`preferences.json`) without mutating conversation
 titles, SQLite DB, `.pbtxt` files, or `last_modified_time`.
 
 ## Terminology (UI vs Storage)
@@ -21,15 +21,14 @@ titles, SQLite DB, `.pbtxt` files, or `last_modified_time`.
   to the native `Group By` menu (native `2.43.1` alone only offers
   `Project / Status / None`).
 
-- **`requirementOverrides`** is the historical persisted key that still stores those
-  topics inside the Sidecar `preferences.json`. Keep using this spelling when referring
-  to the file, the `/api/requirement-overrides` endpoint, or script internals.
+- **`topicOverrides`** is the storage key for those topics in the Sidecar
+  `preferences.json`, alongside `groupIdleAtMs`, which anchors the whole-group idle clock.
+
+- `requirementOverrides` is legacy input only: older files are read and normalized into
+  `topicOverrides`, and nothing new is ever written under the old key.
 
 - A topic entry is `{ conversationId: { key, label } }`; topic keys use the
   `TOPIC:<name>` form, and legacy issue keys such as `COC-4` remain supported.
-
-- TODO (docs follow-up, code-owned): if the Sidecar later exposes a `topicOverrides`
-  alias, re-check this file and the script flags before renaming anything here.
 
 ## Explicit Opt-In Boundary (Default Standalone)
 
@@ -37,8 +36,8 @@ titles, SQLite DB, `.pbtxt` files, or `last_modified_time`.
   Inbox view (`explicitTopicsOnly: true`). Never auto-create or silently merge topics
   unless the user explicitly asks to organize, aggregate, or clean up sessions.
 
-- **Zero title / DB mutation**: write only to Sidecar `requirementOverrides` via
-  `preview-grouping.mjs` (or `/api/requirement-overrides`). Never edit AGY SQLite,
+- **Zero title / DB mutation**: write only to Sidecar `topicOverrides` via
+  `preview-grouping.mjs` (or `/api/topic-overrides`). Never edit AGY SQLite,
   `.pbtxt` files, or `last_modified_time`.
 
 - **Cross-project topics by default**: prefer `--topic "<话题名>"` (writes

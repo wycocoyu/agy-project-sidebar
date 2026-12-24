@@ -75,7 +75,7 @@ Antigravity.
 - **Bundled `agy-sidebar-grouping` Skill**: ships a plugin skill
   (`skills/agy-sidebar-grouping`) with a read-only preview CLI so Antigravity agents can
   search historical chats, verify cross-project prefix tokens (`COC-4` vs `Issue 4`), and
-  bundle related sessions via `agy-rename` without altering timestamps.
+  bundle related sessions into a Topic without altering titles or timestamps.
 
 - **Zero-Dependency**: runs directly on Antigravity Helper's bundled Node v24
   (`node:sqlite`, global `WebSocket`) + Python 3 standard library.
@@ -89,7 +89,7 @@ sections on their own.
   `Running` section.
 
 - A member that finishes does not sink into `Idle` by itself. It stays inside the group,
-  is labelled `Done · kept in group`, and sorts to the tail of the group.
+  is labelled `Done · held`, and sorts to the tail of the group.
 
 - Once every member of the group is idle, the whole group moves to `Idle` in one step, as
   an atomic unit.
@@ -127,22 +127,25 @@ plugin does not rebuild an Inbox. It adds these actions to the native list:
 | Menu anchors | dual-named |
 | Bundle edits | 0 |
 
-## Naming Note (Open TODO)
+## Storage Keys and Legacy Spelling
 
-`Topic` is the user-facing dimension name; the persisted spelling is still historical.
+`Topic` is the user-facing dimension name, and the Sidecar stores it under `topicOverrides`.
 
-- Storage key: `requirementOverrides` in the Sidecar `preferences.json`
+- Current `preferences.json` keys: `topicOverrides` and `groupIdleAtMs`
 
-- Stored dimension id: `groupByDimensions: ["requirement"]`
+- `requirementOverrides`, and a `groupByDimensions` entry spelled `requirement`, are
+  accepted only as legacy input and normalized on read
 
-- Injected menu anchor id: `agy-group-by-option-requirement`
+- Sidecar endpoint: `/api/topic-overrides`
+
+- Topic keys written for a named topic use the `TOPIC:<name>` form
 
 > [!WARNING]
-> TODO for the code owners, not fixed by this README: `compat/sidebar-widget.cjs` on the
-> baseline still queries only `group-by-option-*` and never
-> `customize-group-by-option-*`, and `compat/preferences.mjs` still validates the dimension
-> id `requirement` only. The dual-anchor statement above and a `topic` dimension id become
-> true once the widget and strings branches land their changes.
+> Open TODO owned by the code branches, not fixed by this README: on the baseline
+> `compat/sidebar-widget.cjs` queries only `group-by-option-*` and never
+> `customize-group-by-option-*`, and the injected menu anchor is still
+> `agy-group-by-option-requirement`. The dual-anchor statement above becomes true once the
+> widget branch lands the fallback and the anchor rename.
 
 ## Quick Install
 
