@@ -2,7 +2,7 @@
 
 [中文文档](README.zh-CN.md)
 
-Zero-chrome **Multi-Select Group By + Topics** extension for Antigravity's official
+No-new-panel **Multi-Select Group By + Topics** extension for Antigravity's official
 `Display Options -> Group By` menu and conversation-row context menu, built cleanly with
 **AGY Sidecar (`restart_policy: "always"`) + Loopback CDP Runtime UI** (`DevToolsActivePort`).
 
@@ -56,8 +56,10 @@ Antigravity.
 
 ## Features
 
-- **Zero Extra Sidebar Bars**: adds zero custom toolbars, search boxes, or floating buttons
-  to the sidebar.
+- **No Extra Side Rail**: nothing replaces or reshapes the native list. The plugin adds two
+  header buttons (a Topics / Inbox view switch and Reveal in sidebar) rendered with the
+  app's own button classes, plus the row actions inside native menus — no custom panel,
+  search box, or second sidebar.
 
 - **Official Multi-Select `Group By`**: appends `Topics` into the native
   `Display Options -> Group By` submenu (which natively lists only
@@ -85,8 +87,10 @@ Antigravity.
   search historical chats, verify cross-project prefix tokens (`COC-4` vs `Issue 4`), and
   bundle related sessions into a topic without altering titles or timestamps.
 
-- **Zero-Dependency**: runs directly on Antigravity Helper's bundled Node v24
-  (`node:sqlite`, global `WebSocket`) + Python 3 standard library.
+- **No npm Packages**: the sidecar runs on Antigravity Helper's bundled Node v24
+  (`node:sqlite`, global `WebSocket`) and the Python 3 standard library. The panel binds to
+  Antigravity's own `SidecarApp` SDK — the host module when it resolves, otherwise extracted
+  from the installed agent binary and cached under the plugin data directory.
 
 ## Group-Level Sticky Status
 
