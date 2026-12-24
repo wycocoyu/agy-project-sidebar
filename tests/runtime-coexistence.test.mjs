@@ -923,3 +923,38 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     globalThis.clearInterval = origClearInterval;
   }
 });
+
+test('Every i18n key consumed through a count placeholder carries {n} in both dictionaries and matches widget fallbacks', () => {
+  const widgetSrc = readFileSync(new URL('../compat/sidebar-widget.cjs', import.meta.url), 'utf8');
+  const createI18n = require('../compat/i18n.cjs');
+  const dicts = [['zh-CN', createI18n('zh-CN')], ['en', createI18n('en')]];
+
+  // 1) each t.<key> handed to .replace('{n}', ...) must actually contain the placeholder,
+  // otherwise the call is a silent no-op and the rendered text loses its count.
+  const consumers = [];
+  for (let at = widgetSrc.indexOf(".replace('{n}'"); at !== -1; at = widgetSrc.indexOf(".replace('{n}'", at + 1)) {
+    const before = [...widgetSrc.slice(Math.max(0, at - 160), at).matchAll(/\bt\.([A-Za-z0-9_]+)/g)].pop();
+    assert.ok(before, `no t.<key> found before .replace('{n}') at offset ${at}`);
+    consumers.push(before[1]);
+  }
+  assert.equal(consumers.length >= 5, true);
+  for (const key of consumers) {
+    for (const [lang, dict] of dicts) {
+      assert.equal(typeof dict[key], 'string', `${lang}.${key} is read by a {n} replace but is not defined`);
+      assert.equal(dict[key].includes('{n}'), true, `${lang}.${key} is rendered via .replace('{n}') yet has no placeholder`);
+    }
+  }
+
+  // 2) widget fallback literals must equal the canonical dictionary, so a reworded key cannot
+  // leave the fallback path rendering an older phrase.
+  const fallbacks = new Map();
+  for (const match of widgetSrc.matchAll(/\braw\.(topic[A-Za-z0-9_]+)(?: \|\| raw\.[A-Za-z0-9_]+)? \|\| '([^']*)'/g)) {
+    fallbacks.set(match[1], match[2]);
+  }
+  assert.equal(fallbacks.size >= 5, true);
+  const en = dicts[1][1];
+  for (const [key, literal] of fallbacks) {
+    assert.equal(en[key], literal, `i18n en.${key} drifted from the widget fallback literal`);
+    assert.equal(typeof dicts[0][1][key], 'string', `i18n zh.${key} is missing while widget falls back to it`);
+  }
+});
