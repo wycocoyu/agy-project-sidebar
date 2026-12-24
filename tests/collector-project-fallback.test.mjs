@@ -106,3 +106,30 @@ test('without any project table the grouping collapses, which is why the fallbac
   }));
   assert.notDeepEqual(restored, collapsed, 'restoring the project table must separate the two topics again');
 });
+
+// Anchor keys must only ever come from the reqKeys of the same render, in either attribution state:
+// with the disk-backed project table, and with no table at all. Stale entries survive by design and
+// are excluded from the check, so this is a producer-side guard rather than a snapshot comparison.
+test('group idle anchors are derived from the same render and add no invented keys', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const { buildReqClusters, reconcileGroupIdleAtMs } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+  const nowMs = 1_800_000_000_000;
+
+  for (const rawProjects of [[], [
+    projectFile('proj-a', 'alpha', '/sandbox/alpha'),
+    projectFile('proj-b', 'beta', '/sandbox/beta'),
+  ]]) {
+    const snapshot = buildSidebarSnapshot({ rawProjects, rows });
+    const reqKeys = new Set(snapshot.conversations.map(c => c.reqKey));
+    const { clusters } = buildReqClusters(snapshot.conversations, 'last_updated');
+    const groups = clusters.map(c => ({ topicKey: c.reqKey, allIdle: c.highestStatus === 'idle' }));
+    const prev = { 'topic:never-rendered': nowMs - 90_000_000 };
+    const anchors = reconcileGroupIdleAtMs(groups, prev, nowMs);
+
+    const fresh = Object.keys(anchors).filter(key => !(key in prev));
+    assert.equal(fresh.every(key => reqKeys.has(key)), true, `invented anchor key: ${JSON.stringify({ fresh, reqKeys: [...reqKeys] })}`);
+    assert.equal(fresh.every(key => anchors[key] === nowMs), true, 'a new anchor must stamp the passed-in time');
+    assert.equal(anchors['topic:never-rendered'], prev['topic:never-rendered'], 'a stale anchor survives untouched');
+  }
+});
