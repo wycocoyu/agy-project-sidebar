@@ -934,6 +934,15 @@ test('Every i18n key consumed through a count placeholder carries {n} in both di
   const createI18n = require('../compat/i18n.cjs');
   const dicts = [['zh-CN', createI18n('zh-CN')], ['en', createI18n('en')]];
 
+  // both dictionaries must publish the same keys in the same order: deleting a phrase on one side
+  // only is how an unreachable orphan survives a feature removal
+  const zhKeys = Object.keys(createI18n('zh-CN'));
+  const enKeys = Object.keys(createI18n('en'));
+  assert.deepEqual(enKeys, zhKeys);
+  for (const group of ['labels']) {
+    assert.deepEqual(Object.keys(createI18n('en')[group]), Object.keys(createI18n('zh-CN')[group]));
+  }
+
   // 1) each t.<key> handed to .replace('{n}', ...) must actually contain the placeholder,
   // otherwise the call is a silent no-op and the rendered text loses its count.
   const consumers = [];

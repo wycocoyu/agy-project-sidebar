@@ -373,9 +373,12 @@ test('Topic context menu keeps the native testid family and the agreed visibilit
   assert.deepEqual(ranked.map(t => t.key), ['TOPIC:held', 'TOPIC:stale']);
 
   // INBOX and the naming placeholder are never offered as move targets
+  // the placeholder is filtered in both spellings, and the literals are written out here on purpose:
+  // asserting against the exported constant would let a wrong constant cancel itself out
   assert.deepEqual(sortTopicsByRecency([
     { key: 'INBOX', label: 'inbox', lastModifiedMs: 10_000 },
-    { key: PENDING_TOPIC_KEY, label: '…', lastModifiedMs: 10_000 },
+    { key: 'topic:@@naming', label: '…', lastModifiedMs: 10_000 },
+    { key: 'TOPIC:@@naming', label: '…', lastModifiedMs: 9_000 },
     { key: 'TOPIC:real', label: 'real', lastModifiedMs: 1 },
   ], {}, 8).map(t => t.key), ['TOPIC:real']);
 
@@ -481,4 +484,39 @@ test('Renderer topic writes go through the bridge and never fall back to a whole
 
   // and no code path keeps a stale whole-map snapshot around to write back later
   assert.equal(/topicOverrides:\s*next\b/.test(widgetSrc), false);
+});
+
+// Regression guard for the bug widget fixed in 42a1850: the resolver rewrites an override key to the
+// upper-case TOPIC: prefix, so a lower-case placeholder constant silently broke inline naming (no
+// input box ever mounted) and let the ghost topic into the move list. Both spellings are asserted
+// against literals here instead of against the constant alone.
+test('Placeholder topic key matches what the resolver produces in both spellings', () => {
+  const probe = [{ id: 'c-p', title: 'plain chat', statusGroup: 'idle', isUnread: false, updatedAtMs: 1, projectKey: 'p-x' }];
+  const scoped = topicApi.assignRequirements(probe, {
+    topicOverrides: { 'c-p': { key: 'topic:@@naming', label: '…' } },
+    explicitTopicsOnly: true,
+  });
+  assert.equal(scoped[0].reqKey, 'TOPIC:@@naming');
+  assert.equal(scoped[0].reqKey, PENDING_TOPIC_KEY);
+  assert.equal(topicApi.isPendingTopicKey('topic:@@naming'), true);
+  assert.equal(topicApi.isPendingTopicKey('TOPIC:@@naming'), true);
+  assert.equal(topicApi.isPendingTopicKey('TOPIC:@@naming '), false);
+  assert.equal(topicApi.isPendingTopicKey('TOPIC:real'), false);
+  assert.equal(topicApi.isPendingTopicKey(''), false);
+
+  // the header the render layer gates the inline input on has to carry the constant verbatim
+  const items = topicApi.buildVirtualItemsForDims(probe, ['status', 'topic'], {
+    nowMs: 1_800_000_000_000,
+    topicOverrides: { 'c-p': { key: 'topic:@@naming', label: '…' } },
+  });
+  const ghost = items.find(x => x._agyKind === 'req-header');
+  assert.ok(ghost);
+  assert.equal(ghost._agyTopicKey, PENDING_TOPIC_KEY);
+  assert.equal(items.some(x => x._agyKind === 'req-header' && x.label === '…'), true);
+
+  // ... while a committed topic is offered normally
+  assert.deepEqual(buildTopicMenuItems({
+    topics: [{ key: 'topic:@@naming', label: '…', lastModifiedMs: 5 }, { key: 'TOPIC:real', label: 'real', lastModifiedMs: 1 }],
+    groupIdleAtMs: {},
+  }).items.map(t => t.key), ['TOPIC:real']);
 });
