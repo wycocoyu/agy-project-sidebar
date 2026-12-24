@@ -3135,10 +3135,23 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
   }
 
+  function resolveCascadeIdFromNode(node) {
+    let cur = node;
+    let hops = 0;
+    while (cur && hops < 12) {
+      const id = cur.getAttribute?.('data-cascade-id');
+      if (id) return id;
+      cur = cur.parentElement;
+      hops += 1;
+    }
+    return null;
+  }
+
   const onRowMenuTrigger = ev => {
     const trigger = ev.target?.closest?.('[data-testid="conversation-kebab"],[data-testid="conversation-archive-button"]');
     const row = trigger || ev.target?.closest?.('[data-testid="conversation-row-sidebar"]');
-    const id = row?.getAttribute?.('data-cascade-id');
+    if (!row) return;
+    const id = resolveCascadeIdFromNode(row);
     if (id) state.contextConvId = id;
   };
 
