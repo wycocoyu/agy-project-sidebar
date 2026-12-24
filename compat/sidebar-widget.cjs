@@ -396,8 +396,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   const TOPIC_MENU_LIMIT = 8;
   const TOPIC_INPUT_MAX_LEN = 160;
-  const PENDING_TOPIC_KEY = 'topic:@@naming';
+  const PENDING_TOPIC_KEY = 'TOPIC:@@naming';
+  const PENDING_TOPIC_KEY_LOWER = PENDING_TOPIC_KEY.toLowerCase();
   const PENDING_TOPIC_LABEL = '…';
+
+  function isPendingTopicKey(key) {
+    return String(key || '').toLowerCase() === PENDING_TOPIC_KEY_LOWER;
+  }
 
   function hashTopicKey(text) {
     let acc = 0x811c9dc5;
@@ -428,7 +433,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const scored = [];
     for (const t of topics || []) {
       const key = String(t?.key || '');
-      if (!key || key.toUpperCase() === 'INBOX' || key === PENDING_TOPIC_KEY) continue;
+      if (!key || key.toUpperCase() === 'INBOX' || isPendingTopicKey(key)) continue;
       const lastModifiedMs = Number(t?.lastModifiedMs || 0);
       scored.push({
         key,
@@ -469,7 +474,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const lowered = name.toLowerCase().replace(/\s+/g, '');
     if (!lowered) return null;
     for (const t of topics || []) {
-      if (!t?.key || t.key === PENDING_TOPIC_KEY) continue;
+      if (!t?.key || isPendingTopicKey(t.key)) continue;
       const label = String(t.label || '').toLowerCase().replace(/\s+/g, '');
       const keyTail = String(t.key).toLowerCase().replace(/^topic:/, '').replace(/\s+/g, '');
       if (label === lowered || keyTail === lowered) return t;
@@ -1896,6 +1901,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       transitionTopicNaming,
       topicEffectToPatch,
       normalizeTopicName,
+      isPendingTopicKey,
       sameDims,
       PENDING_TOPIC_KEY,
       TOPIC_MENU_LIMIT,
@@ -1925,6 +1931,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const CTX_MENU_ANCHOR_TESTIDS = ['conversation-mark-read-menu-item', 'conversation-rename-menu-item', 'conversation-archive-menu-item', 'conversation-delete-menu-item'];
   const ctxTargetState = { warned: false };
   const topicBridgeState = { warned: false };
+  const ctxDiag = { menusSeen: 0, injected: 0, skippedNoTarget: 0, lastError: null, errorStep: null };
   const groupByAnchorState = { missing: false };
 
   function reportGroupByAnchor(found, where) {
@@ -2013,8 +2020,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       revealLabel: raw.revealLabel || '定位',
       viewInbox: raw.viewInbox || '收件箱',
       viewTopics: raw.viewTopics || '话题',
-      switchToTopics: raw.switchToTopics || '切换到话题视图',
-      switchToInbox: raw.switchToInbox || '切换到收件箱视图',
+      switchToTopics: raw.switchToTopics || '切换到话题视图（按显式话题整组查看）',
+      switchToInbox: raw.switchToInbox || '切换到收件箱视图（平铺处理待办）',
       revealTooltip: raw.revealTooltip || '在左侧边栏定位当前会话',
       revealLocated: raw.revealLocated || '已定位：',
       revealPinned: raw.revealPinned || '当前会话位于顶部 Pinned 置顶区',
@@ -2835,7 +2842,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const byKey = new Map();
     for (const c of scoped) {
       const key = String(c.reqKey || '');
-      if (!key || key === 'INBOX' || key === PENDING_TOPIC_KEY || !c.reqKind || c.reqKind === 'inbox') continue;
+      if (!key || key === 'INBOX' || isPendingTopicKey(key) || !c.reqKind || c.reqKind === 'inbox') continue;
       const ts = Number(c.updatedAtMs || 0);
       const prev = byKey.get(key);
       if (!prev) byKey.set(key, { key, label: c.reqLabel || key, lastModifiedMs: ts });
@@ -2843,7 +2850,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
     for (const ov of Object.values(overrides || {})) {
       const key = String(ov?.key || '');
-      if (!key.toLowerCase().startsWith('topic:') || key === PENDING_TOPIC_KEY || byKey.has(key)) continue;
+      if (!key.toLowerCase().startsWith('topic:') || isPendingTopicKey(key) || byKey.has(key)) continue;
       byKey.set(key, { key, label: ov.label || key.slice(6), lastModifiedMs: 0 });
     }
     return [...byKey.values()];
@@ -3097,8 +3104,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       closeMoveTopicPopover();
       return;
     }
+    ctxDiag.menusSeen += 1;
     const convId = state.contextConvId;
     if (!convId) {
+      ctxDiag.skippedNoTarget += 1;
       if (!ctxTargetState.warned) {
         ctxTargetState.warned = true;
         console.warn('[agy-project-sidebar] row menu open without a tracked conversation target; topic actions skipped');
@@ -3117,6 +3126,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       closeOpenOverlayMenus();
       startTopicNaming(convId);
     }, false);
+    ctxDiag.injected += 1;
     if (spec.showMoveSubmenu) {
       ensureCtxItem(menu, CTX_MOVE_TOPIC_TESTID, t.ctxMoveToTopic, node => openMoveTopicPopover(node, { expanded: false }), true);
     } else {
@@ -3125,10 +3135,23 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
   }
 
+  function resolveCascadeIdFromNode(node) {
+    let cur = node;
+    let hops = 0;
+    while (cur && hops < 12) {
+      const id = cur.getAttribute?.('data-cascade-id');
+      if (id) return id;
+      cur = cur.parentElement;
+      hops += 1;
+    }
+    return null;
+  }
+
   const onRowMenuTrigger = ev => {
     const trigger = ev.target?.closest?.('[data-testid="conversation-kebab"],[data-testid="conversation-archive-button"]');
     const row = trigger || ev.target?.closest?.('[data-testid="conversation-row-sidebar"]');
-    const id = row?.getAttribute?.('data-cascade-id');
+    if (!row) return;
+    const id = resolveCascadeIdFromNode(row);
     if (id) state.contextConvId = id;
   };
 
@@ -4562,18 +4585,39 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     host.appendChild(btn);
   }
 
+  window.__agyProjectSidebarDiag = () => ({
+    contextConvId: state.contextConvId,
+    topicNamingPhase: state.topicNaming?.phase || null,
+    pendingTopicConvId: state.pendingTopic?.convId || null,
+    bridgeAvailable: typeof window.__agyProjectSidebarHost?.patchTopics === 'function',
+    ...ctxDiag,
+  });
+
   window.__agyProjectSidebarReveal = revealActiveConversation;
+
+  const runSyncStep = (name, fn) => {
+    try {
+      fn();
+    } catch (err) {
+      ctxDiag.lastError = String(err?.message || err);
+      if (ctxDiag.errorStep !== name) {
+        ctxDiag.errorStep = name;
+        console.error(`[agy-project-sidebar] sync step ${name} failed`, err);
+      }
+    }
+  };
 
   const scheduleSync = () => {
     if (syncScheduled) return;
     syncScheduled = true;
     requestAnimationFrame(() => {
       syncScheduled = false;
-      ensureNativeListPatched();
-      syncOfficialMenus();
-      syncRowInboxControls();
-      syncViewToggleButton();
-      syncRevealButton();
+      runSyncStep('ensureNativeListPatched', ensureNativeListPatched);
+      runSyncStep('syncOfficialMenus', syncOfficialMenus);
+      runSyncStep('syncRowInboxControls', syncRowInboxControls);
+      runSyncStep('syncRowTopicMenu', syncRowTopicMenu);
+      runSyncStep('syncViewToggleButton', syncViewToggleButton);
+      runSyncStep('syncRevealButton', syncRevealButton);
     });
   };
 
@@ -4625,6 +4669,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     state.pendingTopic = null;
     window.removeEventListener('popstate', onRouteChange);
     delete window.__agyProjectSidebarReveal;
+    delete window.__agyProjectSidebarDiag;
     document.getElementById(REVEAL_BTN_ID)?.remove();
     document.getElementById(VIEW_TOGGLE_BTN_ID)?.remove();
     document.getElementById(MENU_OPT_ID)?.remove();

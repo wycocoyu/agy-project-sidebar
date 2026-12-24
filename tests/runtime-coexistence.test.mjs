@@ -934,6 +934,15 @@ test('Every i18n key consumed through a count placeholder carries {n} in both di
   const createI18n = require('../compat/i18n.cjs');
   const dicts = [['zh-CN', createI18n('zh-CN')], ['en', createI18n('en')]];
 
+  // both dictionaries must publish the same keys in the same order: deleting a phrase on one side
+  // only is how an unreachable orphan survives a feature removal
+  const zhKeys = Object.keys(createI18n('zh-CN'));
+  const enKeys = Object.keys(createI18n('en'));
+  assert.deepEqual(enKeys, zhKeys);
+  for (const group of ['labels']) {
+    assert.deepEqual(Object.keys(createI18n('en')[group]), Object.keys(createI18n('zh-CN')[group]));
+  }
+
   // 1) each t.<key> handed to .replace('{n}', ...) must actually contain the placeholder,
   // otherwise the call is a silent no-op and the rendered text loses its count.
   const consumers = [];
@@ -953,11 +962,12 @@ test('Every i18n key consumed through a count placeholder carries {n} in both di
   // 2) widget fallback literals must equal the canonical dictionary, so a reworded key cannot
   // leave the fallback path rendering an older phrase.
   const fallbacks = new Map();
-  for (const match of widgetSrc.matchAll(/\braw\.((?:topic|ctx)[A-Za-z0-9_]+)(?: \|\| raw\.[A-Za-z0-9_]+)? \|\| '([^']*)'/g)) {
+  for (const match of widgetSrc.matchAll(/\braw\.([A-Za-z][A-Za-z0-9_]*)(?: \|\| raw\.[A-Za-z0-9_]+)? \|\| '([^']*)'/g)) {
     fallbacks.set(match[1], match[2]);
   }
   const [zhDict, enDict] = [dicts[0][1], dicts[1][1]];
-  assert.equal(fallbacks.has('ctxNewTopic') && fallbacks.has('topicHeldDone'), true);
+  assert.equal(fallbacks.has('ctxNewTopic') && fallbacks.has('topicHeldDone') && fallbacks.has('switchToTopics'), true);
+  assert.equal(fallbacks.size >= 40, true);
   for (const [key, literal] of fallbacks) {
     // widget keeps two fallback conventions (some literals mirror zh, some en); what must never happen
     // is a third variant that no dictionary ships, because that is how a reworded key goes unnoticed.

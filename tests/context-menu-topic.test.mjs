@@ -373,9 +373,12 @@ test('Topic context menu keeps the native testid family and the agreed visibilit
   assert.deepEqual(ranked.map(t => t.key), ['TOPIC:held', 'TOPIC:stale']);
 
   // INBOX and the naming placeholder are never offered as move targets
+  // the placeholder is filtered in both spellings, and the literals are written out here on purpose:
+  // asserting against the exported constant would let a wrong constant cancel itself out
   assert.deepEqual(sortTopicsByRecency([
     { key: 'INBOX', label: 'inbox', lastModifiedMs: 10_000 },
-    { key: PENDING_TOPIC_KEY, label: '…', lastModifiedMs: 10_000 },
+    { key: 'topic:@@naming', label: '…', lastModifiedMs: 10_000 },
+    { key: 'TOPIC:@@naming', label: '…', lastModifiedMs: 9_000 },
     { key: 'TOPIC:real', label: 'real', lastModifiedMs: 1 },
   ], {}, 8).map(t => t.key), ['TOPIC:real']);
 
@@ -481,4 +484,309 @@ test('Renderer topic writes go through the bridge and never fall back to a whole
 
   // and no code path keeps a stale whole-map snapshot around to write back later
   assert.equal(/topicOverrides:\s*next\b/.test(widgetSrc), false);
+});
+
+// Regression guard for the bug widget fixed in 42a1850: the resolver rewrites an override key to the
+// upper-case TOPIC: prefix, so a lower-case placeholder constant silently broke inline naming (no
+// input box ever mounted) and let the ghost topic into the move list. Both spellings are asserted
+// against literals here instead of against the constant alone.
+test('Placeholder topic key matches what the resolver produces in both spellings', () => {
+  const probe = [{ id: 'c-p', title: 'plain chat', statusGroup: 'idle', isUnread: false, updatedAtMs: 1, projectKey: 'p-x' }];
+  const scoped = topicApi.assignRequirements(probe, {
+    topicOverrides: { 'c-p': { key: 'topic:@@naming', label: '…' } },
+    explicitTopicsOnly: true,
+  });
+  assert.equal(scoped[0].reqKey, 'TOPIC:@@naming');
+  assert.equal(scoped[0].reqKey, PENDING_TOPIC_KEY);
+  assert.equal(topicApi.isPendingTopicKey('topic:@@naming'), true);
+  assert.equal(topicApi.isPendingTopicKey('TOPIC:@@naming'), true);
+  assert.equal(topicApi.isPendingTopicKey('TOPIC:@@naming '), false);
+  assert.equal(topicApi.isPendingTopicKey('TOPIC:real'), false);
+  assert.equal(topicApi.isPendingTopicKey(''), false);
+
+  // the header the render layer gates the inline input on has to carry the constant verbatim
+  const items = topicApi.buildVirtualItemsForDims(probe, ['status', 'topic'], {
+    nowMs: 1_800_000_000_000,
+    topicOverrides: { 'c-p': { key: 'topic:@@naming', label: '…' } },
+  });
+  const ghost = items.find(x => x._agyKind === 'req-header');
+  assert.ok(ghost);
+  assert.equal(ghost._agyTopicKey, PENDING_TOPIC_KEY);
+  assert.equal(items.some(x => x._agyKind === 'req-header' && x.label === '…'), true);
+
+  // ... while a committed topic is offered normally
+  assert.deepEqual(buildTopicMenuItems({
+    topics: [{ key: 'topic:@@naming', label: '…', lastModifiedMs: 5 }, { key: 'TOPIC:real', label: 'real', lastModifiedMs: 1 }],
+    groupIdleAtMs: {},
+  }).items.map(t => t.key), ['TOPIC:real']);
+});
+
+// The seam the pure-function suite could not reach: proving the entries are actually attached to the
+// menu node, in a stable position, exactly once, and without the "open without a tracked target"
+// fallback. Without this a whole-map of correct logic can still render nothing at all.
+test('Row context menu attaches the injected topic entries to the DOM tree', async () => {
+  const widgetMount = require('../compat/sidebar-widget.cjs');
+  const orig = {
+    window: globalThis.window,
+    document: globalThis.document,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    observer: globalThis.MutationObserver,
+    raf: globalThis.requestAnimationFrame,
+    interval: globalThis.setInterval,
+    clear: globalThis.clearInterval,
+    warn: console.warn,
+  };
+  const warns = [];
+  const patches = [];
+  let moCallback = null;
+  class FakeEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      Object.assign(this, init);
+    }
+    preventDefault() {}
+    stopPropagation() {}
+  }
+
+  const matches = (node, selector) => selector.split(',').map(part => part.trim()).some(part => {
+    const attrs = [...part.matchAll(/\[([a-z-]+)="([^"]+)"\]/g)];
+    if (!attrs.length) return false;
+    return attrs.every(m => String(node.getAttribute(m[1]) ?? node[m[1]] ?? '') === m[2]);
+  });
+  const mkNode = (tag, attrs = {}) => {
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      children: [],
+      parentNode: null,
+      get parentElement() { return this.parentNode; },
+      attrs: { ...attrs },
+      style: {},
+      id: attrs.id || '',
+      textContent: attrs.text || '',
+      listeners: new Map(),
+      classList: { add() {}, remove() {}, contains: () => false },
+      setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      appendChild(c) {
+        c.parentNode = this;
+        this.children.push(c);
+        return c;
+      },
+      insertBefore(c, ref) {
+        c.parentNode = this;
+        const at = ref ? this.children.indexOf(ref) : -1;
+        this.children.splice(at < 0 ? this.children.length : at, 0, c);
+        return c;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const i = this.parentNode.children.indexOf(this);
+        if (i >= 0) this.parentNode.children.splice(i, 1);
+        this.parentNode = null;
+      },
+      addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(fn); },
+      removeEventListener() {},
+      contains(other) {
+        if (other === this) return true;
+        return this.children.some(c => c.contains?.(other));
+      },
+      closest(selector) {
+        let cur = this;
+        while (cur) {
+          if (matches(cur, selector)) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelectorAll(selector) {
+        const out = [];
+        const walk = n => { for (const c of n.children) { if (matches(c, selector)) out.push(c); walk(c); } };
+        walk(this);
+        return out;
+      },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
+      getBoundingClientRect: () => ({ x: 10, y: 10, left: 10, top: 10, right: 120, bottom: 40, width: 110, height: 30 }),
+    };
+    return node;
+  };
+
+  const row = mkNode('div', { 'data-testid': 'conversation-row-sidebar', 'data-cascade-id': 'conv-ctx-1' });
+  const kebab = mkNode('button', { 'data-testid': 'conversation-kebab' });
+  row.appendChild(kebab);
+
+  const menu = mkNode('div', { role: 'menu' });
+  const nativeOrder = [
+    'conversation-rename-menu-item', 'conversation-pin-menu-item', 'conversation-mark-read-menu-item',
+    'conversation-copy-submenu', 'conversation-split-submenu', 'conversation-archive-menu-item', 'conversation-delete-menu-item',
+  ];
+  for (const testid of nativeOrder) menu.appendChild(mkNode('div', { role: 'menuitem', 'data-testid': testid }));
+
+  const listEl = mkNode('div', { 'data-testid': 'conversation-list-sidebar' });
+  listEl.__reactFiber$ctx = {
+    type: () => ({ $$typeof: Symbol.for('react.element'), type: 'div', props: {} }),
+    memoizedProps: { surface: 'sidebar', items: [], subtitleContext: { setting: 'on', groupBy: 'status' } },
+    return: null,
+  };
+  const varsHost = mkNode('div', { class: 'agy-layout-vars' });
+  const body = mkNode('body');
+  body.appendChild(row);
+  body.appendChild(menu);
+  body.appendChild(listEl);
+  body.appendChild(varsHost);
+
+  const doc = {
+    body,
+    head: mkNode('head'),
+    documentElement: mkNode('html'),
+    createElement: tag => mkNode(tag),
+    createElementNS: (_ns, tag) => mkNode(tag),
+    getElementById: id => [varsHost, listEl, menu].find(n => n.id === id) || (id === 'agy-project-sidebar-style' ? null : null),
+    querySelector: sel => body.querySelector(sel),
+    querySelectorAll: sel => body.querySelectorAll(sel),
+    addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+  };
+
+  const win = {
+    location: { pathname: '/c/conv-ctx-1', href: 'http://127.0.0.1:63280/c/conv-ctx-1' },
+    innerWidth: 1200,
+    innerHeight: 800,
+    handlers: new Map(),
+    addEventListener(type, fn, capture) { if (!this.handlers.has(type)) this.handlers.set(type, new Set()); this.handlers.get(type).add(fn); },
+    removeEventListener(type, fn) { this.handlers.get(type)?.delete(fn); },
+    emit(type, event) { for (const fn of this.handlers.get(type) || []) fn(event); },
+    dispatchEvent() {},
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    requestAnimationFrame: cb => { cb(); return 1; },
+    __agyProjectSidebarHost: {
+      getTree: async () => ({
+        projects: [{ id: 'p1', name: 'Alpha' }],
+        conversations: [
+          { id: 'conv-ctx-1', title: '1116 | 功能 | COC-9 ctx case', statusGroup: 'idle', isUnread: false, updatedAtMs: Date.now(), projectKey: 'p1' },
+          { id: 'conv-ctx-2', title: '1116 | 设计 | COC-9 sibling', statusGroup: 'idle', isUnread: false, updatedAtMs: Date.now() - 60_000, projectKey: 'p1' },
+        ],
+        preferences: {
+          groupByDimensions: ['status', 'topic'],
+          inboxEnabled: true,
+          collapsedGroupKeys: [],
+          topicOverrides: { 'conv-ctx-2': { key: 'TOPIC:已有话题', label: '已有话题' } },
+          groupIdleAtMs: {},
+          language: 'zh-CN',
+        },
+      }),
+      setPreferences: async patch => patch,
+      patchTopics: async input => { patches.push(input); return {}; },
+    },
+  };
+  win.window = win;
+  win.top = win;
+
+  globalThis.KeyboardEvent = FakeEvent;
+  globalThis.MouseEvent = FakeEvent;
+  globalThis.window = win;
+  globalThis.document = doc;
+  globalThis.MutationObserver = class { constructor(cb) { moCallback = cb; } observe() {} disconnect() {} };
+  globalThis.requestAnimationFrame = cb => { cb(); return 1; };
+  globalThis.setInterval = () => 1;
+  globalThis.clearInterval = () => {};
+  console.warn = (...args) => { warns.push(args.join(' ')); };
+
+  try {
+    // convergence is polled through observable state instead of a fixed sleep, so the case cannot
+    // flake on a slow machine and still fails loudly when the sync wiring is missing
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const ctxNodes = () => menu.querySelectorAll('[data-agy-ctx="true"]');
+
+    widgetMount({ updateConversationAnnotations: () => ({}) });
+    for (let i = 0; i < 8 && !win.__agyProjectSidebarDiag?.().bridgeAvailable; i += 1) await tick();
+    assert.equal(win.__agyProjectSidebarDiag().bridgeAvailable, true, 'renderer bridge never came up');
+
+    // the initial mount sync legitimately warns (no row menu has been opened yet); only a warn after
+    // the menu was opened with a known target would mean the tracking path is broken
+    const warnsBefore = warns.length;
+    // the mount-time sync legitimately runs before any row menu exists; only what happens after the
+    // menu was opened with a known target is a defect signal
+    const mountDiag = win.__agyProjectSidebarDiag();
+    win.emit('pointerdown', { target: kebab });
+    moCallback?.();
+    for (let i = 0; i < 8 && ctxNodes().length < 2; i += 1) {
+      await tick();
+      moCallback?.();
+    }
+
+    const diagAfterOpen = win.__agyProjectSidebarDiag();
+    assert.equal(diagAfterOpen.contextConvId, 'conv-ctx-1');
+    assert.equal(diagAfterOpen.bridgeAvailable, true);
+    assert.equal(diagAfterOpen.lastError ?? null, null);
+    assert.equal(diagAfterOpen.menusSeen > mountDiag.menusSeen, true, `menu open was never observed: ${JSON.stringify(diagAfterOpen)}`);
+    assert.equal(
+      diagAfterOpen.skippedNoTarget,
+      mountDiag.skippedNoTarget,
+      `sync skipped a tracked target: ${JSON.stringify({ mountDiag, diagAfterOpen })}`,
+    );
+
+    const injected = ctxNodes();
+    const ids = injected.map(n => n.getAttribute('data-testid'));
+    // unified gate (verifier #233): at least one entry always, and the move submenu additionally
+    // appears because this harness seeded an existing topic override
+    assert.equal(injected.length >= 2, true, `injected=${injected.length} (${ids.join(',')}); warns=${warns.join(' | ') || 'none'}`);
+    assert.equal(ids.includes('conversation-new-topic-menu-item'), true);
+    assert.equal(ids.includes('conversation-move-topic-submenu'), true);
+
+    const slots = menu.children.map(n => n.getAttribute('data-testid'));
+    assert.equal(slots.indexOf('conversation-new-topic-menu-item') < slots.indexOf('conversation-copy-submenu'), true);
+
+    // re-entrant syncs must not stack a second copy of anything
+    moCallback?.();
+    win.emit('pointerdown', { target: kebab });
+    moCallback?.();
+    await tick();
+    assert.deepEqual(
+      ctxNodes().map(n => n.getAttribute('data-testid')).sort(),
+      ids.slice().sort(),
+    );
+    // the tracked-target fallback must not fire once the row is known
+    assert.equal(
+      warns.slice(warnsBefore).filter(w => /without a tracked conversation target/.test(w)).length,
+      0,
+      `unexpected warns: ${warns.slice(warnsBefore).join(' | ')}`,
+    );
+
+    // activating "new topic and assign" enters the naming phase without touching the store (D28)
+    const newTopicItem = menu.querySelector('[data-testid="conversation-new-topic-menu-item"]');
+    for (const fn of newTopicItem.listeners.get('click') || []) fn({ preventDefault() {}, stopPropagation() {} });
+    assert.equal(win.__agyProjectSidebarDiag().topicNamingPhase, 'naming');
+    assert.deepEqual(patches, []);
+
+    // disposal must remove every injected node and drop the diagnostic hook
+    win.__agyProjectSidebarDispose();
+    assert.equal(ctxNodes().length, 0);
+    assert.equal(win.__agyProjectSidebarDiag, undefined);
+  } finally {
+    globalThis.window?.__agyProjectSidebarDispose?.();
+    globalThis.window = orig.window;
+    // a widget callback can still be in flight here; keep a harmless document so late cleanup cannot
+    // crash the runner, while all real assertions above already ran against the harness document
+    globalThis.document = orig.document ?? {
+      body: null,
+      head: null,
+      documentElement: null,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {},
+      createElement: () => null,
+      createElementNS: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+    };
+    globalThis.KeyboardEvent = orig.KeyboardEvent ?? FakeEvent;
+    globalThis.MouseEvent = orig.MouseEvent ?? FakeEvent;
+    globalThis.MutationObserver = orig.observer;
+    globalThis.requestAnimationFrame = orig.raf;
+    globalThis.setInterval = orig.interval;
+    globalThis.clearInterval = orig.clear;
+    console.warn = orig.warn;
+  }
 });
