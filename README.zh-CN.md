@@ -180,18 +180,20 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 
 ## 安装与管理
 
+选一个固定的检出目录，并且始终从那个目录里跑 `manage.py`：`install` 拷的是脚本自身所在的那棵树，旧检出就会装出旧代码。
+
 ```bash
-git clone https://github.com/wycocoyu/agy-project-sidebar.git /Users/mac/Code/agy-project-sidebar
-python3 /Users/mac/Code/agy-project-sidebar/manage.py install
+git clone https://github.com/wycocoyu/agy-project-sidebar.git ~/Code/agy-project-sidebar
+python3 ~/Code/agy-project-sidebar/manage.py install
 ```
 
 随时管理生命周期：
 
 ```bash
-python3 /Users/mac/Code/agy-project-sidebar/manage.py status
-python3 /Users/mac/Code/agy-project-sidebar/manage.py disable
-python3 /Users/mac/Code/agy-project-sidebar/manage.py enable
-python3 /Users/mac/Code/agy-project-sidebar/manage.py uninstall
+python3 ~/Code/agy-project-sidebar/manage.py status
+python3 ~/Code/agy-project-sidebar/manage.py disable
+python3 ~/Code/agy-project-sidebar/manage.py enable
+python3 ~/Code/agy-project-sidebar/manage.py uninstall
 ```
 
 ## 运行测试
