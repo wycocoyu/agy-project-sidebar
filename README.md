@@ -140,6 +140,9 @@ plugin does not rebuild an Inbox. It adds these actions to the native list:
 
 - Topic keys written for a named topic use the `TOPIC:<name>` form
 
+- `req:` inside `collapsedGroupKeys` is an opaque persisted path prefix, not a
+  user-visible name, and is deliberately untouched by the Topic rename
+
 > [!WARNING]
 > Open TODO owned by the code branches, not fixed by this README: on the baseline
 > `compat/sidebar-widget.cjs` queries only `group-by-option-*` and never

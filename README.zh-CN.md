@@ -121,6 +121,9 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 
 - 命名话题写入的 topic key 形如 `TOPIC:<name>`
 
+- `collapsedGroupKeys` 里的 `req:` 是不透明持久化路径前缀，不对外可见，
+  本次 Topic 改名刻意不动它
+
 > [!WARNING]
 > 交回代码负责人的 TODO，本 README 不擅自改码：基线 `compat/sidebar-widget.cjs`
 > 仍只查 `group-by-option-*`，没有 `customize-group-by-option-*` 兜底，注入锚点也仍是
