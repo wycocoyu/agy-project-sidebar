@@ -150,6 +150,8 @@ entries sit inside the native menu. The four injected nodes are
 - `Enter` commits; `Esc` restores whatever topic the row had before, so a standalone row
   stays standalone and a row already in a topic goes back to it
 
+- Cancelling also puts the earlier `Group By` selection back; committing keeps `Topics` in it
+
 - A name that matches an existing topic assigns to it rather than creating a duplicate
 
 **Deliberate boundaries**
@@ -164,6 +166,9 @@ entries sit inside the native menu. The four injected nodes are
 
 - Nothing is written while the inline field is open: the pending name lives in memory only,
   so closing, crashing or reloading mid-naming cannot leave a half-made topic on disk
+
+- If the Sidecar write bridge is missing, the action is refused with a
+  `Topic write unavailable` toast rather than rewriting the whole topic map
 
 - Moving a row changes group membership, which is the input to sticky status: the moved
   conversation then follows the target group's section behaviour
