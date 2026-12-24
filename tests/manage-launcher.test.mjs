@@ -7,12 +7,13 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
+const MANAGE = join(REPO, 'manage.py');
 const OURS_ID = 'io.github.wycocoyu.agy-project-sidebar.launcher';
 const LINUX_MARKER = 'X-Agy-Project-Sidebar-Launcher=true';
 const FAKE_PID = 4191234;
 
 const DRIVER = `
-import io, json, os, plistlib, signal, sys, time
+import io, json, os, plistlib, signal, sys, tempfile, time
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -338,6 +339,41 @@ def case_launch_spawns_after_clean_quit():
           'executable': str(HOST_EXE)})
 
 
+def case_hint_contracts():
+    root = Path(tempfile.mkdtemp(prefix='agy-ps-prof-'))
+    scenarios = {
+        'absent': None,
+        'garbage': 'not-a-port',
+        'negative': '-1',
+        'unreadable': None,
+    }
+    out = {'cases': {}, 'ready_hint': None, 'unknown_hint': None, 'launcher_first': None}
+    for name, payload in scenarios.items():
+        prof = root / name
+        prof.mkdir(parents=True, exist_ok=True)
+        port_file = prof / manage.DEBUG_PORT_FILENAME
+        if name == 'unreadable':
+            port_file.mkdir()
+        elif payload is not None:
+            port_file.write_text(payload, encoding='utf-8')
+        os.environ[manage.HOST_PROFILE_ENV] = str(prof)
+        state = manage.debug_port_state()
+        reason = state['reason']
+        out['cases'][name] = {
+            'reason': reason,
+            'hint': manage.debug_port_hint(state, {'installed': False}, []),
+        }
+    os.environ.pop(manage.HOST_PROFILE_ENV, None)
+    out['ready_hint'] = manage.debug_port_hint(
+        {'reason': 'ready', 'port': 9222, 'available': True}, {'installed': False}, [])
+    out['unknown_hint'] = manage.debug_port_hint(
+        {'reason': 'brand-new-reason', 'port': None, 'available': False}, {'installed': False}, [])
+    out['launcher_first'] = manage.debug_port_hint(
+        {'reason': 'missing-debug-port', 'port': None, 'available': False},
+        {'installed': True, 'path': '/tmp/Antigravity (Debug).app'}, [])
+    emit(out)
+
+
 CASES = {
     'owns': case_owns,
     'refuse': case_refuse,
@@ -350,6 +386,7 @@ CASES = {
     'launch_dry_relaunch': case_launch_dry_relaunch,
     'launch_timeout_no_spawn': case_launch_timeout_no_spawn,
     'launch_spawns_after_clean_quit': case_launch_spawns_after_clean_quit,
+    'hint_contracts': case_hint_contracts,
 }
 
 CASES[sys.argv[1]]()
@@ -541,4 +578,46 @@ test('launch --relaunch spawns exactly once after every host pid has exited', ()
   assert.equal(res.popen_calls[0].options.start_new_session, true, 'the spawned host must be detached');
   assert.ok(!res.popen_calls[0].options.env_keys.includes('ELECTRON_RUN_AS_NODE'),
     'ELECTRON_RUN_AS_NODE must be stripped from the spawned host environment');
+});
+
+test('launch CLI offers no escape hatch that skips the exit wait', () => {
+  const launchHelp = spawnSync(resolvePython(), [MANAGE, 'launch', '--help'], { encoding: 'utf8' });
+  assert.equal(launchHelp.status, 0, `launch --help exited ${launchHelp.status}: ${launchHelp.stderr}`);
+  const text = launchHelp.stdout;
+
+  assert.ok(text.includes('--relaunch'), 'the explicit opt-in to quitting must stay named');
+  assert.ok(text.includes('--restart'), 'the --restart alias must stay, renaming it breaks documented CLI');
+  assert.ok(text.includes('--dry-run'), 'the no-touch preview must stay named');
+  assert.ok(text.includes('--workspace'), 'the workspace argument must stay named');
+
+  assert.ok(!text.includes('--force'), '--force would bypass quit_and_wait and relaunch a host in use');
+  assert.ok(!text.includes('--yes'), '--yes would let scripts skip the exit wait');
+
+  const topHelp = spawnSync(resolvePython(), [MANAGE, '--help'], { encoding: 'utf8' });
+  assert.equal(topHelp.status, 0, `--help exited ${topHelp.status}: ${topHelp.stderr}`);
+  assert.ok(!topHelp.stdout.includes('--force'), 'no top-level escape hatch either');
+});
+
+test('every debug port diagnosis the tool can produce yields actionable text', () => {
+  const res = runCase('hint_contracts');
+  const reasons = Object.values(res.cases).map((entry) => entry.reason);
+
+  assert.ok(new Set(reasons).size >= 2, `expected distinct reasons, got ${JSON.stringify(reasons)}`);
+  assert.ok(!reasons.includes('ready'), 'no scenario here should report a healthy port');
+  for (const [name, entry] of Object.entries(res.cases)) {
+    assert.ok(typeof entry.hint === 'string' && entry.hint.length > 0,
+      `reason ${entry.reason} (${name}) produced no fix guidance`);
+    assert.ok(entry.hint.startsWith(entry.reason),
+      `hint for ${entry.reason} must name the reason so status is greppable, got: ${entry.hint}`);
+    assert.ok(entry.hint.includes('manage.py'), `hint for ${entry.reason} must cite the repair command`);
+  }
+
+  assert.equal(res.ready_hint, '', 'a working debug port must produce no fix hint at all');
+  assert.ok(res.unknown_hint.startsWith('brand-new-reason'),
+    'an unrecognised reason must still be reported, not silently dropped');
+  assert.ok(res.launcher_first.includes("open '"), 'the installed launcher must be offered');
+  assert.ok(res.launcher_first.indexOf("open '") < res.launcher_first.indexOf('launch --relaunch'),
+    'with the launcher installed it must be the first suggestion, ahead of a host relaunch');
+  assert.ok(!res.cases.absent.hint.includes("open '"),
+    'without the launcher installed no open command may be suggested, so the ordering claim is not vacuous');
 });
