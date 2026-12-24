@@ -107,8 +107,8 @@ sections on their own.
   so no cross-section stickiness applies there.
 
 - The per-row `Done · held` badge is visible once the group tail is expanded
-  (`▸ Show {n} read idle`); while collapsed, the group header carries the
-  `Group held` marker instead.
+  (`▸ Show {n} read idle`); while collapsed, the group header states the held count
+  instead (`{n} done · held`).
 
 ## Inbox Actions on Top of Native
 
