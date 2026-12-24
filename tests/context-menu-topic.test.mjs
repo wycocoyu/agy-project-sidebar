@@ -9,6 +9,16 @@ import { RuntimeUi } from '../compat/runtime-ui.mjs';
 
 const require = createRequire(import.meta.url);
 
+const topicApi = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+const {
+  buildTopicMenuItems,
+  resolveTopicSlug,
+  sortTopicsByRecency,
+  transitionTopicNaming,
+  topicEffectToPatch,
+  PENDING_TOPIC_KEY,
+} = topicApi;
+
 // Round 2 criterion 7: a context-menu move changes Topic group membership, which is the easiest way
 // to break the group-level stickiness shipped in PR #22. These cases drive the real clustering and
 // anchor functions, so they hold regardless of which UI entry point wrote topicOverrides.
@@ -308,4 +318,123 @@ test('topicPatch requests reach patchTopicOverrides and never the whole-map pref
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Criterion 1 and 2: the injected entries follow the native testid family, and each visibility rule
+// (D22/D23/D24) is decided inside the pure builder rather than in the render layer.
+test('Topic context menu keeps the native testid family and the agreed visibility rules', () => {
+  const widgetSrc = readFileSync(new URL('../compat/sidebar-widget.cjs', import.meta.url), 'utf8');
+
+  // naming family is a DOM constant contract with no runtime seam, so it is checked verbatim
+  const family = {
+    CTX_NEW_TOPIC_TESTID: 'conversation-new-topic-menu-item',
+    CTX_MOVE_TOPIC_TESTID: 'conversation-move-topic-submenu',
+    CTX_REMOVE_TOPIC_TESTID: 'conversation-remove-topic-menu-item',
+    CTX_MOVE_MORE_TESTID: 'conversation-move-topic-more-menu-item',
+  };
+  for (const [name, value] of Object.entries(family)) {
+    assert.equal(widgetSrc.includes(`const ${name} = '${value}';`), true, `${name} left the conversation-<action>-menu-item family`);
+  }
+  assert.equal(/const CTX_[A-Z_]* = '(?!conversation-)/.test(widgetSrc), false);
+
+  const topic = (n, ms) => ({ key: `TOPIC:${n}`, label: n, lastModifiedMs: ms });
+  const many = Array.from({ length: 9 }, (_, i) => topic(`t${i}`, (i + 1) * 1000));
+
+  // no topic at all: only "new topic" is offered, and there is nothing to move into
+  const empty = buildTopicMenuItems({ topics: [], groupIdleAtMs: {}, hasTopicOverride: true });
+  assert.deepEqual(empty.items, []);
+  assert.equal(empty.showNewTopic, true);
+  assert.equal(empty.showMoveSubmenu, false);
+  assert.equal(empty.showMore, false);
+  assert.equal(empty.showRemove, true);
+
+  // exactly the cap: eight rows and no overflow entry
+  const atCap = buildTopicMenuItems({ topics: many.slice(0, 8), groupIdleAtMs: {} });
+  assert.equal(atCap.items.length, 8);
+  assert.equal(atCap.showMore, false);
+  assert.equal(atCap.showMoveSubmenu, true);
+
+  // one over the cap: still eight rows, plus the overflow entry
+  const overCap = buildTopicMenuItems({ topics: many, groupIdleAtMs: {} });
+  assert.equal(overCap.items.length, 8);
+  assert.equal(overCap.showMore, true);
+
+  // every row testid is derivable from its topic key, so the menu and the DOM agree by construction
+  for (const item of overCap.items) {
+    assert.equal(item.testid, `conversation-move-topic-item-${resolveTopicSlug(item.key)}`);
+    assert.match(item.testid, /^conversation-move-topic-item-[a-z0-9]+(-[a-z0-9]+)*-[a-z0-9]+$/);
+  }
+  assert.notEqual(resolveTopicSlug('TOPIC:侧边栏话题甲'), resolveTopicSlug('TOPIC:侧边栏话题乙'));
+  assert.equal(resolveTopicSlug('TOPIC:AGY侧边栏重构'), resolveTopicSlug('TOPIC:AGY侧边栏重构'));
+  assert.equal(resolveTopicSlug(''), '');
+
+  // recency ranks by the fresher of the conversation timestamp and the group idle anchor
+  const ranked = sortTopicsByRecency([topic('stale', 100), topic('held', 50)], { 'TOPIC:held': 900 }, 8);
+  assert.deepEqual(ranked.map(t => t.key), ['TOPIC:held', 'TOPIC:stale']);
+
+  // INBOX and the naming placeholder are never offered as move targets
+  assert.deepEqual(sortTopicsByRecency([
+    { key: 'INBOX', label: 'inbox', lastModifiedMs: 10_000 },
+    { key: PENDING_TOPIC_KEY, label: '…', lastModifiedMs: 10_000 },
+    { key: 'TOPIC:real', label: 'real', lastModifiedMs: 1 },
+  ], {}, 8).map(t => t.key), ['TOPIC:real']);
+
+  // D24: "remove from topic" keys off the persisted override, not off the mere existence of topics
+  assert.equal(buildTopicMenuItems({ topics: [topic('a', 1)], groupIdleAtMs: {}, hasTopicOverride: false }).showRemove, false);  assert.equal(buildTopicMenuItems({ topics: [topic('a', 1)], groupIdleAtMs: {} }).showRemove, false);
+
+  assert.equal(buildTopicMenuItems({ topics: [topic('a', 1)], groupIdleAtMs: {}, hasTopicOverride: true, alreadyUnassigned: true }).showRemove, false);
+});
+
+// Criterion 5 plus the D28 gate: the inline naming flow is a state machine, and no state of it may put
+// the placeholder topic on disk — provisional and revert both translate into an empty patch.
+test('Inline topic naming never persists the placeholder and only commits a real topic key', () => {
+  const entered = transitionTopicNaming(null, { type: 'enter', convId: 'c-1', previousEntry: { key: 'TOPIC:old', label: 'old' } });
+  assert.equal(entered.state.phase, 'naming');
+  assert.equal(entered.effect.type, 'provisional');
+  assert.deepEqual(topicEffectToPatch(entered.effect), { updates: {}, remove: [] });
+  assert.deepEqual(transitionTopicNaming(null, { type: 'enter', convId: '' }), { state: null, effect: null });
+
+  const drafted = transitionTopicNaming(entered.state, { type: 'draft', value: '  两个   空格  ' });
+  assert.equal(drafted.state.draft, '两个 空格');
+  assert.equal(drafted.effect, null);
+
+  const blankState = { ...entered.state, draft: '   ' };
+  const blank = transitionTopicNaming(blankState, { type: 'commit', topics: [] });
+  assert.equal(blank.state, blankState);
+  assert.equal(blank.effect, null);
+
+  const reserved = transitionTopicNaming({ ...entered.state, draft: 'inbox' }, { type: 'commit', topics: [] });
+  assert.equal(reserved.effect, null);
+
+  const created = transitionTopicNaming(drafted.state, { type: 'commit', topics: [{ key: 'TOPIC:other', label: 'Other' }] });
+  assert.equal(created.state, null);
+  assert.deepEqual(topicEffectToPatch(created.effect), { updates: { 'c-1': { key: 'TOPIC:两个 空格', label: '两个 空格' } }, remove: [] });
+  assert.equal(created.effect.merged, false);
+
+  const merged = transitionTopicNaming({ ...entered.state, draft: 'AGY侧边栏重构' }, {
+    type: 'commit',
+    topics: [{ key: 'TOPIC:agy侧边栏重构', label: 'AGY侧边栏重构' }],
+  });
+  assert.equal(merged.effect.merged, true);
+  assert.equal(merged.effect.key, 'TOPIC:agy侧边栏重构');
+
+  const cancelled = transitionTopicNaming(entered.state, { type: 'cancel' });
+  assert.equal(cancelled.state, null);
+  assert.deepEqual(topicEffectToPatch(cancelled.effect), { updates: {}, remove: [] });
+
+  // unassign and undo reach the delete path instead of an empty-object override
+  assert.deepEqual(topicEffectToPatch({ type: 'unassign', convId: 'c-9' }), { updates: {}, remove: ['c-9'] });
+  assert.deepEqual(topicEffectToPatch({ type: 'restore', convId: 'c-9', entry: { key: 'TOPIC:back', label: 'back' } }), {
+    updates: { 'c-9': { key: 'TOPIC:back', label: 'back' } },
+    remove: [],
+  });
+  assert.deepEqual(topicEffectToPatch({ type: 'restore', convId: 'c-9' }), { updates: {}, remove: ['c-9'] });
+  assert.equal(topicEffectToPatch({ type: 'assign' }), null);
+  assert.equal(topicEffectToPatch({ type: 'bogus', convId: 'c-1' }), null);
+
+  // the reserved inbox word is refused, and any other accepted name is stored under the TOPIC: prefix
+  assert.equal(transitionTopicNaming({ ...entered.state, draft: 'INBOX' }, { type: 'commit', topics: [] }).effect, null);
+  const prefixed = transitionTopicNaming({ ...entered.state, draft: 'TOPIC:已存在前缀' }, { type: 'commit', topics: [] });
+  assert.equal(prefixed.effect.key, 'TOPIC:TOPIC:已存在前缀');
+  assert.equal(prefixed.effect.key === PENDING_TOPIC_KEY, false);
 });
