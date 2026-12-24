@@ -2,7 +2,7 @@
   "name": "agy-project-sidebar",
   "displayName": "AGY Project Sidebar",
   "version": "0.3.0",
-  "description": "Adds a Topics dimension with ordered multi-select Group By, right-click topic assignment, group-level sticky status, and Inbox actions to Antigravity's native menus, with zero extra sidebar chrome and zero app-bundle edits.",
+  "description": "Adds a Topics dimension with ordered multi-select Group By, right-click topic assignment, group-level sticky status, and Inbox actions to Antigravity's native menus, with no extra side rail and zero app-bundle edits.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "wycocoyu",

@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-面向 Antigravity 官方 `Display Options -> Group By` 菜单与会话行右键菜单的零额外控件
+面向 Antigravity 官方 `Display Options -> Group By` 菜单与会话行右键菜单、不另起侧栏的
 **多选组合分组 + 话题（Topics）** 扩展插件，基于
 **AGY 原生 Sidecar（`restart_policy: "always"`）+ 本机回环 CDP 运行时注入**（`DevToolsActivePort`）实现。
 
@@ -51,7 +51,7 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 
 ## 核心能力
 
-- **界面零额外控件**：不添加任何自建顶栏、搜索框或悬浮胶囊，平时 100% 保持官方原生外观。
+- **不另起侧栏**：不改写也不接管原生会话列表。插件只在头部加两个用应用自带样式渲染的按钮（话题 / 收件箱视图切换、在侧栏中定位），其余动作都在原生行内控件与右键菜单里，没有自建面板、搜索框或第二条侧栏。
 
 - **官方 `Display Options -> Group By` 多选组合**：向原生 `Group By`
   子菜单（原生只有 `Project / Status / None`）追加 `话题（Topics）`
@@ -74,8 +74,9 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
   `skills/agy-sidebar-grouping` 及只读预检脚本，让 AGY Agent
   能检索历史会话、校验跨项目前缀 token（`COC-4` 与 `Issue 4`），并把相关会话归成一个话题。
 
-- **零第三方依赖**：直接跑在 Antigravity Helper 内置 Node v24（`node:sqlite`、全局
-  `WebSocket`）+ Python 3 标准库上。
+- **零 npm 依赖**：sidecar 只跑在 Antigravity Helper 内置 Node v24（`node:sqlite`、全局
+  `WebSocket`）与 Python 3 标准库上。面板绑的是 Antigravity 自带的 `SidecarApp` SDK——宿主
+  模块能解析到就直接用，解析不到就从已安装的 agent 二进制里抽出来缓存复用。
 
 ## 组级粘性状态
 
