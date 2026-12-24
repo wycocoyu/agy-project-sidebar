@@ -197,6 +197,19 @@ python3 ./manage.py enable
 python3 ./manage.py uninstall
 ```
 
+### 读装机输出
+
+`install` 打的是 JSON，几个字段值得看一眼：
+
+- `source.dir` 与 `source.head`：拷的是哪棵树、哪个提交——更新看似生效实则无变化时，先看这里
+
+- `status: installed` 且 `copied: 6`：检出完整，并与 `origin/main` 对得上
+
+- `status: installed-unverified-source`：这份检出无法与已发布历史比对，`source.reason` 会是
+  `not-a-git-checkout` 或 `missing-origin-main`，同时 stderr 多一行告警
+
+- `copied: 0` 且 `selfCopySkipped` 列满：你拿安装副本那份脚本装它自己，什么都没拷，改回仓内目录重跑
+
 ## 运行测试
 
 ```bash
