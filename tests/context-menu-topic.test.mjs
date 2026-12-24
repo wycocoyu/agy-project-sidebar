@@ -720,11 +720,19 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
     assert.equal(diagAfterOpen.bridgeAvailable, true);
     assert.equal(diagAfterOpen.lastError ?? null, null);
     assert.equal(diagAfterOpen.menusSeen > mountDiag.menusSeen, true, `menu open was never observed: ${JSON.stringify(diagAfterOpen)}`);
-    assert.equal(
-      diagAfterOpen.skippedNoTarget,
-      mountDiag.skippedNoTarget,
-      `sync skipped a tracked target: ${JSON.stringify({ mountDiag, diagAfterOpen })}`,
-    );
+
+    // passes counts sync runs while nodes counts attached entries. This block requires the nodes
+    // sample to run AFTER the showMoveSubmenu branch (widget 0d1c5a1): moving that sample back above
+    // the branch makes `after.nodes === before.nodes` hold vacuously on the first pass (dom=2, diag=1),
+    // so these assertions are the order guard, not a snapshot of the current layout.
+    const diagBeforeExtra = win.__agyProjectSidebarDiag();
+    moCallback?.();
+    await tick();
+    const diagAfterExtra = win.__agyProjectSidebarDiag();
+    assert.equal(diagAfterExtra.passes, diagBeforeExtra.passes + 1, `passes must advance one per sync: ${JSON.stringify({ diagBeforeExtra, diagAfterExtra })}`);
+    assert.equal(diagAfterExtra.nodes, diagBeforeExtra.nodes, `nodes moved on a no-op sync, so it is not the entry count: ${JSON.stringify({ diagBeforeExtra, diagAfterExtra })}`);
+    assert.equal(diagAfterExtra.nodes, ctxNodes().length, `diag.nodes must equal the DOM entry count: ${JSON.stringify(diagAfterExtra)}`);
+    assert.equal(diagAfterExtra.injected, diagAfterExtra.nodes, `legacy injected alias must report nodes, not passes: ${JSON.stringify(diagAfterExtra)}`);
 
     const injected = ctxNodes();
     const ids = injected.map(n => n.getAttribute('data-testid'));
@@ -746,11 +754,46 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
       ctxNodes().map(n => n.getAttribute('data-testid')).sort(),
       ids.slice().sort(),
     );
-    // the tracked-target fallback must not fire once the row is known
+    // remount against a conversation set without any topic override: the conditional entry must be
+    // reclaimed and nodes must drop to the single unconditional entry (not stay pinned at 2)
+    win.__agyProjectSidebarDispose();
+    assert.equal(ctxNodes().length, 0, 'dispose must detach every injected entry');
+    assert.equal(win.__agyProjectSidebarDiag, undefined, 'dispose must drop the diagnostic hook');
+    win.__agyProjectSidebarHost.getTree = async () => ({
+      projects: [{ id: 'p1', name: 'Alpha' }],
+      conversations: [
+        { id: 'conv-ctx-1', title: 'plain row without a topic', statusGroup: 'idle', isUnread: false, updatedAtMs: Date.now(), projectKey: 'p1' },
+      ],
+      preferences: {
+        groupByDimensions: ['status', 'topic'],
+        inboxEnabled: true,
+        collapsedGroupKeys: [],
+        topicOverrides: {},
+        groupIdleAtMs: {},
+        language: 'zh-CN',
+      },
+    });
+    widgetMount({ updateConversationAnnotations: () => ({}) });
+    for (let i = 0; i < 8 && !win.__agyProjectSidebarDiag?.().bridgeAvailable; i += 1) await tick();
+    // the remount's own sync legitimately runs with no tracked target yet
+    const warnsAfterRemount = warns.length;
+    win.emit('pointerdown', { target: kebab });
+    moCallback?.();
+    await tick();
+    assert.deepEqual(ctxNodes().map(n => n.getAttribute('data-testid')), ['conversation-new-topic-menu-item']);
+    assert.equal(win.__agyProjectSidebarDiag().contextConvId, 'conv-ctx-1');
+    assert.equal(
+      warns.slice(warnsAfterRemount).filter(w => /without a tracked conversation target/.test(w)).length,
+      0,
+      `remount lost the tracked target: ${warns.slice(warnsAfterRemount).join(' | ')}`,
+    );
+    assert.equal(win.__agyProjectSidebarDiag().nodes, 1, `nodes must follow the reclaimed submenu: ${JSON.stringify(win.__agyProjectSidebarDiag())}`);
+
+    // the tracked-target fallback must not have fired at any point after the first open either
     assert.equal(
       warns.slice(warnsBefore).filter(w => /without a tracked conversation target/.test(w)).length,
-      0,
-      `unexpected warns: ${warns.slice(warnsBefore).join(' | ')}`,
+      1,
+      `target tracking regressed between opens: ${warns.slice(warnsBefore).join(' | ')}`,
     );
 
     // activating "new topic and assign" enters the naming phase without touching the store (D28)

@@ -3127,13 +3127,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       startTopicNaming(convId);
     }, false);
     ctxDiag.passes += 1;
-    ctxDiag.nodes = menu.querySelectorAll('[data-agy-ctx="true"]').length;
     if (spec.showMoveSubmenu) {
       ensureCtxItem(menu, CTX_MOVE_TOPIC_TESTID, t.ctxMoveToTopic, node => openMoveTopicPopover(node, { expanded: false }), true);
     } else {
       menu.querySelector(`[data-testid="${CTX_MOVE_TOPIC_TESTID}"][data-agy-ctx="true"]`)?.remove();
       closeMoveTopicPopover();
     }
+    ctxDiag.nodes = menu.querySelectorAll('[data-agy-ctx="true"]').length;
   }
 
   function resolveCascadeIdFromNode(node) {
