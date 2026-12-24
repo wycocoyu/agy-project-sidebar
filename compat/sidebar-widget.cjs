@@ -2840,13 +2840,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   async function writeTopicPatch(patch) {
     if (!patch) return;
     state.pendingTopic = null;
-    let base = state.prefs.topicOverrides && typeof state.prefs.topicOverrides === 'object'
+    const host = window.__agyProjectSidebarHost;
+    if (typeof host?.patchTopics === 'function') {
+      await host.patchTopics(patch);
+      void updatePrefs({});
+      return;
+    }
+    const base = state.prefs.topicOverrides && typeof state.prefs.topicOverrides === 'object'
       ? state.prefs.topicOverrides
       : {};
-    const fresh = await window.__agyProjectSidebarHost?.getPreferences?.();
-    if (fresh && !fresh.offline && fresh.topicOverrides && typeof fresh.topicOverrides === 'object') {
-      base = fresh.topicOverrides;
-    }
     const next = { ...base };
     for (const id of patch.remove || []) delete next[id];
     for (const [id, entry] of Object.entries(patch.updates || {})) {
