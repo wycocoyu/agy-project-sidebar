@@ -225,21 +225,22 @@ Sidecar stores them under `topicOverrides`.
 
 ## Quick Install
 
-Pick one checkout directory and always run `manage.py` from it — `install` copies whatever
-folder the script itself lives in, so a stale clone installs stale code.
+Always work from one checkout directory and run `manage.py` from inside it — `install` copies
+the folder the script itself lives in, so an old checkout installs old code.
 
 ```bash
-git clone https://github.com/wycocoyu/agy-project-sidebar.git ~/Code/agy-project-sidebar
-python3 ~/Code/agy-project-sidebar/manage.py install
+git clone https://github.com/wycocoyu/agy-project-sidebar.git
+cd agy-project-sidebar
+python3 ./manage.py install
 ```
 
-Manage lifecycle anytime:
+Manage lifecycle anytime (same directory):
 
 ```bash
-python3 ~/Code/agy-project-sidebar/manage.py status
-python3 ~/Code/agy-project-sidebar/manage.py disable
-python3 ~/Code/agy-project-sidebar/manage.py enable
-python3 ~/Code/agy-project-sidebar/manage.py uninstall
+python3 ./manage.py status
+python3 ./manage.py disable
+python3 ./manage.py enable
+python3 ./manage.py uninstall
 ```
 
 ## Run Tests
