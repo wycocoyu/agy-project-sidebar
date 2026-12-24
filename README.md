@@ -2,7 +2,7 @@
 
 [中文文档](README.zh-CN.md)
 
-Zero-chrome **Multi-Select Group By + Topic** extension for Antigravity's official
+Zero-chrome **Multi-Select Group By + Topics** extension for Antigravity's official
 `Display Options -> Group By` menu, built cleanly with
 **AGY Sidecar (`restart_policy: "always"`) + Loopback CDP Runtime UI** (`DevToolsActivePort`).
 
@@ -18,7 +18,7 @@ official `Group By` menu directly, cleanly coexisting alongside
 [`wycocoyu/agy-context-dashboard`](https://github.com/wycocoyu/agy-context-dashboard).
 
 Antigravity `2.43.1` renamed the `Group By` menu anchors from `group-by-option-*` to
-`customize-group-by-option-*`. The plugin matches both spellings, so the injected `Topic`
+`customize-group-by-option-*`. The plugin matches both spellings, so the injected `Topics`
 row still lands on 2.43.x and on the older builds already covered.
 
 ## Native in 2.43.1 vs Added by the Plugin
@@ -37,9 +37,9 @@ Verified against AGY Desktop `2.43.1` with `agy` CLI `1.6.4`.
 
 **Added by this plugin:**
 
-- A `Topic` row inside the native `Group By` submenu
+- A `Topics` row inside the native `Group By` submenu
 
-- Ordered multi-select on that native menu (`Status + Topic`, `Project + Topic`,
+- Ordered multi-select on that native menu (`Status + Topics`, `Project + Topics`,
   shown as `1 ✓`, `2 ✓`)
 
 - The nested collapsible tree rendered from the selected dimensions
@@ -54,7 +54,7 @@ Antigravity.
 - **Zero Extra Sidebar Bars**: adds zero custom toolbars, search boxes, or floating buttons
   to the sidebar.
 
-- **Official Multi-Select `Group By`**: appends `Topic` into the native
+- **Official Multi-Select `Group By`**: appends `Topics` into the native
   `Display Options -> Group By` submenu (which natively lists only
   `Project / Status / None`) and turns it into an ordered multi-select menu
   (`1 ✓`, `2 ✓`). `Sort By`, `Filters`, `Archived Only` and `Advanced` stay native and
@@ -65,7 +65,7 @@ Antigravity.
   Antigravity's full SQLite database + `language_server` projects while keeping
   `Pinned Conversations` and the `Conversations` header live.
 
-- **Group-Level Sticky Status**: a Topic group crosses between `Running` and `Idle` as one
+- **Group-Level Sticky Status**: a topic group crosses between `Running` and `Idle` as one
   unit instead of session by session. See the section below.
 
 - **Inbox Actions on Top of Native Inbox**: `Follow-up` pin, `Snooze`, `Settle all` and a
@@ -75,14 +75,14 @@ Antigravity.
 - **Bundled `agy-sidebar-grouping` Skill**: ships a plugin skill
   (`skills/agy-sidebar-grouping`) with a read-only preview CLI so Antigravity agents can
   search historical chats, verify cross-project prefix tokens (`COC-4` vs `Issue 4`), and
-  bundle related sessions into a Topic without altering titles or timestamps.
+  bundle related sessions into a topic without altering titles or timestamps.
 
 - **Zero-Dependency**: runs directly on Antigravity Helper's bundled Node v24
   (`node:sqlite`, global `WebSocket`) + Python 3 standard library.
 
 ## Group-Level Sticky Status
 
-Conversation status is aggregated per Topic group, so members no longer migrate between
+Conversation status is aggregated per topic group, so members no longer migrate between
 sections on their own.
 
 - While at least one member of a group is still `Running`, the whole group stays in the
@@ -100,7 +100,7 @@ sections on their own.
 - The retirement clock anchors on the moment the group as a whole turned idle, reusing the
   existing 24h auto-retire.
 
-- Stickiness has no toggle. Standalone conversations without a Topic do not get it.
+- Stickiness has no toggle. Standalone conversations without a topic do not get it.
 
 ## Inbox Actions on Top of Native
 
@@ -115,7 +115,7 @@ plugin does not rebuild an Inbox. It adds these actions to the native list:
 - **`Settle all`**: settle a whole group in one click, with undo, and follow-up-protected
   entries left alone.
 
-- **`24h` auto-retire**: an entry retires automatically 24h after it settled; for a Topic
+- **`24h` auto-retire**: an entry retires automatically 24h after it settled; for a topic
   group the clock starts when the whole group turns idle.
 
 ## Compatibility
@@ -129,7 +129,8 @@ plugin does not rebuild an Inbox. It adds these actions to the native list:
 
 ## Storage Keys and Legacy Spelling
 
-`Topic` is the user-facing dimension name, and the Sidecar stores it under `topicOverrides`.
+`Topics` is the label of the menu row this plugin adds; a single group is a topic, and the
+Sidecar stores them under `topicOverrides`.
 
 - Current `preferences.json` keys: `topicOverrides` and `groupIdleAtMs`
 
@@ -141,7 +142,7 @@ plugin does not rebuild an Inbox. It adds these actions to the native list:
 - Topic keys written for a named topic use the `TOPIC:<name>` form
 
 - `req:` inside `collapsedGroupKeys` is an opaque persisted path prefix, not a
-  user-visible name, and is deliberately untouched by the Topic rename
+  user-visible name, and is deliberately untouched by the rename to `Topics`
 
 > [!WARNING]
 > Open TODO owned by the code branches, not fixed by this README: on the baseline

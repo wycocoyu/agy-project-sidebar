@@ -3,7 +3,7 @@
 [English](README.md)
 
 面向 Antigravity 官方 `Display Options -> Group By` 菜单的零额外控件
-**多选组合分组 + 话题（Topic）** 扩展插件，基于
+**多选组合分组 + 话题（Topics）** 扩展插件，基于
 **AGY 原生 Sidecar（`restart_policy: "always"`）+ 本机回环 CDP 运行时注入**（`DevToolsActivePort`）实现。
 
 ## 为什么重启与升级后再也不会消失
@@ -35,7 +35,7 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 
 **插件新增：**
 
-- 原生 `Group By` 子菜单内的 `话题（Topic）` 项
+- 原生 `Group By` 子菜单内的 `话题（Topics）` 项
 
 - 该原生菜单上的顺序多选（`状态 + 话题`、`项目 + 话题`，菜单内显示 `1 ✓`、`2 ✓`）
 
@@ -50,7 +50,7 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 - **界面零额外控件**：不添加任何自建顶栏、搜索框或悬浮胶囊，平时 100% 保持官方原生外观。
 
 - **官方 `Display Options -> Group By` 多选组合**：向原生 `Group By`
-  子菜单（原生只有 `Project / Status / None`）追加 `话题（Topic）`
+  子菜单（原生只有 `Project / Status / None`）追加 `话题（Topics）`
   项，并把菜单改成按点击顺序的多选（`1 ✓`、`2 ✓`）。`Sort By`、`Filters`、`Archived Only`、
   `Advanced` 全部保持原生不变。
 
@@ -110,7 +110,7 @@ Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-
 
 ## 存储键与历史拼写
 
-`话题（Topic）` 是面向用户的维度名，Sidecar 侧统一存在 `topicOverrides` 下。
+`话题（Topics）` 是面向用户的维度名，Sidecar 侧统一存在 `topicOverrides` 下。
 
 - `preferences.json` 当前键：`topicOverrides` 与 `groupIdleAtMs`
 
