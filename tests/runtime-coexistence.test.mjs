@@ -84,7 +84,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       inboxSettled: { 'c-1': { atMs: 1700000100000, updatedMs: 1700000090000 }, bad: 'nope' },
       inboxFollowUp: { 'c-2': 1700000200000, bad: -5 },
       inboxSnoozed: { 'c-3': { untilMs: 1700005000000, setAtMs: 1700000300000, updatedMs: 1700000000000 } },
-      groupIdleAtMs: { 'topic:a': 1700000400000, bad: -5, half: 1.5 },
+      groupIdleAtMs: { 'topic:a': 1700000400000, bad: -5, half: 1.5, future: Date.now() + 86_400_000, ['t'.repeat(320)]: 1700000400002, ['u'.repeat(321)]: 1700000400003 },
     });
     assert.equal(updated.language, 'en');
     assert.deepEqual(updated.groupByDimensions, ['status', 'topic']);
@@ -95,7 +95,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
     assert.deepEqual(updated.inboxSettled, { 'c-1': { atMs: 1700000100000, updatedMs: 1700000090000 } });
     assert.deepEqual(updated.inboxFollowUp, { 'c-2': 1700000200000 });
     assert.deepEqual(updated.inboxSnoozed, { 'c-3': { untilMs: 1700005000000, setAtMs: 1700000300000, updatedMs: 1700000000000 } });
-    assert.deepEqual(updated.groupIdleAtMs, { 'topic:a': 1700000400000 });
+    assert.deepEqual(updated.groupIdleAtMs, { 'topic:a': 1700000400000, ['t'.repeat(320)]: 1700000400002 });
 
     const cleared = await store.set({ groupByDimensions: [] });
     assert.deepEqual(cleared.groupByDimensions, []);
