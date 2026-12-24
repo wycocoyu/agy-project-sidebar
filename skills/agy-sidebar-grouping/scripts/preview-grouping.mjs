@@ -85,7 +85,6 @@ export function toInboxModel(prefs = {}) {
     autoRetireHours: Number(prefs.inboxAutoRetireHours ?? 24),
     settled: prefs.inboxSettled || {},
     followUp: prefs.inboxFollowUp || {},
-    snoozed: prefs.inboxSnoozed || {},
   };
 }
 
@@ -190,8 +189,6 @@ export async function loadSidebarState({
       ...conv,
       bucket: cls.bucket,
       isFollowUp: Boolean(cls.isFollowUp),
-      isWoke: Boolean(cls.isWoke),
-      snoozedUntilMs: cls.snoozedUntilMs || 0,
       updatedIso: conv.updatedAtMs ? new Date(conv.updatedAtMs).toISOString() : '',
     };
   });
@@ -446,7 +443,7 @@ export function listTopics(state) {
   return [...byKey.values()].sort((a, b) => (b.activeCount - a.activeCount) || (b.latestUpdatedMs - a.latestUpdatedMs));
 }
 
-/** Read all Inbox conversations (active + inbox + snoozed, optionally idle) plus existing topics. */
+/** Read all Inbox conversations (active + inbox, optionally idle) plus existing topics. */
 export function readInboxSummary(state, { includeIdle = false, idleLimit = 30 } = {}) {
   const toRow = c => ({
     id: c.id,
@@ -457,8 +454,6 @@ export function readInboxSummary(state, { includeIdle = false, idleLimit = 30 } 
     statusGroup: c.statusGroup,
     bucket: c.bucket,
     isFollowUp: Boolean(c.isFollowUp),
-    isWoke: Boolean(c.isWoke),
-    snoozedUntilMs: c.snoozedUntilMs || 0,
     reqKey: c.reqKey,
     reqLabel: c.reqLabel,
     reqSource: c.reqSource || 'inbox',
@@ -468,17 +463,14 @@ export function readInboxSummary(state, { includeIdle = false, idleLimit = 30 } 
 
   const active = [];
   const inbox = [];
-  const snoozed = [];
   const idle = [];
   for (const c of state.conversations || []) {
     if (c.bucket === 'active') active.push(toRow(c));
     else if (c.bucket === 'inbox') inbox.push(toRow(c));
-    else if (c.bucket === 'snoozed') snoozed.push(toRow(c));
     else idle.push(toRow(c));
   }
   active.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   inbox.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-  snoozed.sort((a, b) => (a.snoozedUntilMs || 0) - (b.snoozedUntilMs || 0));
   idle.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 
   const topics = listTopics(state);
@@ -487,13 +479,11 @@ export function readInboxSummary(state, { includeIdle = false, idleLimit = 30 } 
     counts: {
       active: active.length,
       inbox: inbox.length,
-      snoozed: snoozed.length,
       idle: idle.length,
       topics: topics.length,
     },
     active,
     inbox,
-    snoozed,
     ...(includeIdle ? { idle: idle.slice(0, Math.max(1, idleLimit)) } : {}),
     topics,
   };
@@ -580,10 +570,10 @@ function parseCliArgs(argv) {
 function formatTextReport(command, result) {
   if (command === 'inbox') {
     const lines = [];
-    lines.push(`[Inbox Summary] active=${result.counts.active} | inbox=${result.counts.inbox} | snoozed=${result.counts.snoozed} | idle=${result.counts.idle} | topics=${result.counts.topics}`);
+    lines.push(`[Inbox Summary] active=${result.counts.active} | inbox=${result.counts.inbox} | idle=${result.counts.idle} | topics=${result.counts.topics}`);
     const fmtRow = r => {
       const topicTag = r.reqKey && r.reqKey !== 'INBOX' ? ` [话题: ${r.reqLabel || r.reqKey}]` : '';
-      const pinTag = r.isFollowUp ? ' 📌' : (r.isWoke ? ' ⏰' : '');
+      const pinTag = r.isFollowUp ? ' 📌' : '';
       return `  ${r.shortId} | ${r.statusGroup.padEnd(11)} | ${r.projectName} | ${r.title}${topicTag}${pinTag}`;
     };
     if (result.active.length) {
@@ -593,10 +583,6 @@ function formatTextReport(command, result) {
     if (result.inbox.length) {
       lines.push(`\n=== 收件箱待处理 (${result.inbox.length}) ===`);
       lines.push(...result.inbox.map(fmtRow));
-    }
-    if (result.snoozed.length) {
-      lines.push(`\n=== 稍后处理 (${result.snoozed.length}) ===`);
-      lines.push(...result.snoozed.map(fmtRow));
     }
     if (result.idle?.length) {
       lines.push(`\n=== 最近 Idle (${result.idle.length}/${result.counts.idle}) ===`);
