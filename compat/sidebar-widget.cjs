@@ -1931,7 +1931,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const CTX_MENU_ANCHOR_TESTIDS = ['conversation-mark-read-menu-item', 'conversation-rename-menu-item', 'conversation-archive-menu-item', 'conversation-delete-menu-item'];
   const ctxTargetState = { warned: false };
   const topicBridgeState = { warned: false };
-  const ctxDiag = { menusSeen: 0, injected: 0, skippedNoTarget: 0, lastError: null, errorStep: null };
+  const ctxDiag = { menusSeen: 0, passes: 0, nodes: 0, skippedNoTarget: 0, lastError: null, errorStep: null };
   const groupByAnchorState = { missing: false };
 
   function reportGroupByAnchor(found, where) {
@@ -3126,7 +3126,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       closeOpenOverlayMenus();
       startTopicNaming(convId);
     }, false);
-    ctxDiag.injected += 1;
+    ctxDiag.passes += 1;
+    ctxDiag.nodes = menu.querySelectorAll('[data-agy-ctx="true"]').length;
     if (spec.showMoveSubmenu) {
       ensureCtxItem(menu, CTX_MOVE_TOPIC_TESTID, t.ctxMoveToTopic, node => openMoveTopicPopover(node, { expanded: false }), true);
     } else {
@@ -4591,6 +4592,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     pendingTopicConvId: state.pendingTopic?.convId || null,
     bridgeAvailable: typeof window.__agyProjectSidebarHost?.patchTopics === 'function',
     ...ctxDiag,
+    injected: ctxDiag.nodes,
   });
 
   window.__agyProjectSidebarReveal = revealActiveConversation;
