@@ -211,7 +211,7 @@ const DEEP_OVERRIDES = {
   r3: { key: 'TOPIC:ALPHA', label: 'ALPHA' },
 };
 
-const inboxGrouped = (pinnedTopics, convs = INBOX_CONVS, overrides = INBOX_OVERRIDES, expandedReadIdleGroups = new Set()) => {
+const inboxGrouped = (pinnedTopics, convs = INBOX_CONVS, overrides = INBOX_OVERRIDES, expandedReadIdleGroups = new Set(), collapsedSet = new Set()) => {
   const scoped = api.assignRequirements(convs, { topicOverrides: overrides, explicitTopicsOnly: true });
   const groupCtxById = new Map();
   for (const cluster of api.buildReqClusters(scoped, 'last_updated').clusters) {
@@ -221,7 +221,7 @@ const inboxGrouped = (pinnedTopics, convs = INBOX_CONVS, overrides = INBOX_OVERR
   const { inboxEntries } = api.partitionInboxBuckets(scoped, INBOX_PREFS_WITH_FOLLOW_UP, NOW, groupCtxById);
   return api.buildInboxSectionItems(inboxEntries, {
     t: { inboxTitle: 'Inbox', showMore: 'Show more' },
-    collapsedSet: new Set(),
+    collapsedSet,
     expandedReadIdleGroups,
     expandedLimits: {},
     groupInboxByTopic: true,
@@ -379,9 +379,7 @@ test('a pinned topic is lifted into the global pinned section and disappears fro
     'row:p-run/p-run',
     'header:header-inbox',
     'header:TOPIC:beta',
-    'row:p-beta/p-beta',
     'header:TOPIC:gamma',
-    'row:p-gamma/p-gamma',
   ]);
 
   // board #140 route 1: the global pinned section now owns a pinned cluster, so the old claim that an
@@ -396,14 +394,13 @@ test('a pinned topic is lifted into the global pinned section and disappears fro
     'row:p-run/p-run',
     'header:header-inbox',
     'header:TOPIC:beta',
-    'row:p-beta/p-beta',
   ], 'the pinned idle cluster leaves the inbox segment instead of being sorted inside it');
 
   const pos = position(pinnedGamma);
   assert.ok(pos['header-agy:pinned-topics'] < pos['header-status-in-progress'], 'the pinned section sits above every status section');
   assert.equal(pinnedGamma.filter(it => it._agyTopicKey === 'TOPIC:gamma').length, 1, 'the cluster is emitted once, never in the pinned section and the inbox both');
   assert.equal(pinnedGamma.some(it => it.cascadeId === 'p-gamma'), false, 'a pinned idle cluster opens collapsed, its rows stay behind the header');
-  assert.ok(pinnedGamma.some(it => it.cascadeId === 'p-run') && pinnedGamma.some(it => it.cascadeId === 'p-beta'), 'pinning one topic may not hide the clusters that stay behind');
+  assert.ok(pinnedGamma.some(it => it.cascadeId === 'p-run') && pinnedGamma.some(it => it._agyTopicKey === 'TOPIC:beta'), 'pinning one topic may not hide the clusters that stay behind');
 
   const gammaHeader = pinnedGamma.find(it => it._agyTopicKey === 'TOPIC:gamma');
   const section = pinnedGamma[0];
@@ -445,7 +442,6 @@ test('a pinned topic is lifted into the global pinned section and disappears fro
     'row:p-run/p-run',
     'header:header-inbox',
     'header:TOPIC:beta',
-    'row:p-beta/p-beta',
   ], 'collapsing the section hides the whole pinned cluster and nothing else');
 
   const pinnedRunning = layout(['status', 'topic'], { pinnedTopics: ['TOPIC:alpha'] });
@@ -483,9 +479,7 @@ test('one topic cluster is emitted whole in its earliest inbox rank segment', ()
     'row:a1/a1',
     'row:a2/a2',
     'header:TOPIC:beta',
-    'row:b1/b1',
     'header:TOPIC:gamma',
-    'row:g1/g1',
     'spacer:spacer-agy-inbox-topics-tail',
     'row:free/free',
   ]);
@@ -808,7 +802,7 @@ test('the hairline sits under the chevron at 25/39/53 and no retired geometry su
 });
 
 test('nested child rows are marked first, mid, last and only on top of the depth prefix', () => {
-  const items = inboxGrouped([]);
+  const items = inboxGrouped([], INBOX_CONVS, INBOX_OVERRIDES, new Set(), new Set(['exp:inbox/req:TOPIC:beta']));
   assert.deepEqual(posMarksOf(items, ALPHA_NESTED), ['::pos=first', '::pos=last']);
   assert.deepEqual(
     posMarksOf(items, 'agy-nested-d1:inbox/req:TOPIC:beta'),
@@ -825,10 +819,10 @@ test('nested child rows are marked first, mid, last and only on top of the depth
     'an older read member inside an inbox topic folds by default, keeping unread/follow-up/latest visible',
   );
   assert.deepEqual(posMarksOf(trioCollapsed, ALPHA_NESTED), ['::pos=first', '::pos=last']);
-  assert.ok(
-    trioCollapsed.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:alpha'),
-    'the folded older read member exposes a clickable inbox topic fold row',
-  );
+  const alphaHdr = trioCollapsed.find(it => it.id === 'header-agy-req:inbox/req:TOPIC:alpha');
+  assert.equal(alphaHdr._agyFoldKey, 'inbox/req:TOPIC:alpha', 'the folded older read member exposes an inline fold chip on the topic header');
+  assert.equal(alphaHdr._agyFoldCount, 1);
+  assert.equal(trioCollapsed.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:alpha'), false);
   assertMarkersLegal(trioCollapsed);
 
   const trio = inboxGrouped([], TRIO_CONVS, TRIO_OVERRIDES, new Set(['inbox/req:TOPIC:alpha']));
@@ -948,4 +942,101 @@ test('visual declutter keeps pinned pill out of pinned-topics, held copy in tool
   const foldCss = ruleWith('.agy-fold-label', r => flat(r.selector) === '.agy-fold-label');
   assert.equal(foldCss.length, 1, 'fold rows must have a dedicated understated label style');
   assert.ok(declsOf(foldCss[0].body).includes('font-size:11.5px'), 'fold rows must render smaller than 14px conversation titles');
+
+  assert.ok(req.includes('agy-header-fold-btn'), 'topic member fold chip must render inline beside the topic title');
+  assert.ok(req.includes('toggleReadIdleFold(item._agyFoldKey)'), 'clicking the inline header fold chip toggles read-idle fold');
+  const chipCss = ruleWith('.agy-header-fold-btn', r => flat(r.selector) === '.agy-header-fold-btn');
+  assert.equal(chipCss.length, 1, 'inline header fold chip must declare its own compact style');
+});
+
+test('Antigravity 2.43.1 Redux store supplies live summaries and blue-dot unread parity so unread rows are never folded', () => {
+  const reduxState = {
+    trajectorySummaries: {
+      summaries: {
+        'c-blue': {
+          summary: '飞书SuperAgent常驻主线程',
+          status: 1,
+          notFullyIdle: false,
+          lastModifiedTime: { seconds: 1798204106n, nanos: 0 },
+          annotations: { lastUserViewTime: { seconds: 1798204000n, nanos: 0 } },
+        },
+        'c-read': {
+          summary: '已看过的会话',
+          status: 1,
+          notFullyIdle: false,
+          lastModifiedTime: { seconds: 1798204106n, nanos: 0 },
+          annotations: { lastUserViewTime: { seconds: 1798204171n, nanos: 0 } },
+        },
+        'c-marked': {
+          summary: '手动标未读',
+          status: 1,
+          notFullyIdle: false,
+          lastModifiedTime: { seconds: 1798204106n, nanos: 0 },
+          annotations: { markedAsUnread: true, lastUserViewTime: { seconds: 1798204200n, nanos: 0 } },
+        },
+      },
+      pendingAnnotations: {
+        'c-read': { markedAsUnread: true },
+      },
+    },
+    conversation: {
+      localLastViewedTimes: { 'c-blue': 1798204050.5 },
+    },
+    sidebarProjects: {
+      projects: [{ id: 'p-ht', name: 'ht-workspace' }],
+    },
+  };
+  const fakeFiber = {
+    dependencies: { firstContext: { memoizedValue: { store: { getState: () => reduxState } }, next: null } },
+    return: null,
+  };
+  const live = api.readLiveE3cState(fakeFiber);
+  assert.equal(live.summaries.length, 3);
+  assert.equal(live.projectsById.get('p-ht')?.name, 'ht-workspace');
+  assert.equal(live.localLastViewedTimes['c-blue'], 1798204050.5);
+
+  const blueRes = api.computeLiveUnread(reduxState.trajectorySummaries.summaries['c-blue'], {
+    id: 'c-blue',
+    localLastViewedSec: live.localLastViewedTimes['c-blue'],
+  });
+  assert.equal(blueRes.isUnread, true, 'modSec > max(annViewSec, localReduxViewSec) must be unread (blue dot)');
+
+  const viewedLocally = api.computeLiveUnread(reduxState.trajectorySummaries.summaries['c-blue'], {
+    id: 'c-blue',
+    localLastViewedSec: 1798204110,
+  });
+  assert.equal(viewedLocally.isUnread, false, 'local Redux view timestamp newer than modSec clears unread');
+
+  const pendingMarked = api.computeLiveUnread(reduxState.trajectorySummaries.summaries['c-read'], {
+    id: 'c-read',
+    pendingAnn: live.pendingAnnotations['c-read'],
+  });
+  assert.equal(pendingMarked.isUnread, true, 'optimistic pendingAnnotations.markedAsUnread must take effect immediately');
+
+  const runningNotUnread = api.computeLiveUnread({
+    ...reduxState.trajectorySummaries.summaries['c-blue'],
+    notFullyIdle: true,
+  }, { id: 'c-blue' });
+  assert.equal(runningNotUnread.isUnread, false, 'notFullyIdle matches native $fd and never shows an idle blue dot');
+
+  // Blue-dot finished member inside a running topic group must stay visible and never fold into +N 条已读
+  const items = api.buildVirtualItemsForDims([
+    { id: 'c-run', title: '运行中线程', statusGroup: 'in_progress', isUnread: false, updatedAtMs: NOW - 10_000, projectKey: 'p1' },
+    { id: 'c-blue', title: '带蓝点完成线程', statusGroup: 'idle', isUnread: true, updatedAtMs: NOW - 20_000, projectKey: 'p1' },
+    { id: 'c-done', title: '普通已读完成线程', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 30_000, projectKey: 'p1' },
+  ], ['status', 'topic'], {
+    inbox: INBOX_PREFS,
+    nowMs: NOW,
+    topicOverrides: {
+      'c-run': { key: 'TOPIC:super', label: 'Super 常驻线程' },
+      'c-blue': { key: 'TOPIC:super', label: 'Super 常驻线程' },
+      'c-done': { key: 'TOPIC:super', label: 'Super 常驻线程' },
+    },
+    explicitTopicsOnly: true,
+    t: createI18n('zh-CN'),
+  });
+  const superRows = items.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:status:in_progress/req:TOPIC:super'));
+  assert.deepEqual(superRows.map(it => it.cascadeId), ['c-run', 'c-blue'], 'blue-dot sibling stays visible beside running row');
+  const superHdr = items.find(it => it.id === 'header-agy-req:status:in_progress/req:TOPIC:super');
+  assert.equal(superHdr._agyFoldLabel, '+1 条已读', 'only the genuinely read idle sibling is folded behind the inline header chip');
 });

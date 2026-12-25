@@ -1104,7 +1104,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   // One writer for both grouped bodies: the topic clusters and the standalone rows differ only in
   // whether the read-and-idle tail is folded, so the nested position markers cannot drift apart.
-  function appendClusterRows(out, items, gPathKey, depth, opts, foldReadIdle) {
+  function appendClusterRows(out, items, gPathKey, depth, opts, foldReadIdle, headerTarget = null) {
     const childGroupId = `agy-nested-d${Math.min(Math.max(depth, 1), 3)}:${gPathKey}`;
     const pushRows = (list, startIdx, total) => {
       list.forEach((it, i) => out.push({
@@ -1121,11 +1121,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       return;
     }
 
-    const { expandedReadIdleGroups, activeChatId, t } = opts;
+    const { expandedReadIdleGroups, activeChatId, t = {} } = opts;
     const visibleNow = [];
     const foldedReadIdle = [];
     for (const it of items) {
-      if (getStatusGroup(it) !== 'idle' || it.isUnread || (activeChatId && it.id === activeChatId)) {
+      const isUnread = Boolean(it.isUnread || it.markedAsUnread);
+      const isActive = Boolean(activeChatId && it.id === activeChatId);
+      if (getStatusGroup(it) !== 'idle' || isUnread || isActive) {
         visibleNow.push(it);
       } else {
         foldedReadIdle.push(it);
@@ -1146,11 +1148,20 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     if (foldExpanded) {
       pushRows(foldedReadIdle, visibleNow.length, nestedTotal);
     }
+    if (headerTarget) {
+      headerTarget._agyFoldKey = gPathKey;
+      headerTarget._agyFoldCount = foldedReadIdle.length;
+      headerTarget._agyFoldExpanded = foldExpanded;
+      headerTarget._agyFoldLabel = (foldExpanded
+        ? (t.collapseReadIdle || '收起已读')
+        : (t.expandReadIdle || '+{n} 条已读')).replace('{n}', String(foldedReadIdle.length));
+      return;
+    }
     out.push(makeReadIdleFoldRow(gPathKey, foldedReadIdle.length, depth, t, foldExpanded));
   }
 
   function emitClusterGroupItems(out, cluster, gPathKey, depth, bucketKey, opts) {
-    const { t, isHistory } = opts;
+    const { isHistory } = opts;
     const isIdleBucket = bucketKey === 'idle';
     const defaultCollapsed = isIdleBucket;
     const toggleKey = defaultCollapsed ? `exp:${gPathKey}` : `col:${gPathKey}`;
@@ -1158,7 +1169,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       ? false
       : resolveHeaderCollapse(cluster.items, toggleKey, defaultCollapsed, opts);
 
-    out.push({
+    const headerItem = {
       type: 'header',
       id: `header-agy-req:${gPathKey}`,
       label: cluster.label,
@@ -1175,11 +1186,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       _agyUnreadIds: cluster.unreadIds || [],
       _agyTotal: cluster.items.length,
       _agyLatestMs: cluster.latestMs,
-    });
+    };
+    out.push(headerItem);
 
     if (isCollapsed) return;
 
-    appendClusterRows(out, cluster.items, gPathKey, depth, opts, !isIdleBucket && !isHistory);
+    appendClusterRows(out, cluster.items, gPathKey, depth, opts, !isIdleBucket && !isHistory, headerItem);
   }
 
   const EPS_MS = 1000;
@@ -1328,14 +1340,18 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return Boolean(conv.reqKind) && conv.reqKind !== 'inbox' && Boolean(conv.reqKey) && conv.reqKey !== 'INBOX';
   }
 
+  const INBOX_READ_TOPICS_LIMIT = 3;
+
   function buildInboxTopicGroupedItems(visible, opts) {
     const sortBy = opts.sortBy || 'last_updated';
     const { clusters } = buildReqClusters(visible.map(e => e.conv), sortBy);
     const clusterByKey = new Map(clusters.map(c => [c.reqKey, c]));
     const entryById = new Map(visible.map(e => [e.conv.id, e]));
     const pinnedKeys = Array.isArray(opts.pinnedTopics) ? opts.pinnedTopics : [];
+    const expandedGroups = opts.expandedReadIdleGroups instanceof Set ? opts.expandedReadIdleGroups : null;
     const emitted = new Set();
     const out = [];
+    let emittedTopicCount = 0;
 
     // A topic's members can straddle inbox rank segments; the cluster is batch-emitted in its
     // earliest segment (highestInboxRank), the same predicate status grouping uses via highestStatus.
@@ -1355,18 +1371,23 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       if (prev === undefined || rank < prev) highestInboxRank.set(reqKey, rank);
     }
 
-    const pushCluster = reqKey => {
+    const pushCluster = (reqKey, defaultCollapsed) => {
       if (emitted.has(reqKey)) return;
       const cluster = clusterByKey.get(reqKey);
       if (!cluster) return;
       emitted.add(reqKey);
+      emittedTopicCount += 1;
       const gPathKey = `inbox/req:${reqKey}`;
-      const toggleKey = `col:${gPathKey}`;
       const isPending = isPendingTopicKey(reqKey);
-      const isCollapsed = isPending
+      const hasActive = Boolean(opts.activeChatId && cluster.items.some(it => it.id === opts.activeChatId));
+      const forceExpanded = isPending || hasActive || opts._inboxCompactSingle === true;
+      const useCollapsedDefault = Boolean(defaultCollapsed) && !forceExpanded;
+      const toggleKey = useCollapsedDefault ? `exp:${gPathKey}` : `col:${gPathKey}`;
+      const isCollapsed = forceExpanded
         ? false
-        : resolveHeaderCollapse(cluster.items, toggleKey, false, opts);
-      out.push(makeReqClusterHeader(cluster, gPathKey, 1, isCollapsed, toggleKey));
+        : resolveHeaderCollapse(cluster.items, toggleKey, useCollapsedDefault, opts);
+      const headerItem = makeReqClusterHeader(cluster, gPathKey, 1, isCollapsed, toggleKey);
+      out.push(headerItem);
       if (isCollapsed) return;
       const childGroupId = `agy-nested-d1:${gPathKey}`;
       if (isPending || opts.isHistory || cluster.items.length <= 1) {
@@ -1391,16 +1412,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       const foldedRead = [];
       for (const it of cluster.items) {
         const cls = entryById.get(it.id)?.cls;
-        const keepVisible = it.id === latestItemId
-          || Boolean(it.isUnread)
-          || Boolean(cls?.isManualUnread)
-          || Boolean(cls?.isFollowUp)
-          || Boolean(opts.activeChatId && it.id === opts.activeChatId);
-        if (keepVisible) visibleNow.push(it);
+        const isUnreadItem = Boolean(it.isUnread || it.markedAsUnread || cls?.isManualUnread);
+        const isPinnedOrActive = Boolean(cls?.isFollowUp) || Boolean(opts.activeChatId && it.id === opts.activeChatId);
+        if (it.id === latestItemId || isUnreadItem || isPinnedOrActive) visibleNow.push(it);
         else foldedRead.push(it);
       }
 
-      const expandedGroups = opts.expandedReadIdleGroups instanceof Set ? opts.expandedReadIdleGroups : null;
       let foldExpanded = Boolean(expandedGroups && expandedGroups.has(gPathKey));
       if (!foldExpanded && foldedRead.length > 0 && opts?._revealOut && foldedRead.some(opts._revealMatchFn)) {
         opts._revealOut.readIdleKeys.push(gPathKey);
@@ -1415,34 +1432,51 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
       if (foldedRead.length > 0) {
         const t = opts.t || {};
-        out.push({
-          type: 'show-more',
-          id: `show-more-agy-fold:${gPathKey}`,
-          groupId: `agy-fold:${gPathKey}`,
-          isIndented: true,
-          label: (foldExpanded
-            ? (t.collapseInboxRead || '收起已读')
-            : (t.expandInboxRead || '+{n} 条已读')
-          ).replace('{n}', String(foldedRead.length)),
-          _agyIndentPx: 18,
-        });
+        headerItem._agyFoldKey = gPathKey;
+        headerItem._agyFoldCount = foldedRead.length;
+        headerItem._agyFoldExpanded = foldExpanded;
+        headerItem._agyFoldLabel = (foldExpanded
+          ? (t.collapseInboxRead || '收起已读')
+          : (t.expandInboxRead || '+{n} 条已读')
+        ).replace('{n}', String(foldedRead.length));
       }
     };
 
-    // Group all topic clusters cleanly at the top of Inbox before standalone rows so topics and
-    // flat chats never interleave; within topics, keep pinned-first and rank-segment order.
-    const standaloneOut = [];
+    // Band 1: Urgent segments (unread rank 0 & follow-up rank 1) + pending naming topics stay at
+    // the top of Inbox so unread standalone threads are never pushed below read topics.
+    const readTopicKeys = [];
+    const readTopicSeen = new Set();
+    const readStandaloneOut = [];
+
     for (const seg of segments) {
-      const segKeys = [];
-      for (const [reqKey, rank] of highestInboxRank.entries()) {
-        if (rank === seg.rank) segKeys.push(reqKey);
+      if (seg.rank < 2) {
+        const urgentKeys = [];
+        for (const [reqKey, rank] of highestInboxRank.entries()) {
+          if (rank === seg.rank) urgentKeys.push(reqKey);
+        }
+        for (const e of seg.entries) {
+          if (!isInboxClusterEntry(e)) {
+            out.push({
+              type: 'row',
+              id: e.conv.id,
+              cascadeId: e.conv.id,
+              isIndented: true,
+              groupId: 'inbox',
+            });
+          }
+        }
+        for (const reqKey of orderByPinnedTopics(urgentKeys, pinnedKeys, k => k)) {
+          if (pinnedKeys.includes(reqKey)) pushCluster(reqKey, false);
+        }
+        for (const e of seg.entries) {
+          if (isInboxClusterEntry(e)) pushCluster(e.conv.reqKey, false);
+        }
+        continue;
       }
-      for (const reqKey of orderByPinnedTopics(segKeys, pinnedKeys, k => k)) {
-        if (pinnedKeys.includes(reqKey)) pushCluster(reqKey);
-      }
+
       for (const e of seg.entries) {
         if (!isInboxClusterEntry(e)) {
-          standaloneOut.push({
+          readStandaloneOut.push({
             type: 'row',
             id: e.conv.id,
             cascadeId: e.conv.id,
@@ -1451,17 +1485,68 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           });
           continue;
         }
-        pushCluster(e.conv.reqKey);
+        const reqKey = e.conv.reqKey;
+        if (isPendingTopicKey(reqKey)) {
+          pushCluster(reqKey, false);
+          continue;
+        }
+        if (!emitted.has(reqKey) && !readTopicSeen.has(reqKey)) {
+          readTopicSeen.add(reqKey);
+          readTopicKeys.push(reqKey);
+        }
       }
     }
-    if (out.length > 0 && standaloneOut.length > 0) {
+
+    // Band 2: All-read topics collapse to a single line by default and cap at INBOX_READ_TOPICS_LIMIT
+    // so read topics never push read standalone threads off the first screen.
+    const orderedReadKeys = orderByPinnedTopics(readTopicKeys, pinnedKeys, k => k);
+    const capFoldKey = 'inbox:read-topics';
+    const hasCappedTail = orderedReadKeys.length > INBOX_READ_TOPICS_LIMIT;
+    let capExpanded = !hasCappedTail || Boolean(expandedGroups && expandedGroups.has(capFoldKey));
+    if (!capExpanded) {
+      const hiddenClusters = orderedReadKeys.slice(INBOX_READ_TOPICS_LIMIT).map(k => clusterByKey.get(k)).filter(Boolean);
+      const activeInTail = Boolean(opts.activeChatId && hiddenClusters.some(c => c.items.some(it => it.id === opts.activeChatId)));
+      const revealInTail = Boolean(opts?._revealOut && typeof opts._revealMatchFn === 'function'
+        && hiddenClusters.some(c => c.items.some(opts._revealMatchFn)));
+      if (activeInTail || revealInTail) {
+        capExpanded = true;
+        if (revealInTail) {
+          opts._revealOut.readIdleKeys.push(capFoldKey);
+          if (expandedGroups) expandedGroups.add(capFoldKey);
+        }
+      }
+    }
+
+    const visibleReadKeys = capExpanded ? orderedReadKeys : orderedReadKeys.slice(0, INBOX_READ_TOPICS_LIMIT);
+    for (const reqKey of visibleReadKeys) {
+      pushCluster(reqKey, true);
+    }
+    if (hasCappedTail) {
+      const t = opts.t || {};
+      const hiddenCount = orderedReadKeys.length - INBOX_READ_TOPICS_LIMIT;
+      out.push({
+        type: 'show-more',
+        id: `show-more-agy-fold:${capFoldKey}`,
+        groupId: `agy-fold:${capFoldKey}`,
+        isIndented: true,
+        label: (capExpanded
+          ? (t.collapseInboxReadTopics || '收起其余话题')
+          : (t.expandInboxReadTopics || '+{n} 个已读话题')
+        ).replace('{n}', String(hiddenCount)),
+        // Native indented show-more starts at 30px (sbX=38px); +8px aligns flush with topic titles (sbX=46px).
+        _agyIndentPx: 8,
+      });
+    }
+
+    // Band 3: Read standalone rows with breathing spacer when topics precede them.
+    if (emittedTopicCount > 0 && readStandaloneOut.length > 0) {
       out.push({
         type: 'spacer',
         id: 'spacer-agy-inbox-topics-tail',
         height: 12,
       });
     }
-    out.push(...standaloneOut);
+    out.push(...readStandaloneOut);
     return out;
   }
 
@@ -1509,7 +1594,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       const bodyEntries = compactCollapsed ? inboxEntries.slice(0, 1) : inboxEntries;
       const visible = sliceWithReveal(bodyEntries, 40, 'inbox:list', e => opts?._revealMatchFn?.(e.conv), opts);
       if (opts.groupInboxByTopic) {
-        out.push(...buildInboxTopicGroupedItems(visible, opts));
+        out.push(...buildInboxTopicGroupedItems(visible, compactCollapsed ? { ...opts, _inboxCompactSingle: true } : opts));
       } else {
         for (const e of visible) {
           out.push({
@@ -2071,6 +2156,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       showMore: 'Show more',
       expandReadIdle: '+{n} 条已读',
       collapseReadIdle: '收起已读',
+      expandInboxRead: '+{n} 条已读',
+      collapseInboxRead: '收起已读',
+      expandInboxReadTopics: '+{n} 个已读话题',
+      collapseInboxReadTopics: '收起其余话题',
       inboxCompactExpand: '▸ 展开其余 {n} 条',
       inboxCompactCollapse: '▾ 收起，仅保留最新 1 条',
       pinnedTopicsTitle: '置顶话题',
@@ -2613,6 +2702,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       collectTopicDeltaMembers,
       planTopicRename,
       planTopicUngroup,
+      readLiveE3cState,
+      computeLiveUnread,
       buildInboxSettlePlan,
       getStatusGroup,
       nativeStatusGroupFromGroupId,
@@ -2726,6 +2817,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       inboxCompactCollapse: raw.inboxCompactCollapse || '▾ 收起，仅保留最新 1 条',
       expandInboxRead: raw.expandInboxRead || '+{n} 条已读',
       collapseInboxRead: raw.collapseInboxRead || '收起已读',
+      expandInboxReadTopics: raw.expandInboxReadTopics || '+{n} 个已读话题',
+      collapseInboxReadTopics: raw.collapseInboxReadTopics || '收起其余话题',
       settleAllInbox: raw.settleAllInbox || '一键全部完成（清空收件箱，保留📌待续）',
       toastSettledAll: raw.toastSettledAll || '已清空收件箱 {n} 条会话至 Idle',
     };
@@ -2863,6 +2956,23 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   font-size: 13px;
   font-weight: 600;
   color: color-mix(in srgb, var(--foreground, inherit) 88%, transparent);
+}
+.agy-header-fold-btn {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  padding: 1px 6px;
+  border-radius: 5px;
+  color: var(--muted-foreground, #71717a);
+  opacity: 0.72;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.agy-header-fold-btn:hover {
+  opacity: 1;
+  color: var(--foreground, inherit);
+  background: color-mix(in srgb, currentColor 9%, transparent);
 }
 .agy-fold-label {
   font-size: 11.5px;
@@ -4466,6 +4576,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     void updatePrefs({ collapsedGroupKeys: [...set] });
   }
 
+  function toggleReadIdleFold(pathKey) {
+    if (!pathKey) return;
+    if (state.expandedReadIdleGroups.has(pathKey)) state.expandedReadIdleGroups.delete(pathKey);
+    else state.expandedReadIdleGroups.add(pathKey);
+    requestReactRefresh();
+  }
+
   function syncOfficialMenus() {
     refreshDetectedNativeDim();
     const t = getI18n(state.prefs.language);
@@ -4565,7 +4682,73 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     }
   }
 
+  function computeLiveUnread(sum, {
+    id,
+    activeChatId = null,
+    updatedAtMs = 0,
+    pendingAnn = null,
+    localLastViewedSec = 0,
+    localViewedMs = 0,
+  } = {}) {
+    if (!sum || sum.offlineRemoteControlCache) return { isUnread: false, markedAsUnread: false };
+    const ann = pendingAnn && typeof pendingAnn === 'object'
+      ? { ...(sum.annotations || {}), ...pendingAnn }
+      : (sum.annotations || {});
+    const markedAsUnread = Boolean(ann.markedAsUnread);
+    if (ann.archived || sum.notFullyIdle) return { isUnread: false, markedAsUnread };
+    if (markedAsUnread) return { isUnread: true, markedAsUnread: true };
+    if (activeChatId && id === activeChatId) return { isUnread: false, markedAsUnread: false };
+    const modSec = Number(sum.lastModifiedTime?.seconds || 0);
+    const annViewSec = protoTsMs(ann.lastUserViewTime) / 1000;
+    const viewSec = Math.max(annViewSec, Number(localLastViewedSec || 0), Number(localViewedMs || 0) / 1000);
+    const isUnread = modSec > 0 ? modSec > viewSec : (updatedAtMs > 0 && updatedAtMs > viewSec * 1000);
+    return { isUnread, markedAsUnread: false };
+  }
+
   function readLiveE3cState(uMcFiber) {
+    // 1. Antigravity 2.43.1+ keeps live summaries, pending annotations and local view times in Redux.
+    let rf = uMcFiber;
+    let rHops = 0;
+    while (rf && rHops < 40) {
+      let dep = rf.dependencies?.firstContext;
+      while (dep) {
+        const store = dep.memoizedValue?.store;
+        if (store && typeof store.getState === 'function') {
+          try {
+            const st = store.getState();
+            const rawSummaries = st?.trajectorySummaries?.summaries;
+            if (rawSummaries && typeof rawSummaries === 'object' && !Array.isArray(rawSummaries)) {
+              const summaries = [];
+              for (const [cascadeId, summary] of Object.entries(rawSummaries)) {
+                if (cascadeId && summary && typeof summary === 'object') {
+                  summaries.push({ cascadeId, summary });
+                }
+              }
+              if (summaries.length > 0) {
+                const projectsById = new Map();
+                const rawProjects = st?.sidebarProjects?.projects;
+                if (Array.isArray(rawProjects)) {
+                  for (const p of rawProjects) {
+                    if (p?.id) projectsById.set(p.id, p);
+                  }
+                }
+                return {
+                  summaries,
+                  projectsById,
+                  localLastViewedTimes: st?.conversation?.localLastViewedTimes || null,
+                  pendingAnnotations: st?.trajectorySummaries?.pendingAnnotations || null,
+                  pendingWorking: st?.trajectorySummaries?.pendingWorking || null,
+                };
+              }
+            }
+          } catch { /* boundary: fall through to legacy hook scan */ }
+        }
+        dep = dep.next;
+      }
+      rf = rf.return;
+      rHops += 1;
+    }
+
     let f = uMcFiber?.return;
     let e3c = null;
     let hops = 0;
@@ -4676,7 +4859,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const useExactVisibleFilter = activeFilters.length > 0 && !postMainHasCollapseOrShowMore;
     const nowMs = Date.now();
 
-    const { summaries, projectsById } = readLiveE3cState(uMcFiber);
+    const {
+      summaries,
+      projectsById,
+      localLastViewedTimes = null,
+      pendingAnnotations = null,
+      pendingWorking = null,
+    } = readLiveE3cState(uMcFiber);
     if (!summaries || !summaries.length) {
       const fallbackList = [];
       for (const c of collectorMap.values()) {
@@ -4707,35 +4896,47 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
       if (excludedIds.has(id) || sum.killed) continue;
       const meta = sum.trajectoryMetadata || {};
-      if (meta.parentConversationId || meta.isBattleModeFork || meta.sourceMetadata?.hideFromConversationList) continue;
-      if (Array.isArray(sum.annotations?.tags) && sum.annotations.tags.includes('coordinator')) continue;
+      const isHiddenTrajectory = Boolean(
+        meta.parentConversationId
+        || meta.subagentSpec
+        || meta.isBattleModeFork
+        || meta.sourceMetadata?.hideFromConversationList
+        || sum.trajectoryType === 3
+        || sum.trajectoryType === 5
+      );
+      if (isHiddenTrajectory) continue;
+      const pendingAnn = pendingAnnotations && typeof pendingAnnotations === 'object' ? pendingAnnotations[id] : null;
+      const ann = pendingAnn && typeof pendingAnn === 'object' ? { ...(sum.annotations || {}), ...pendingAnn } : (sum.annotations || {});
+      if (Array.isArray(ann.tags) && ann.tags.includes('coordinator')) continue;
 
       const base = collectorMap.get(id);
-      const isArchived = Boolean(sum.annotations?.archived) || Boolean(base?.isArchived);
+      const isArchived = Boolean(ann.archived) || Boolean(base?.isArchived);
       if (archivedOnly ? !isArchived : isArchived) continue;
 
       const updatedAtMs = protoTsMs(sum.lastModifiedTime) || base?.updatedAtMs || 0;
       const userInputAtMs = protoTsMs(sum.lastUserInputTime) || base?.userInputAtMs || 0;
-      if (collectorMap.size > 0 && !base) {
-        if (meta.nestingDepth && meta.nestingDepth > 0) continue;
-        if (sum.trajectoryType === 3 || sum.trajectoryType === 5) continue;
-      }
+      if (collectorMap.size > 0 && !base && meta.nestingDepth && meta.nestingDepth > 0) continue;
 
+      const hasRunningWork = Boolean(
+        sum.notFullyIdle
+        || Number(sum.backgroundTaskCount || 0) > 0
+        || sum.hasRunningSubagents
+        || pendingWorking?.[id]
+        || sum.status === 2
+        || sum.status === 4
+      );
       const statusGroup = (sum.waitingSteps?.length ?? 0) > 0
         ? 'blocked'
-        : ((sum.notFullyIdle || Number(sum.backgroundTaskCount || 0) > 0 || sum.hasRunningSubagents
-          || sum.status === 2 || sum.status === 4) ? 'in_progress' : 'idle');
+        : (hasRunningWork ? 'in_progress' : 'idle');
 
-      const markedAsUnread = Boolean(sum.annotations?.markedAsUnread);
-      let isUnread = false;
-      if (id !== activeChatId) {
-        if (markedAsUnread) {
-          isUnread = true;
-        } else if (updatedAtMs > 0) {
-          const viewMs = Math.max(protoTsMs(sum.annotations?.lastUserViewTime), state.localViewedMs.get(id) || 0);
-          isUnread = updatedAtMs > viewMs + 500;
-        }
-      }
+      const { isUnread, markedAsUnread } = computeLiveUnread(sum, {
+        id,
+        activeChatId,
+        updatedAtMs,
+        pendingAnn,
+        localLastViewedSec: Number(localLastViewedTimes?.[id] || 0),
+        localViewedMs: state.localViewedMs.get(id) || 0,
+      });
 
       const rawProjectId = meta.projectId && meta.projectId !== 'outside-of-project' ? meta.projectId : '';
       const liveProj = rawProjectId ? projectsById.get(rawProjectId) : null;
@@ -4745,8 +4946,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       const wsUri = meta.workspaceUris?.[0] || sum.workspaces?.[0]?.workspaceFolderAbsoluteUri || '';
       const repoName = base?.repoName || basenameUri(wsUri) || projectName || '';
       const envKind = base?.envKind || (/(?:vscode-remote|ssh|https?):\/\//i.test(wsUri) ? 'cloud' : 'local');
-      const title = String(sum.annotations?.title || sum.summary || base?.title || 'Untitled').replace(/\s+/g, ' ').trim();
-      const groupId = String(sum.annotations?.groupId || sum.groupId || base?.groupId || '').trim();
+      const rawTitle = ann.title || sum.summary || base?.title || 'Untitled';
+      const title = String(rawTitle).replace(/\s+/g, ' ').trim();
+      const groupId = String(ann.groupId || sum.groupId || base?.groupId || '').trim();
 
       const convObj = {
         id,
@@ -5133,6 +5335,29 @@ button:has(.agy-fold-label):hover .agy-fold-label {
                     },
                   })
                 : h('span', { className: 'truncate text-[12.5px] font-medium' }, item.label),
+            !item.isCollapsed && item._agyFoldKey && item._agyFoldCount > 0 && item._agyFoldLabel
+              ? h('span', {
+                  role: 'button',
+                  tabIndex: 0,
+                  className: 'agy-header-fold-btn shrink-0',
+                  'data-agy-fold-key': item._agyFoldKey,
+                  'aria-expanded': Boolean(item._agyFoldExpanded),
+                  onPointerDown: ev => ev.stopPropagation(),
+                  onMouseDown: ev => ev.stopPropagation(),
+                  onClick: ev => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    toggleReadIdleFold(item._agyFoldKey);
+                  },
+                  onKeyDown: ev => {
+                    if (ev.key === 'Enter' || ev.key === ' ') {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      toggleReadIdleFold(item._agyFoldKey);
+                    }
+                  },
+                }, item._agyFoldLabel)
+              : null,
           ),
           rightEl,
         ),
@@ -5340,10 +5565,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
           return;
         }
         if (typeof groupId === 'string' && groupId.startsWith('agy-fold:')) {
-          const pathKey = groupId.slice('agy-fold:'.length);
-          if (state.expandedReadIdleGroups.has(pathKey)) state.expandedReadIdleGroups.delete(pathKey);
-          else state.expandedReadIdleGroups.add(pathKey);
-          requestReactRefresh();
+          toggleReadIdleFold(groupId.slice('agy-fold:'.length));
           return;
         }
         if (typeof groupId === 'string' && groupId.startsWith('agy-page:')) {

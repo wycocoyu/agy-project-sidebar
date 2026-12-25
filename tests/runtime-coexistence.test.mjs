@@ -250,17 +250,18 @@ test('Requirement, Status + Requirement, and Requirement + Status produce distin
   assert.ok(progSlice.some(x => x.type === 'row' && x.cascadeId === 'r12-run'));
   assert.ok(progSlice.some(x => x.type === 'row' && x.cascadeId === 'r12-unr'));
   assert.equal(progSlice.some(x => x.type === 'row' && x.cascadeId === 'r12-old1'), false);
-  const foldToggle = progSlice.find(x => x.type === 'show-more' && x.groupId.startsWith('agy-fold:'));
-  assert.ok(foldToggle && foldToggle.label.includes('2'));
+  const foldHdr = progSlice.find(x => x._agyKind === 'req-header' && x._agyFoldKey);
+  assert.ok(foldHdr && foldHdr._agyFoldLabel.includes('2'), 'the progressive fold chip sits inline on the topic header');
+  assert.equal(progSlice.some(x => x.type === 'show-more' && String(x.groupId).startsWith('agy-fold:')), false, 'no bottom show-more fold row sits below a topic group');
 
-  // Clicking the progressive fold toggle reveals the 2 read idle siblings (including 'Issue 12 历史压测日志')
-  const foldKey = foldToggle.groupId.slice('agy-fold:'.length);
+  // Clicking the inline fold chip reveals the 2 read idle siblings (including 'Issue 12 历史压测日志')
+  const foldKey = foldHdr._agyFoldKey;
   const expandedItems = buildVirtualItemsForDims(sampleConvs, ['status', 'requirement'], {
     expandedReadIdleKeys: [foldKey],
   });
   assert.ok(expandedItems.some(x => x.type === 'row' && x.cascadeId === 'r12-old1'));
   assert.ok(expandedItems.some(x => x.type === 'row' && x.cascadeId === 'r12-old2'));
-  assert.ok(expandedItems.some(x => x.type === 'show-more' && x.label.includes('收起')));
+  assert.ok(expandedItems.some(x => x._agyKind === 'req-header' && x._agyFoldKey === foldKey && x._agyFoldLabel.includes('收起')));
 
   // Idle section: collapsed req headers interleave with unwrapped untagged rows in isUnread -> latestMs order
   const idleSlice = itemsSR.slice(idleIdx + 1);
@@ -537,7 +538,10 @@ test('resolveRevealPlan expands collapsed ancestors, Inbox, Plan A read-idle fol
     nowMs: now,
   });
   assert.equal(plan3.found, true);
-  assert.deepEqual(plan3.toggleOps, [{ toggleKey: 'col:inbox', action: 'delete' }]);
+  assert.deepEqual(plan3.toggleOps, [
+    { toggleKey: 'col:inbox', action: 'delete' },
+    { toggleKey: 'exp:inbox/req:ISSUE:Q94', action: 'add' },
+  ]);
   assert.equal(plan3.items[plan3.virtualIndex].cascadeId, 'snoozed-1');
 
   // 4) Paginated cluster #48 in Requirement-only view

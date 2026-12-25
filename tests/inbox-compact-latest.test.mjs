@@ -80,8 +80,7 @@ const BASELINE_GROUPED = [
   HEADER3,
   '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700032400000,"_agyRunning":0,"_agyToggleKey":"col:inbox/req:TOPIC:alpha","_agyTopicKey":"TOPIC:alpha","_agyTotal":1,"_agyUnread":1,"_agyUnreadIds":["n1"],"count":1,"id":"header-agy-req:inbox/req:TOPIC:alpha","isCollapsed":false,"label":"ALPHA","type":"header"}',
   '{"cascadeId":"n1","groupId":"agy-nested-d1:inbox/req:TOPIC:alpha::pos=only","id":"n1","isIndented":true,"type":"row"}',
-  '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700028800000,"_agyRunning":0,"_agyToggleKey":"col:inbox/req:TOPIC:beta","_agyTopicKey":"TOPIC:beta","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:inbox/req:TOPIC:beta","isCollapsed":false,"label":"BETA","type":"header"}',
-  '{"cascadeId":"n2","groupId":"agy-nested-d1:inbox/req:TOPIC:beta::pos=only","id":"n2","isIndented":true,"type":"row"}',
+  '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700028800000,"_agyRunning":0,"_agyToggleKey":"exp:inbox/req:TOPIC:beta","_agyTopicKey":"TOPIC:beta","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:inbox/req:TOPIC:beta","isCollapsed":true,"label":"BETA","type":"header"}',
   '{"height":12,"id":"spacer-agy-inbox-topics-tail","type":"spacer"}',
   ROW('n3'),
 ];
@@ -860,10 +859,11 @@ test('revealing inside a collapsed pinned section lifts the section and the clus
     pinnedTopics: [],
     collapsedSet: new Set(['col:pinned-topics']),
   }));
-  assert.deepEqual(control.toggleOps, [], 'with nothing pinned a stray section key may not generate an op for a header that is never rendered');
+  assert.equal(control.toggleOps.some(op => op.toggleKey === 'col:pinned-topics'), false, 'with nothing pinned a stray section key may not generate an op for a header that is never rendered');
+  assert.deepEqual(control.toggleOps, [{ toggleKey: 'exp:inbox/req:TOPIC:pin', action: 'add' }], 'unpinned read topic inside inbox only expands its own exp key');
 });
 
-test('Inbox topic groups keep unread + latest 1 visible and fold older read members with reveal penetration', () => {
+test('Inbox topic groups keep unread expanded with inline fold chips, collapse read topics by default, and cap read topics at 3 with reveal penetration', () => {
   const convs = [
     { id: 'u1', title: '1224 | 设计 | 长任务机制与goal差异', statusGroup: 'idle', isUnread: true, updatedAtMs: NOW - 10 * 60_000, projectKey: 'p1' },
     { id: 'u2', title: '1224 | 分析 | AGY Swarm 机制与开源复刻', statusGroup: 'idle', isUnread: true, updatedAtMs: NOW - 20 * 60_000, projectKey: 'p1' },
@@ -889,31 +889,49 @@ test('Inbox topic groups keep unread + latest 1 visible and fold older read memb
     t: zh,
   });
 
-  // Topic 1 (2 unread + 1 older read): shows u1, u2 and folds r-old
+  // Topic 1 (2 unread + 1 older read): auto-expanded, shows u1, u2 and carries inline fold chip on header (no bottom fold row)
+  const longRunHdr = items.find(it => it.id === 'header-agy-req:inbox/req:TOPIC:agy 长任务机制');
   const longRunRows = items.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:inbox/req:TOPIC:agy 长任务机制'));
   assert.deepEqual(longRunRows.map(it => it.cascadeId), ['u1', 'u2']);
-  assert.ok(items.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:agy 长任务机制' && it.label === '+1 条已读'));
+  assert.equal(longRunHdr._agyFoldKey, 'inbox/req:TOPIC:agy 长任务机制');
+  assert.equal(longRunHdr._agyFoldLabel, '+1 条已读');
+  assert.equal(items.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:agy 长任务机制'), false);
 
-  // Topic 2 (all 3 read): keeps only latest 1 (pc-new) with ::pos=only and folds pc-old1, pc-old2
-  const pcRows = items.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:inbox/req:TOPIC:pc 和 ov'));
+  // Topic 2 (all 3 read): collapses to 1 line by default; expanding shows pc-new + inline '+2 条已读' on header
+  const pcHdrCollapsed = items.find(it => it.id === 'header-agy-req:inbox/req:TOPIC:pc 和 ov');
+  assert.equal(pcHdrCollapsed.isCollapsed, true);
+  assert.equal(pcHdrCollapsed._agyToggleKey, 'exp:inbox/req:TOPIC:pc 和 ov');
+  assert.equal(items.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:inbox/req:TOPIC:pc 和 ov')).length, 0);
+
+  const pcOpened = api.buildVirtualItemsForDims(convs, ['status', 'topic'], {
+    inbox: INBOX_PREFS,
+    nowMs: NOW,
+    topicOverrides: overrides,
+    explicitTopicsOnly: true,
+    collapsedKeys: ['exp:inbox/req:TOPIC:pc 和 ov'],
+    t: zh,
+  });
+  const pcHdrOpen = pcOpened.find(it => it.id === 'header-agy-req:inbox/req:TOPIC:pc 和 ov');
+  const pcRows = pcOpened.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:inbox/req:TOPIC:pc 和 ov'));
   assert.deepEqual(pcRows.map(it => it.cascadeId), ['pc-new']);
   assert.equal(pcRows[0].groupId, 'agy-nested-d1:inbox/req:TOPIC:pc 和 ov::pos=only');
-  assert.ok(items.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:pc 和 ov' && it.label === '+2 条已读'));
+  assert.equal(pcHdrOpen._agyFoldLabel, '+2 条已读');
 
-  // Expanding pc fold reveals all 3 with collapse label
+  // Expanding pc member fold reveals all 3 with inline collapse label
   const expanded = api.buildVirtualItemsForDims(convs, ['status', 'topic'], {
     inbox: INBOX_PREFS,
     nowMs: NOW,
     topicOverrides: overrides,
     explicitTopicsOnly: true,
+    collapsedKeys: ['exp:inbox/req:TOPIC:pc 和 ov'],
     expandedReadIdleKeys: ['inbox/req:TOPIC:pc 和 ov'],
     t: zh,
   });
   const pcRowsExp = expanded.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:inbox/req:TOPIC:pc 和 ov'));
   assert.deepEqual(pcRowsExp.map(it => it.cascadeId), ['pc-new', 'pc-old1', 'pc-old2']);
-  assert.ok(expanded.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:pc 和 ov' && it.label === '收起已读'));
+  assert.equal(expanded.find(it => it.id === 'header-agy-req:inbox/req:TOPIC:pc 和 ov')._agyFoldLabel, '收起已读');
 
-  // resolveRevealPlan penetrates the inbox topic fold to locate pc-old2
+  // resolveRevealPlan penetrates both the read-topic collapse and the member fold to locate pc-old2
   const plan = api.resolveRevealPlan(convs, ['status', 'topic'], 'pc-old2', {
     inbox: INBOX_PREFS,
     nowMs: NOW,
@@ -922,5 +940,61 @@ test('Inbox topic groups keep unread + latest 1 visible and fold older read memb
     t: zh,
   });
   assert.equal(plan.found, true);
+  assert.deepEqual(plan.toggleOps, [{ toggleKey: 'exp:inbox/req:TOPIC:pc 和 ov', action: 'add' }]);
   assert.ok(plan.readIdleKeys.includes('inbox/req:TOPIC:pc 和 ov'));
+});
+
+test('Proposal A keeps unread standalone above read topics, caps read topics at 3, and penetrates all 3 folds on reveal', () => {
+  const convs = [
+    { id: 'u-free', title: '普通未读会话', statusGroup: 'idle', isUnread: true, updatedAtMs: NOW - 5 * 60_000, projectKey: 'p1' },
+    { id: 't-u', title: '未读话题成员', statusGroup: 'idle', isUnread: true, updatedAtMs: NOW - 8 * 60_000, projectKey: 'p1' },
+    { id: 'r1', title: '已读话题1', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 1 * 3600_000, projectKey: 'p1' },
+    { id: 'r2', title: '已读话题2', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 2 * 3600_000, projectKey: 'p1' },
+    { id: 'r3', title: '已读话题3', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 3 * 3600_000, projectKey: 'p1' },
+    { id: 'r4', title: '已读话题4', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 4 * 3600_000, projectKey: 'p1' },
+    { id: 'r5-new', title: '已读话题5新', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 5 * 3600_000, projectKey: 'p1' },
+    { id: 'r5-old', title: '已读话题5旧', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 6 * 3600_000, projectKey: 'p1' },
+    { id: 's-read', title: '普通已读会话', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 30 * 60_000, projectKey: 'p1' },
+  ];
+  const overrides = {
+    't-u': { key: 'TOPIC:live', label: 'Live' },
+    r1: { key: 'TOPIC:t1', label: 'T1' },
+    r2: { key: 'TOPIC:t2', label: 'T2' },
+    r3: { key: 'TOPIC:t3', label: 'T3' },
+    r4: { key: 'TOPIC:t4', label: 'T4' },
+    'r5-new': { key: 'TOPIC:t5', label: 'T5' },
+    'r5-old': { key: 'TOPIC:t5', label: 'T5' },
+  };
+  const zh = createI18n('zh-CN');
+  const items = api.buildVirtualItemsForDims(convs, ['status', 'topic'], {
+    inbox: INBOX_PREFS,
+    nowMs: NOW,
+    topicOverrides: overrides,
+    explicitTopicsOnly: true,
+    t: zh,
+  });
+
+  const idxOf = pred => items.findIndex(pred);
+  assert.ok(idxOf(it => it.cascadeId === 'u-free') < idxOf(it => it._agyTopicKey === 'TOPIC:t1'), 'unread standalone stays above all read topics');
+  assert.ok(idxOf(it => it._agyTopicKey === 'TOPIC:live') < idxOf(it => it._agyTopicKey === 'TOPIC:t1'), 'unread topic stays above all read topics');
+  assert.equal(items.some(it => it.cascadeId === 't-u'), true, 'unread topic expands automatically');
+
+  const readHeaders = items.filter(it => it._agyKind === 'req-header' && String(it._agyToggleKey).startsWith('exp:inbox/req:'));
+  assert.deepEqual(readHeaders.map(it => it._agyTopicKey), ['TOPIC:t1', 'TOPIC:t2', 'TOPIC:t3'], 'read topics cap at 3 collapsed headers');
+  const capFold = items.find(it => it.groupId === 'agy-fold:inbox:read-topics');
+  assert.ok(capFold && capFold.label === '+2 个已读话题' && capFold._agyIndentPx === 8);
+  assert.ok(idxOf(it => it.id === 'spacer-agy-inbox-topics-tail') < idxOf(it => it.cascadeId === 's-read'), 'read standalone stays right below the capped read-topic block');
+
+  // Triple-nested reveal penetrates read-topics cap + collapsed topic + older read member in one pass
+  const plan = api.resolveRevealPlan(convs, ['status', 'topic'], 'r5-old', {
+    inbox: INBOX_PREFS,
+    nowMs: NOW,
+    topicOverrides: overrides,
+    explicitTopicsOnly: true,
+    t: zh,
+  });
+  assert.equal(plan.found, true);
+  assert.ok(plan.readIdleKeys.includes('inbox:read-topics'));
+  assert.ok(plan.readIdleKeys.includes('inbox/req:TOPIC:t5'));
+  assert.deepEqual(plan.toggleOps, [{ toggleKey: 'exp:inbox/req:TOPIC:t5', action: 'add' }]);
 });
