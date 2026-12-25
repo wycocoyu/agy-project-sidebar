@@ -309,12 +309,48 @@ test('pinning a topic is an idempotent front insert and unpinning leaves the sur
   assert.deepEqual(togglePinnedTopic(['TOPIC:a'], null), { next: ['TOPIC:a'], pinned: false, changed: false });
   assert.deepEqual(togglePinnedTopic(undefined, 'TOPIC:a').next, ['TOPIC:a']);
 
-  const body = fnBody('pinTopicGroup');
-  assert.ok(/updatePrefs\(\{\s*pinnedTopics:\s*res\.next\s*\}\)/.test(body), 'pin must persist exactly { pinnedTopics }');
-  assert.ok(/if\s*\(\s*!res\.changed\s*\)\s*return/.test(body), 'a no-op toggle may not write the preferences store');
-  assert.ok(/updatePrefs\(\{\s*pinnedTopics:\s*prev\s*\}\)/.test(body), 'the undo has to restore the captured array');
-  assert.ok(/\[\.\.\.state\.prefs\.pinnedTopics\]/.test(body), 'the captured array must be a copy, not an alias of live state');
-  assert.equal(body.includes('topicOverrides'), false, 'pinning a topic may never rewrite the topic table');
+  // data ownership is the one pinTopicGroup invariant no seam can observe, so it stays a source check
+  assert.equal(fnBody('pinTopicGroup').includes('topicOverrides'), false, 'pinning a topic may never rewrite the topic table');
+
+  // #167 裁定 1-2: only the click proves the button is wired. `deps.pinTopicGroup` is the injection seam,
+  // so the pin row is asserted as behaviour instead of as a regex over the function body.
+  const zh = createI18n('zh-CN');
+  const headerButtons = element => {
+    const found = [];
+    const walk = node => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type === 'button') found.push(node.props);
+      [].concat(node.props?.children || []).filter(Boolean).forEach(walk);
+    };
+    walk(element);
+    return found;
+  };
+  const makeActions = (item, prefs, pinTopicGroup) => need('makeHeaderActions')(item, 'bg-sidebar', { t: zh, prefs, pinTopicGroup });
+  const headerItem = topicKey => ({ id: `req:${topicKey}`, _agyKind: 'req-header', _agyTopicKey: topicKey, label: 'GAMMA' });
+  const pinButtonOf = (topicKey, pinnedTopics, onPin) => {
+    const hits = headerButtons(makeActions(headerItem(topicKey), { pinnedTopics }, onPin))
+      .filter(p => p['data-testid'] === 'agy-topic-pin-btn');
+    assert.equal(hits.length, 1, `a topic header must carry exactly one pin button, got ${hits.length}`);
+    return hits[0];
+  };
+
+  const pinCalls = [];
+  const unpinned = pinButtonOf('TOPIC:GAMMA', [], key => pinCalls.push(key));
+  assert.equal(unpinned['data-pinned'], 'false');
+  assert.equal(unpinned.title, zh.topicMenuPin, 'the resting state has to offer 置顶分组, from the live copy table');
+  unpinned.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(pinCalls, ['TOPIC:GAMMA'], 'the pin button must call the pin action with its own topic key');
+
+  const stickyCalls = [];
+  const sticky = pinButtonOf('TOPIC:GAMMA', ['TOPIC:GAMMA'], key => stickyCalls.push(key));
+  assert.equal(sticky['data-pinned'], 'true');
+  assert.equal(sticky.title, zh.topicMenuUnpin, 'a pinned group has to offer the reverse action on the same button');
+  sticky.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(stickyCalls, ['TOPIC:GAMMA'], 'the same control toggles, it is never a second pinned-only button');
+
+  const pendingCalls = [];
+  assert.deepEqual(headerButtons(makeActions(headerItem(api.PENDING_TOPIC_KEY), { pinnedTopics: [] }, () => pendingCalls.push('pending'))), [], 'the pending bucket has no stable key, so it may offer no topic action at all');
+  assert.deepEqual(pendingCalls, []);
 });
 
 test('orderByPinnedTopics is a stable partition that never invents, drops or aliases an item', () => {
@@ -377,6 +413,18 @@ test('a pinned topic is lifted into the global pinned section and disappears fro
   assert.equal(section._agyToggleKey, 'col:pinned-topics');
   assert.equal(section.count, 1, 'the section badge counts pinned clusters, not conversations');
   assert.equal(section.isCollapsed, false, 'the section itself is open by default, only an idle cluster inside it folds');
+
+  // #167 裁定 3: every topic in the shared fixture holds exactly one conversation, so the assertion above
+  // cannot tell clusters from conversations. A pinned cluster of two must still badge as 1.
+  const twoInGamma = layout(['status', 'topic'], {
+    pinnedTopics: ['TOPIC:gamma'],
+    topicOverrides: { ...LAYOUT_OVERRIDES, 'p-beta': { key: 'TOPIC:GAMMA', label: 'GAMMA' } },
+  });
+  const pairSection = twoInGamma.find(it => it.id === 'header-agy:pinned-topics');
+  assert.ok(pairSection, 'a pinned cluster of two still owns the pinned section');
+  assert.equal(twoInGamma.filter(it => it.cascadeId === 'p-gamma' || it.cascadeId === 'p-beta').length, 0, 'both members stay behind the collapsed header, neither leaks out');
+  assert.equal(twoInGamma.filter(it => it._agyTopicKey === 'TOPIC:gamma').length, 1, 'the borrowed row joins the cluster instead of starting a second one');
+  assert.equal(pairSection.count, 1, 'the badge counts the pinned cluster, never the conversations inside it');
 
   const opened = layout(['status', 'topic'], {
     pinnedTopics: ['TOPIC:gamma'],

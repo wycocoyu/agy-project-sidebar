@@ -627,6 +627,16 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
     return node;
   };
 
+  // the store is authoritative after a write, which is what the real bridge does: patchTopics lands the
+  // delta and setPreferences answers with the whole map. Without it a second click on a menu row that
+  // outlived its own override could never observe the "nothing to restore" state.
+  const topicStore = {
+    overrides: {
+      'conv-ctx-1': { key: 'TOPIC:已有话题', label: '已有话题' },
+      'conv-ctx-2': { key: 'TOPIC:已有话题', label: '已有话题' },
+    },
+  };
+
   const row = mkNode('div', { 'data-testid': 'conversation-row-sidebar', 'data-cascade-id': 'conv-ctx-1' });
   const kebab = mkNode('button', { 'data-testid': 'conversation-kebab' });
   row.appendChild(kebab);
@@ -657,7 +667,7 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
     documentElement: mkNode('html'),
     createElement: tag => mkNode(tag),
     createElementNS: (_ns, tag) => mkNode(tag),
-    getElementById: id => [varsHost, listEl, menu].find(n => n.id === id) || (id === 'agy-project-sidebar-style' ? null : null),
+    getElementById: id => [varsHost, listEl, menu].find(n => n.id === id) || body.children.find(n => n.id === id) || null,
     querySelector: sel => body.querySelector(sel),
     querySelectorAll: sel => body.querySelectorAll(sel),
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
@@ -685,13 +695,18 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
           groupByDimensions: ['status', 'topic'],
           inboxEnabled: true,
           collapsedGroupKeys: [],
-          topicOverrides: { 'conv-ctx-2': { key: 'TOPIC:已有话题', label: '已有话题' } },
+          topicOverrides: topicStore.overrides,
           groupIdleAtMs: {},
           language: 'zh-CN',
         },
       }),
-      setPreferences: async patch => patch,
-      patchTopics: async input => { patches.push(input); return {}; },
+      setPreferences: async patch => ({ ...patch, topicOverrides: { ...topicStore.overrides } }),
+      patchTopics: async input => {
+        patches.push(input);
+        for (const [id, entry] of Object.entries(input?.updates || {})) topicStore.overrides[id] = entry;
+        for (const id of input?.remove || []) delete topicStore.overrides[id];
+        return {};
+      },
     },
   };
   win.window = win;
@@ -760,6 +775,14 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
     const slots = menu.children.map(n => n.getAttribute('data-testid'));
     assert.equal(slots.indexOf('conversation-new-topic-menu-item') < slots.indexOf('conversation-copy-submenu'), true);
 
+    // #145: the promoted row is a first-level entry in its own right, so the injected block reads
+    // 新建话题 → 移动到话题 → 移出本话题 and still stays ahead of the Host tail it is inserted before.
+    assert.deepEqual(ids, [
+      'conversation-new-topic-menu-item', 'conversation-move-topic-submenu', 'conversation-remove-topic-menu-item',
+    ], 'exactly one of each first-level topic entry, in contract order');
+    assert.equal(slots.indexOf('conversation-remove-topic-menu-item') > slots.indexOf('conversation-move-topic-submenu'), true);
+    assert.equal(slots.indexOf('conversation-remove-topic-menu-item') < slots.indexOf('conversation-copy-submenu'), true, 'the promoted row may not spill past the Host tail');
+
     // re-entrant syncs must not stack a second copy of anything
     moCallback?.();
     win.emit('pointerdown', { target: kebab });
@@ -769,8 +792,57 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
       ctxNodes().map(n => n.getAttribute('data-testid')).sort(),
       ids.slice().sort(),
     );
+
+    // #139-3 / #139-4: drive the live nodes, so the promoted row is proven reachable exactly once
+    // (the remount below tears this mount down, and a detached node belongs to a dead closure).
+    const moveRow = injected[1];
+    for (const fn of moveRow.listeners.get('click') || []) fn({ preventDefault() {}, stopPropagation() {} });
+    const pop = body.children.find(n => n.id === 'agy-move-topic-popover');
+    assert.ok(pop, 'clicking 移动到话题 must open the move popover');
+    const popIds = pop.children.map(n => n.getAttribute('data-testid') ?? '');
+    assert.equal(popIds.every(id => id.startsWith('conversation-move-topic-item-')), true, `the popover offers move targets only: ${popIds.join(',')}`);
+    assert.equal(popIds.filter(id => id === 'conversation-remove-topic-menu-item').length, 0, '移出本话题 must not be re-offered inside the move popover');
+
+    const removeRow = injected[2];
+    for (const fn of removeRow.listeners.get('click') || []) fn({ preventDefault() {}, stopPropagation() {} });
+    assert.deepEqual(patches, [{ updates: {}, remove: ['conv-ctx-1'] }], 'the first-level row writes an unassign delta through the bridge');
+    assert.equal(body.children.some(n => n.id === 'agy-move-topic-popover'), false, 'the action must close the move popover it left open');
+    const toast = body.children.filter(n => n.id === 'agy-inbox-toast').at(-1);
+    assert.ok(toast, 'the action must confirm itself with a toast');
+    const undo = toast.querySelector('[data-testid="agy-inbox-undo-button"]');
+    assert.ok(undo, 'a row that had a persisted override is restorable, so the toast must carry undo');
+    for (const fn of undo.listeners.get('click') || []) fn({ preventDefault() {}, stopPropagation() {} });
+    assert.deepEqual(
+      patches[1],
+      { updates: { 'conv-ctx-1': { key: 'TOPIC:已有话题', label: '已有话题' } }, remove: [] },
+      'undo has to put the exact previous entry back, not re-derive it',
+    );
+
+    // #167 裁定 1 + 2: the injected row stays in the Host menu until the next sync, so a user can click it
+    // again after the removal already landed. The write is still owed, but there is nothing left to
+    // restore, so the confirmation must stop offering an undo button for it.
+    for (const fn of removeRow.listeners.get('click') || []) fn({ preventDefault() {}, stopPropagation() {} });
+    await tick();
+    const reRemoved = body.children.filter(n => n.id === 'agy-inbox-toast').at(-1);
+    assert.ok(reRemoved?.querySelector('[data-testid="agy-inbox-undo-button"]'), 'the entry the undo restored is there to lose a second time');
+    for (const fn of removeRow.listeners.get('click') || []) fn({ preventDefault() {}, stopPropagation() {} });
+    assert.equal(patches.length, 4, `every click owes exactly one delta, and a stale row is not a no-op: ${JSON.stringify(patches)}`);
+    const stale = patches[3];
+    assert.deepEqual(stale, { updates: {}, remove: ['conv-ctx-1'] }, 'the stale row still removes itself through the bridge');
+    assert.equal('conv-ctx-1' in stale.updates, false, 'an empty previous may never leave a key in updates, or the read side still counts the row as an explicit topic member');
+    const staleToasts = body.children.filter(n => n.id === 'agy-inbox-toast');
+    assert.equal(staleToasts.length, 1, `a new confirmation replaces the previous one instead of stacking: ${staleToasts.length}`);
+    assert.equal(staleToasts[0].querySelector('[data-testid="agy-inbox-undo-button"]'), null, 'nothing was lost, so the toast may not promise to bring it back');
+    const rowLabel = removeRow.children.map(c => c.textContent).join('');
+    assert.ok(rowLabel, 'the promoted row must render its own label, or the toast comparison below proves nothing');
+    assert.equal(staleToasts[0].children.map(c => c.textContent).includes(rowLabel), true, `the stale confirmation has to name the promoted row: ${JSON.stringify({ toast: staleToasts[0].children.map(c => c.textContent), rowLabel })}`);
+
+    // the naming gate further down asserts that entering naming writes nothing, so start it from an empty log
+    patches.length = 0;
+
     // remount against a conversation set without any topic override: the conditional entry must be
     // reclaimed and nodes must drop to the single unconditional entry (not stay pinned at 2)
+    topicStore.overrides = {};
     win.__agyProjectSidebarDispose();
     assert.equal(ctxNodes().length, 0, 'dispose must detach every injected entry');
     assert.equal(win.__agyProjectSidebarDiag, undefined, 'dispose must drop the diagnostic hook');

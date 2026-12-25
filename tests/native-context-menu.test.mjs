@@ -335,13 +335,21 @@ test('injectTopicActions filters the Host items it cannot show and inserts the t
   const out = injectTopicActions(raw, { ...input, handlers });
 
   assert.equal(JSON.stringify(raw.map(x => (x ? Object.keys(x).sort().join(',') : 'null'))), frozen, 'the Host array must never be mutated in place');
-  assert.deepEqual(out.map(x => x.id ?? x.type), ['rename', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'delete']);
+  // wave 4: 移出本话题 left the submenu and became a top-level action, so it lands immediately after
+  // 移动到话题 and owns no separator of its own. The Host rule count is the thing that must not move.
+  assert.deepEqual(out.map(x => x.id ?? x.type), ['rename', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'agy-ctx-remove-topic', 'delete']);
   assert.equal(out.filter(x => x?.type === 'separator').length, 1, 'the doubled separator collapses to one and the trailing one is dropped');
 
   const moved = out.find(x => x.id === 'agy-ctx-move-topic');
   assert.equal(moved.type, 'submenu');
-  assert.deepEqual(moved.items.map(x => x.id ?? x.type), ['agy-ctx-move-topic:alpha', 'separator', 'agy-ctx-remove-topic']);
+  assert.deepEqual(moved.items.map(x => x.id ?? x.type), ['agy-ctx-move-topic:alpha']);
   assert.equal(moved.items[0].label, 'ALPHA');
+
+  // #139-1: promoting the row must not leave the old copy behind, and #145 fixes its slot
+  const flat = out.flatMap(x => [x.id ?? x.type, ...(x.items ?? []).map(y => y.id ?? y.type)]);
+  assert.equal(flat.filter(id => id === 'agy-ctx-remove-topic').length, 1, 'the menu carries exactly one remove node');
+  assert.equal(out.findIndex(x => x.id === 'agy-ctx-remove-topic'), out.findIndex(x => x.id === 'agy-ctx-move-topic') + 1);
+  assert.equal(moved.items.some(x => x?.type === 'separator'), false, 'the submenu is topics only');
 
   // every click handler lives in the Map, keyed by the id the main process will echo back
   assert.deepEqual([...handlers.keys()].sort(), ['agy-ctx-move-topic:alpha', 'agy-ctx-new-topic', 'agy-ctx-remove-topic']);
@@ -355,8 +363,8 @@ test('injectTopicActions covers the three switch combinations and the fallback i
   const both = injectTopicActions([hostItem('rename'), hostItem('mark-read')], {
     ...base, spec: { showNewTopic: true, showMoveSubmenu: true, showRemove: true },
   });
-  assert.deepEqual(both.map(x => x.id ?? x.type), ['rename', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic']);
-  assert.deepEqual(both[3].items.map(x => x.id ?? x.type), ['agy-ctx-move-topic:alpha', 'agy-ctx-move-topic:beta', 'separator', 'agy-ctx-remove-topic']);
+  assert.deepEqual(both.map(x => x.id ?? x.type), ['rename', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'agy-ctx-remove-topic']);
+  assert.deepEqual(both[3].items.map(x => x.id ?? x.type), ['agy-ctx-move-topic:alpha', 'agy-ctx-move-topic:beta']);
 
   const noRemove = injectTopicActions([hostItem('rename'), hostItem('mark-read')], {
     ...base, spec: { showNewTopic: true, showMoveSubmenu: true, showRemove: false },
@@ -366,7 +374,8 @@ test('injectTopicActions covers the three switch combinations and the fallback i
   const onlyNew = injectTopicActions([hostItem('rename'), hostItem('mark-read')], {
     ...base, spec: { showNewTopic: true, showMoveSubmenu: false, showRemove: true },
   });
-  assert.deepEqual(onlyNew.map(x => x.id ?? x.type), ['rename', 'mark-read', 'agy-ctx-new-topic']);
+  // 移出本话题 is independent of the move submenu: with nothing to move into, it must still be offered
+  assert.deepEqual(onlyNew.map(x => x.id ?? x.type), ['rename', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-remove-topic']);
 
   const onlyMove = injectTopicActions([hostItem('rename'), hostItem('mark-read')], {
     ...base, spec: { showNewTopic: false, showMoveSubmenu: true, showRemove: false },
@@ -410,7 +419,8 @@ test('the native topic submenu is capped and slugged exactly like the DOM menu',
 
   const injected = injectTopicActions([hostItem('mark-read')], { convId: 'c-1', labels, topics: built.items, spec: built });
   const submenu = injected.find(x => x.id === 'agy-ctx-move-topic').items;
-  assert.equal(submenu.length, NATIVE_MENU_MAX_TOPICS + 2, 'the native submenu carries the capped list plus the remove separator and item');
+  assert.equal(submenu.length, NATIVE_MENU_MAX_TOPICS, 'the cap counts topics only; the remove row no longer rides inside the submenu');
+  assert.equal(injected.filter(x => x.id === 'agy-ctx-remove-topic').length, 1, 'a capped catalog must not cost the row its top-level 移出本话题');
   assert.equal(submenu.some(x => x.id === 'agy-ctx-more-topics' || /More/.test(String(x.label))), false, 'a native submenu must not grow a second-level More entry');
 
   // a topic without a precomputed slug falls back to resolveTopicSlug(key)
@@ -519,7 +529,7 @@ test('a serialised native menu click still runs the Host original handler', () =
   };
 
   // the ids the main process echoes back are the item ids we serialised
-  assert.deepEqual(payload.map(x => x.id ?? x.type), ['rename', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'delete']);
+  assert.deepEqual(payload.map(x => x.id ?? x.type), ['rename', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'agy-ctx-remove-topic', 'delete']);
   for (const entry of payload) assert.equal(typeof entry.id === 'string' || entry.type === 'separator', true);
 
   click('rename');
@@ -877,13 +887,13 @@ test('A successful takeover blocks the Host once and keeps every Host action rea
     assert.equal(h.shown.length, 1, 'exactly one native menu may be requested per right click');
     const payload = h.shown[0];
     assert.deepEqual(payload.map(x => x.id ?? x.type), [
-      'rename', 'pin', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'delete',
+      'rename', 'pin', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'agy-ctx-remove-topic', 'delete',
     ]);
     assert.equal(payload.every(x => x.type !== 'label'), true, 'a label item would make Electron throw and drop the whole menu');
     const move = payload.find(x => x.id === 'agy-ctx-move-topic');
     assert.equal(move.type, 'submenu');
     assert.equal(Array.isArray(move.submenu), true, 'the main process reads submenu, not items');
-    assert.deepEqual(move.submenu.map(x => x.id ?? x.type), [`agy-ctx-move-topic:${resolveTopicSlug('TOPIC:alpha')}`, 'separator', 'agy-ctx-remove-topic']);
+    assert.deepEqual(move.submenu.map(x => x.id ?? x.type), [`agy-ctx-move-topic:${resolveTopicSlug('TOPIC:alpha')}`]);
     for (const entry of payload) assert.equal(hasFunction(entry), false);
 
     const diagAfterShow = h.win.__agyProjectSidebarDiag();
@@ -932,6 +942,8 @@ test('injectTopicActions cannot leave a leading, trailing or doubled separator f
     assertNoDanglingSeparators(injectTopicActions(items, {}), `shape ${at} cleaned`);
     const injected = injectTopicActions(items, { spec, convId: 'c-1', topics: [], labels: {} });
     assertNoDanglingSeparators(injected, `shape ${at} injected`);
+    // the injected block, remove row included, may never introduce a rule the Host did not already have
+    assert.equal(injected.filter(isSep).length, injectTopicActions(items, {}).filter(isSep).length, `shape ${at}: the injected block grew a separator`);
     assert.equal(injected !== items, true, `shape ${at}: the Host array is handed back as a copy`);
     assert.deepEqual(items.map(x => x.id ?? x.type), src, `shape ${at}: the Host menu array must not be mutated`);
   });
@@ -942,15 +954,15 @@ test('injectTopicActions cannot leave a leading, trailing or doubled separator f
     { id: 'rename' }, { type: 'separator' }, { id: 'mark-read' }, { type: 'separator' }, { id: 'delete' },
   ], { spec, convId: 'c-1', topics: [], labels: {} });
   assert.deepEqual(kept.map(x => x.id ?? x.type), [
-    'rename', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'separator', 'delete',
+    'rename', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'agy-ctx-remove-topic', 'separator', 'delete',
   ]);
-  assert.equal(kept.filter(isSep).length, 2);
+  assert.equal(kept.filter(isSep).length, 2, 'the promoted remove row must not add a rule of its own');
 
   // mark-read last, and a menu whose only content was rules: no rule can be left behind
   assert.deepEqual(injectTopicActions(
     [{ id: 'rename' }, { type: 'separator' }, { id: 'mark-read' }],
     { spec, convId: 'c-1', topics: [], labels: {} },
-  ).map(x => x.id ?? x.type), ['rename', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic']);
+  ).map(x => x.id ?? x.type), ['rename', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'agy-ctx-remove-topic']);
   assert.deepEqual(injectTopicActions(
     [{ id: 'copy' }, { type: 'separator' }],
     { spec: { showNewTopic: false, showMoveSubmenu: false }, convId: 'c-1', topics: [], labels: {} },
@@ -978,10 +990,10 @@ test('the injected actions keep their id contract when the labels are translated
 
   // the labels carry the shared prefix 「话题」, so a prefix match would still work here; the ids
   // prove the contract never needed one: the constants are exact, and the label is display only
-  assert.deepEqual(payload.map(x => x.id ?? x.type), ['rename', 'agy-ctx-new-topic', 'agy-ctx-move-topic']);
-  assert.deepEqual(payload.map(x => x.label ?? ''), ['重命名', labels.ctxNewTopic, labels.ctxMoveToTopic]);
-  assert.deepEqual(payload[2].submenu.map(x => x.id ?? x.type), ['agy-ctx-move-topic:zh', 'separator', 'agy-ctx-remove-topic']);
-  assert.deepEqual(payload[2].submenu.map(x => x.label ?? ''), ['中文话题', '', labels.ctxRemoveFromTopic]);
+  assert.deepEqual(payload.map(x => x.id ?? x.type), ['rename', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'agy-ctx-remove-topic']);
+  assert.deepEqual(payload.map(x => x.label ?? ''), ['重命名', labels.ctxNewTopic, labels.ctxMoveToTopic, labels.ctxRemoveFromTopic]);
+  assert.deepEqual(payload[2].submenu.map(x => x.id ?? x.type), ['agy-ctx-move-topic:zh']);
+  assert.deepEqual(payload[2].submenu.map(x => x.label ?? ''), ['中文话题']);
 
   for (const id of ['rename', 'agy-ctx-new-topic', 'agy-ctx-move-topic:zh', 'agy-ctx-remove-topic']) {
     handlers.get(id)?.();

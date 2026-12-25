@@ -560,19 +560,18 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           onClick: register(id, () => onMove(convId, topic)),
         });
       }
-      if (spec.showRemove) {
-        subItems.push({ type: 'separator' });
-        subItems.push({
-          id: NATIVE_CTX_REMOVE_TOPIC_ID,
-          label: labels.ctxRemoveFromTopic,
-          onClick: register(NATIVE_CTX_REMOVE_TOPIC_ID, () => onRemove(convId)),
-        });
-      }
       actions.push({
         id: NATIVE_CTX_MOVE_TOPIC_ID,
         type: 'submenu',
         label: labels.ctxMoveToTopic,
         items: subItems,
+      });
+    }
+    if (spec.showRemove) {
+      actions.push({
+        id: NATIVE_CTX_REMOVE_TOPIC_ID,
+        label: labels.ctxRemoveFromTopic,
+        onClick: register(NATIVE_CTX_REMOVE_TOPIC_ID, () => onRemove(convId)),
       });
     }
     if (actions.length === 0) return cleaned;
@@ -2372,6 +2371,66 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   let reactElemType = Symbol.for('react.element');
 
+  // 行菜单 testid 与 ctx 诊断对象声明在 __unitTestOnly 早退之前：冷调依赖注入也躲不过它们的 TDZ
+  const OVERLAY_MENU_ITEM_CLS = 'agy-overlay-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground justify-between';
+  const CTX_NEW_TOPIC_TESTID = 'conversation-new-topic-menu-item';
+  const CTX_MOVE_TOPIC_TESTID = 'conversation-move-topic-submenu';
+  const CTX_REMOVE_TOPIC_TESTID = 'conversation-remove-topic-menu-item';
+  const CTX_MOVE_MORE_TESTID = 'conversation-move-topic-more-menu-item';
+  const MOVE_TOPIC_POPOVER_ID = 'agy-move-topic-popover';
+  const ctxTargetState = { warned: false };
+  const ctxDiag = { menusSeen: 0, passes: 0, nodes: 0, skippedNoTarget: 0, lastError: null, errorStep: null };
+
+  // state 是纯字面量，声明在 __unitTestOnly 早退之前：单测冷调 DOM 接缝时它就是被测对象本身
+  const state = {
+    prefs: {
+      language: 'zh-CN',
+      groupByDimensions: null,
+      collapsedGroupKeys: [],
+      showArchived: false,
+      inboxEnabled: true,
+      inboxEnabledAtMs: 0,
+      inboxAutoRetireHours: 24,
+      inboxSettled: {},
+      inboxFollowUp: {},
+      explicitTopicsOnly: true,
+      topicOverrides: {},
+      pinnedTopics: [],
+      groupIdleAtMs: {},
+      inboxCompactLatest: false,
+    },
+    detectedNativeDim: 'status',
+    tree: { projects: [], conversations: [], stats: { totalProjects: 0, totalConversations: 0, runningCount: 0 } },
+    expandedLimits: {},
+    expandedReadIdleGroups: new Set(),
+    expandedInboxCompact: false,
+    localViewedMs: new Map(),
+    inboxMetaById: new Map(),
+    topicHeldById: new Map(),
+    contextConvId: null,
+    topicNaming: null,
+    topicRenaming: null,
+    namingBlurGraceUntilMs: 0,
+    namingPrevGroupBy: null,
+    pendingTopic: null,
+    moveTopicsExpanded: false,
+    scopedById: new Map(),
+    convById: new Map(),
+    nativeAnnotationsCtx: null,
+    toastTimer: null,
+    flashTimer: null,
+    revealSeq: 0,
+    refreshTick: 0,
+    prefsSeq: 0,
+    triggerRefresh: null,
+    lastRawProps: null,
+    lastMainHdr: null,
+    lastPrefixItems: [],
+    lastLiveConvs: [],
+    lastRenderedItems: [],
+    lastNativeItems: [],
+  };
+
   if (testEnv && testEnv.__unitTestOnly) {
     return {
       parseSessionTitle,
@@ -2433,6 +2492,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       toggleInboxCompactExpand,
       buildPinnedTopicsItems,
       makeHeaderActions,
+      ensureCtxItem,
+      syncRowTopicMenu,
+      openMoveTopicPopover,
+      removeConversationFromTopic,
+      conversationTopicOverride,
+      state,
     };
   }
 
@@ -2443,17 +2508,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const STYLE_ID = 'agy-project-sidebar-style';
   const MENU_OPT_ID = 'agy-group-by-option-topic';
   const MANAGED_GROUP_CLASS = 'agy-req-submenu-managed';
-  const OVERLAY_MENU_ITEM_CLS = 'agy-overlay-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground justify-between';
-  const CTX_NEW_TOPIC_TESTID = 'conversation-new-topic-menu-item';
-  const CTX_MOVE_TOPIC_TESTID = 'conversation-move-topic-submenu';
-  const CTX_REMOVE_TOPIC_TESTID = 'conversation-remove-topic-menu-item';
-  const CTX_MOVE_MORE_TESTID = 'conversation-move-topic-more-menu-item';
-  const MOVE_TOPIC_POPOVER_ID = 'agy-move-topic-popover';
   const TOPIC_HEADER_MENU_ID = 'agy-topic-header-menu';
   const CTX_MENU_ANCHOR_TESTIDS = ['conversation-mark-read-menu-item', 'conversation-rename-menu-item', 'conversation-archive-menu-item', 'conversation-delete-menu-item'];
-  const ctxTargetState = { warned: false };
   const topicBridgeState = { warned: false };
-  const ctxDiag = { menusSeen: 0, passes: 0, nodes: 0, skippedNoTarget: 0, lastError: null, errorStep: null };
   const groupByAnchorState = { missing: false };
 
   function reportGroupByAnchor(found, where) {
@@ -2887,12 +2944,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   border: 1px solid var(--border, rgba(127,127,127,0.22));
   box-shadow: 0 8px 24px rgba(0,0,0,0.14);
 }
-#${MOVE_TOPIC_POPOVER_ID} .agy-move-topic-remove {
-  margin-top: 2px;
-  border-top: 1px solid var(--border, rgba(127,127,127,0.18));
-  border-radius: 0 0 8px 8px;
-  padding-top: 5px;
-}
 .agy-topic-inline-input {
   flex: 1 1 auto;
   min-width: 0;
@@ -3083,54 +3134,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     none: 'none',
   };
 
-  const state = {
-    prefs: {
-      language: 'zh-CN',
-      groupByDimensions: null,
-      collapsedGroupKeys: [],
-      showArchived: false,
-      inboxEnabled: true,
-      inboxEnabledAtMs: 0,
-      inboxAutoRetireHours: 24,
-      inboxSettled: {},
-      inboxFollowUp: {},
-      explicitTopicsOnly: true,
-      topicOverrides: {},
-      pinnedTopics: [],
-      groupIdleAtMs: {},
-      inboxCompactLatest: false,
-    },
-    detectedNativeDim: 'status',
-    tree: { projects: [], conversations: [], stats: { totalProjects: 0, totalConversations: 0, runningCount: 0 } },
-    expandedLimits: {},
-    expandedReadIdleGroups: new Set(),
-    expandedInboxCompact: false,
-    localViewedMs: new Map(),
-    inboxMetaById: new Map(),
-    topicHeldById: new Map(),
-    contextConvId: null,
-    topicNaming: null,
-    topicRenaming: null,
-    namingBlurGraceUntilMs: 0,
-    namingPrevGroupBy: null,
-    pendingTopic: null,
-    moveTopicsExpanded: false,
-    scopedById: new Map(),
-    convById: new Map(),
-    nativeAnnotationsCtx: null,
-    toastTimer: null,
-    flashTimer: null,
-    revealSeq: 0,
-    refreshTick: 0,
-    prefsSeq: 0,
-    triggerRefresh: null,
-    lastRawProps: null,
-    lastMainHdr: null,
-    lastPrefixItems: [],
-    lastLiveConvs: [],
-    lastRenderedItems: [],
-    lastNativeItems: [],
-  };
 
   const RETIRE_CYCLE = [12, 24, 48, 168];
 
@@ -3588,12 +3591,14 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     closeOpenOverlayMenus();
   }
 
-  function removeConversationFromTopic(convId) {
+  function removeConversationFromTopic(convId, deps = null) {
     if (!convId) return;
     const previous = conversationTopicOverride(convId);
     const t = getI18n(state.prefs.language);
-    applyTopicEffect({ type: 'unassign', convId });
-    showSidebarToast(t.ctxRemoveFromTopic, () => void writeTopicPatch({ updates: { [convId]: previous }, remove: [] }));
+    (deps?.applyTopicEffect || applyTopicEffect)({ type: 'unassign', convId });
+    const patch = previous ? { updates: { [convId]: previous }, remove: [] } : null;
+    (deps?.showSidebarToast || showSidebarToast)(t.ctxRemoveFromTopic, patch ? () => void (deps?.writeTopicPatch || writeTopicPatch)(patch) : null);
+    if (deps) return;
     closeMoveTopicPopover();
     closeOpenOverlayMenus();
   }
@@ -3650,19 +3655,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         openMoveTopicPopover(anchorEl, { expanded: true });
       });
       pop.appendChild(more);
-    }
-
-    if (spec.showRemove) {
-      const remove = el('button', 'agy-inbox-pop-item agy-move-topic-remove');
-      remove.type = 'button';
-      remove.setAttribute('data-testid', CTX_REMOVE_TOPIC_TESTID);
-      remove.appendChild(el('span', 'agy-move-topic-name', t.ctxRemoveFromTopic));
-      remove.addEventListener('click', ev => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        removeConversationFromTopic(convId);
-      });
-      pop.appendChild(remove);
     }
 
     document.body.appendChild(pop);
@@ -3934,8 +3926,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return node;
   }
 
-  function syncRowTopicMenu() {
-    const menu = findRowContextMenu();
+  function syncRowTopicMenu(deps = null) {
+    const menu = deps?.menu || findRowContextMenu();
     if (!menu) {
       closeMoveTopicPopover();
       return;
@@ -3968,6 +3960,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     } else {
       menu.querySelector(`[data-testid="${CTX_MOVE_TOPIC_TESTID}"][data-agy-ctx="true"]`)?.remove();
       closeMoveTopicPopover();
+    }
+    if (spec.showRemove) {
+      ensureCtxItem(menu, CTX_REMOVE_TOPIC_TESTID, t.ctxRemoveFromTopic, () => removeConversationFromTopic(convId, deps), false);
+    } else {
+      menu.querySelector(`[data-testid="${CTX_REMOVE_TOPIC_TESTID}"][data-agy-ctx="true"]`)?.remove();
     }
     ctxDiag.nodes = menu.querySelectorAll('[data-agy-ctx="true"]').length;
   }
@@ -4798,7 +4795,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           onClick: ev => {
             ev.preventDefault();
             ev.stopPropagation();
-            pinTopicGroup(topicKey);
+            (deps?.pinTopicGroup || pinTopicGroup)(topicKey);
           },
           className: `agy-group-mark-read-btn agy-group-topic-pin-btn ${bgCls}`,
         },
