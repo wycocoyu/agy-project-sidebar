@@ -27,6 +27,7 @@ SETTINGS_FILE = SIDECAR_DATA / 'settings.json'
 OWNER_FILE = PANEL_DATA / 'ownership.json'
 HEALTH_FILE = PANEL_DATA / 'integration-state.json'
 RUNTIME_ITEMS = ('plugin.json', 'assets', 'compat', 'sidecars', 'skills', 'manage.py')
+RESTART_REQUIRED_MODES = ('ls-token-unavailable', 'ls-unavailable', 'host-sidecar-restart-failed')
 IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc', '*.log', '.DS_Store', 'data', 'sdk')
 
 DEBUG_ARGS = ('--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1')
@@ -98,14 +99,21 @@ def discover_ls():
     except Exception:
         return None, None
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    empty_token_port = None
     for port in sorted(set(int(m) for m in re.findall(r':(\d+)\s+\(LISTEN\)', out))):
         try:
             html = opener.open(f'http://127.0.0.1:{port}/', timeout=1).read().decode('utf-8', 'ignore')
-            m = re.search(r'"csrfToken"\s*:\s*"([^"]+)"', html)
-            if m:
+            m = re.search(r'"csrfToken"\s*:\s*"([^"]*)"', html)
+            if not m:
+                continue
+            if m.group(1):
                 return port, m.group(1)
+            if empty_token_port is None:
+                empty_token_port = port
         except Exception:
             pass
+    if empty_token_port is not None:
+        return empty_token_port, ''
     return None, None
 
 
@@ -160,15 +168,21 @@ def stop_bootstrap_process():
             pass
 
 
-def start_bootstrap_if_needed(restart_if_running: bool = False, popen_fn=subprocess.Popen):
+def start_bootstrap_if_needed(restart_if_running: bool = False, popen_fn=subprocess.Popen,
+                              discover_ls_fn=None, call_ls_fn=None):
+    if discover_ls_fn is None:
+        discover_ls_fn = discover_ls
+    if call_ls_fn is None:
+        call_ls_fn = call_ls
     owner = read_json(OWNER_FILE, None)
-    if not restart_if_running and owner and owner.get('tier') == 2 and pid_alive(owner.get('pid')):
+    owner_alive = bool(owner and owner.get('tier') == 2 and pid_alive(owner.get('pid')))
+    if not restart_if_running and owner_alive:
         return 'host-sidecar'
 
-    port, token = discover_ls()
+    port, token = discover_ls_fn()
     if port and token:
         try:
-            sidecars = call_ls(port, token, 'GetSidecars', {}).get('sidecars', [])
+            sidecars = call_ls_fn(port, token, 'GetSidecars', {}).get('sidecars', [])
             entry = next((s for s in sidecars if s.get('sidecarId') == f'{PLUGIN_NAME}/panel'), None)
             if entry:
                 was_running = entry.get('status') == 'SIDECAR_STATUS_RUNNING'
@@ -176,11 +190,11 @@ def start_bootstrap_if_needed(restart_if_running: bool = False, popen_fn=subproc
                     return 'host-sidecar'
                 try:
                     if not was_running:
-                        call_ls(port, token, 'ManageSidecar', {'sidecarId': f'{PLUGIN_NAME}/panel', 'action': 'SIDECAR_ACTION_ENABLE'})
-                    call_ls(port, token, 'ManageSidecar', {'sidecarId': f'{PLUGIN_NAME}/panel', 'action': 'SIDECAR_ACTION_RESTART'})
+                        call_ls_fn(port, token, 'ManageSidecar', {'sidecarId': f'{PLUGIN_NAME}/panel', 'action': 'SIDECAR_ACTION_ENABLE'})
+                    call_ls_fn(port, token, 'ManageSidecar', {'sidecarId': f'{PLUGIN_NAME}/panel', 'action': 'SIDECAR_ACTION_RESTART'})
                     for _ in range(10):
                         time.sleep(0.3)
-                        sidecars2 = call_ls(port, token, 'GetSidecars', {}).get('sidecars', [])
+                        sidecars2 = call_ls_fn(port, token, 'GetSidecars', {}).get('sidecars', [])
                         entry2 = next((s for s in sidecars2 if s.get('sidecarId') == f'{PLUGIN_NAME}/panel'), None)
                         if entry2 and entry2.get('status') == 'SIDECAR_STATUS_RUNNING':
                             return 'host-sidecar-restarted' if was_running else 'host-sidecar-hot'
@@ -189,8 +203,12 @@ def start_bootstrap_if_needed(restart_if_running: bool = False, popen_fn=subproc
         except Exception:
             pass
 
-    if restart_if_running and owner and owner.get('tier') == 2 and pid_alive(owner.get('pid')):
-        return 'host-sidecar'
+    if restart_if_running and owner_alive:
+        if port is not None and token == '':
+            return 'ls-token-unavailable'
+        if port is None:
+            return 'ls-unavailable'
+        return 'host-sidecar-restart-failed'
 
     stop_bootstrap_process()
     cmd_prefix, env = find_node_runtime()
@@ -262,7 +280,12 @@ def verify_destination_safe():
             raise RuntimeError(f'Unexpected plugin at {PLUGIN_DIR}; refusing overwrite')
 
 
-def cmd_install(with_launcher: bool = False, popen_fn=subprocess.Popen):
+def cmd_install(with_launcher: bool = False, popen_fn=subprocess.Popen, discover_ls_fn=None, call_ls_fn=None):
+    if SOURCE.resolve() == PLUGIN_DIR.resolve():
+        raise RuntimeError(
+            f'Refusing to install plugin onto itself ({SOURCE} == {PLUGIN_DIR}); '
+            f'run install from a repository checkout instead'
+        )
     provenance = source_provenance()
     verify_source_complete()
     verify_destination_safe()
@@ -281,7 +304,7 @@ def cmd_install(with_launcher: bool = False, popen_fn=subprocess.Popen):
             shutil.copy2(src, dst)
         copied.append(name)
     settings = update_settings({'enabled': True, 'manageScript': str(PLUGIN_DIR / 'manage.py')})
-    mode = start_bootstrap_if_needed(restart_if_running=True, popen_fn=popen_fn)
+    mode = start_bootstrap_if_needed(restart_if_running=True, popen_fn=popen_fn, discover_ls_fn=discover_ls_fn, call_ls_fn=call_ls_fn)
     launcher = install_launcher() if with_launcher else None
     print(json.dumps({
         'status': 'installed' if provenance['verified'] else 'installed-unverified-source',
@@ -291,10 +314,17 @@ def cmd_install(with_launcher: bool = False, popen_fn=subprocess.Popen):
         'copiedItems': copied,
         'selfCopySkipped': skipped_self,
         'runtimeActivation': mode,
+        'restartRequired': mode in RESTART_REQUIRED_MODES,
         'launcher': launcher,
         'autoRelaunchDebug': settings.get('autoRelaunchDebug', False) is True,
         'note': 'Sidecar plugin installed cleanly with zero Antigravity app-bundle edits; survives restarts & updates.',
     }, ensure_ascii=False, indent=2))
+    if mode in RESTART_REQUIRED_MODES:
+        print(
+            f'warning: the already-running host sidecar was NOT restarted (runtimeActivation={mode}); '
+            f'the new plugin code is on disk but inactive until Antigravity is restarted yourself.',
+            file=sys.stderr,
+        )
     if not provenance['verified']:
         print(
             f"warning: source-unverified ({provenance['reason']}) at {provenance['dir']}: "

@@ -73,10 +73,14 @@ def make_checkout(name, drop=None, with_git=True):
 def relocate(source, home):
     manage.SOURCE = Path(source)
     os.environ['HOME'] = str(home)
+    manage.HOME = home
     base = home / '.gemini'
     manage.PLUGIN_DIR = base / 'config' / 'plugins' / manage.PLUGIN_NAME
-    manage.DATA_DIR = base / 'antigravity' / 'sidecar_data' / manage.PLUGIN_NAME
-    manage.SETTINGS_FILE = manage.DATA_DIR / 'settings.json'
+    manage.SIDECAR_DATA = base / 'antigravity' / 'sidecar_data' / manage.PLUGIN_NAME
+    manage.SETTINGS_FILE = manage.SIDECAR_DATA / 'settings.json'
+    manage.PANEL_DATA = manage.SIDECAR_DATA / 'panel'
+    manage.OWNER_FILE = manage.PANEL_DATA / 'ownership.json'
+    manage.HEALTH_FILE = manage.PANEL_DATA / 'integration-state.json'
     return manage.PLUGIN_DIR
 
 
@@ -98,6 +102,10 @@ def run_install(name, drop=None, with_git=True, other_plugin=False, verifiable=F
         (plugin / 'plugin.json').write_text(json.dumps({'name': 'other-plugin'}), encoding='utf-8')
     spawns = []
     manage.discover_ls = lambda: (None, None)
+
+    def refuse_ls(*a, **k):
+        raise AssertionError('a test must never reach a live language server')
+    manage.call_ls = refuse_ls
     out, err = io.StringIO(), io.StringIO()
     error = None
     try:
@@ -121,6 +129,7 @@ def run_install(name, drop=None, with_git=True, other_plugin=False, verifiable=F
         'plugin_exists': plugin.exists(),
         'home_before': before,
         'home_after': fingerprint(home),
+        'sandboxed': str(manage.OWNER_FILE).startswith(str(SANDBOX)),
     }
 
 
@@ -186,6 +195,7 @@ test('a complete checkout installs every listed item and an unverifiable source 
     assert.equal(good.reason, null, 'a verified source must not report a reason');
     assert.equal(good.copied, sig.items.length);
     assert.deepEqual(good.plugin_items, sig.items, 'every RUNTIME_ITEM must land in the plugin directory');
+    assert.equal(good.sandboxed, true, 'the driver must relocate the ownership and panel paths into the sandbox');
 
     const nogit = invoke('nogit', sandbox);
     assert.equal(nogit.error, null, `install without .git raised: ${nogit.error}`);
