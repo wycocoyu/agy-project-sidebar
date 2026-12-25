@@ -703,7 +703,7 @@ test('ungrouping dissolves the bucket without deleting a conversation and restor
   }
 });
 
-test('topic child rows keep the d1/d2/d3 prefixes and gain a 22/36/50 indent ladder', () => {
+test('topic child rows keep the d1/d2/d3 prefixes and gain a 38/52/66 indent ladder', () => {
   const ladder = {};
   for (const depth of ['d1', 'd2', 'd3']) {
     const token = `"agy-nested-${depth}:"`;
@@ -714,7 +714,7 @@ test('topic child rows keep the d1/d2/d3 prefixes and gain a 22/36/50 indent lad
     assert.equal(unique.length, 1, `${depth} declares competing paddings: ${unique.join('/')}`);
     ladder[depth] = unique[0];
   }
-  assert.deepEqual(ladder, { d1: 22, d2: 36, d3: 50 }, 'the indent has to grow 14px per depth from 22px');
+  assert.deepEqual(ladder, { d1: 38, d2: 52, d3: 66 }, 'the indent has to grow 14px per depth from 38px for a clear step past standalone rows');
 });
 
 // the two rules that paint a spine must both exclude the rows that terminate their own branch, or the
@@ -754,7 +754,7 @@ test('every nested row ends in a 7px curved elbow that stops at the row centre',
   const elbows = ruleWith('"agy-nested-d"', r => r.selector.endsWith('::after') && /border-bottom-left-radius/.test(r.body));
   assert.equal(elbows.length, 1, `one rule must own the elbow, seen: ${elbows.map(r => r.selector).join(' | ')}`);
   const after = declsOf(elbows[0].body);
-  for (const needle of ['content:""', 'position:absolute', 'top:0', 'height:50%', 'width:9px', 'box-sizing:border-box', 'background:transparent', 'pointer-events:none', 'border-bottom-left-radius:7px']) {
+  for (const needle of ['content:""', 'position:absolute', 'top:0', 'height:50%', 'width:11px', 'box-sizing:border-box', 'background:transparent', 'pointer-events:none', 'border-bottom-left-radius:7px']) {
     assert.equal(after.includes(needle), true, `the elbow must declare ${needle}, seen ${after.join(' ')}`);
   }
   assertFallbackOrder(after, 'elbow border-left', SIDE_FALLBACK, SIDE_MIX);
@@ -764,7 +764,7 @@ test('every nested row ends in a 7px curved elbow that stops at the row centre',
 
   for (const depth of ['d1', 'd2', 'd3']) {
     const merged = declsFor('after', depth);
-    for (const needle of ['border-bottom-left-radius:7px', 'width:9px', 'pointer-events:none', 'height:50%']) {
+    for (const needle of ['border-bottom-left-radius:7px', 'width:11px', 'pointer-events:none', 'height:50%']) {
       assert.equal(merged.includes(needle), true, `${depth}::after loses ${needle} once its rules cascade`);
     }
     assert.equal(merged.includes('width:8px'), false, `${depth}::after still carries the retired 8px branch tick`);
@@ -780,7 +780,7 @@ test('every nested row ends in a 7px curved elbow that stops at the row centre',
   assert.deepEqual(lifts, { '::pos=first': 2, '::pos=only': 2 }, 'a head and a single child have to drop their joint by the same offset');
 });
 
-test('the hairline sits under the chevron at 11/25/39 and no retired geometry survives', () => {
+test('the hairline sits under the chevron at 25/39/53 and no retired geometry survives', () => {
   const offsets = {};
   for (const depth of ['d1', 'd2', 'd3']) {
     const rules = ruleWith(`"agy-nested-${depth}:"`, r => /::(before|after)/.test(r.selector) && /left:\s*\d+px/.test(r.body));
@@ -789,7 +789,7 @@ test('the hairline sits under the chevron at 11/25/39 and no retired geometry su
     assert.equal(lefts.length, 1, `${depth} draws its spine and its elbow on different vertical lines: ${lefts.join('/')}`);
     offsets[depth] = lefts[0];
   }
-  assert.deepEqual(offsets, { d1: 11, d2: 25, d3: 39 }, 'the connector has to track the 22/36/50 indent under the chevron centre');
+  assert.deepEqual(offsets, { d1: 25, d2: 39, d3: 53 }, 'the connector has to sit directly under the chevron centre (18/32/46 + 7px)');
   assert.equal(new Set(Object.values(offsets)).size, 3, 'three depths drawn on one vertical line is the bug the merged rules cannot catch');
 
   const nestedRules = [
@@ -801,7 +801,7 @@ test('the hairline sits under the chevron at 11/25/39 and no retired geometry su
   assert.ok(nestedRules.length >= 12, `the gate only sees ${nestedRules.length} nested rules, so a stray block is outside its reach`);
   for (const rule of nestedRules) {
     for (const decl of declsOf(rule.body)) {
-      assert.equal(['left:13px', 'left:27px', 'left:41px'].includes(decl), false, `${rule.selector} still carries the retired ${decl} offset`);
+      assert.equal(['left:11px', 'left:13px', 'left:27px', 'left:41px'].includes(decl), false, `${rule.selector} still carries the retired ${decl} offset`);
       assert.equal(/^(width:1\.5px|width:8px|height:1\.5px|top:50%)$/.test(decl), false, `${rule.selector} still carries the retired ${decl}`);
     }
   }
@@ -932,4 +932,20 @@ test('every topic header menu key is consumed at a render site with a matching f
   assert.ok(countOf('TOPIC_HEADER_MENU_BTN_TESTID') >= 2, 'the ··· button has to be rendered from the declared constant');
   assert.ok(countOf('agy-topic-pinned-badge') >= 2, 'the pinned badge needs both a CSS rule and a render site');
   assert.ok(countOf('agy-topic-rename-input') >= 1, 'the rename input has to be distinguishable from the pending input');
+});
+
+test('visual declutter keeps pinned pill out of pinned-topics, held copy in tooltips only, and fold rows understated', () => {
+  const req = reqHeaderRender();
+  assert.ok(req.includes("includes('pinned-topics/')"), 'pinned-topics headers must suppress the duplicate Pinned pill');
+  assert.ok(req.includes('!inPinnedSection'), 'agy-topic-pinned-badge must stay gated by !inPinnedSection');
+  assert.equal(req.includes('agy-header-held'), false, 'running topic headers must keep heldNote in tooltip instead of inline green text');
+  assert.ok(req.includes("title: heldNote || 'Working'"), 'running topic headers must expose heldNote via hover title tooltip');
+
+  const heldBody = fnBody('syncTopicHeldBadges');
+  assert.equal(heldBody.includes("el('span', 'agy-topic-held'"), false, 'finished child rows must not render inline green held badges');
+  assert.ok(heldBody.includes('t.topicHeldDone'), 'held tooltip copy stays wired to i18n');
+
+  const foldCss = ruleWith('.agy-fold-label', r => flat(r.selector) === '.agy-fold-label');
+  assert.equal(foldCss.length, 1, 'fold rows must have a dedicated understated label style');
+  assert.ok(declsOf(foldCss[0].body).includes('font-size:11.5px'), 'fold rows must render smaller than 14px conversation titles');
 });

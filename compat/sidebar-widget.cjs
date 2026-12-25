@@ -1097,8 +1097,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       label: (expanded
         ? (t.collapseReadIdle || '收起已读')
         : (t.expandReadIdle || '+{n} 条已读')).replace('{n}', String(foldedCount)),
-      // Antigravity's indented show-more already wraps with pl-5 (20px) + pl-2.5 (10px), so depth 1 needs 0 extra indent.
-      _agyIndentPx: Math.max(0, depth - 1) * 14,
+      // Antigravity's indented show-more wraps with pl-5 (20px) + pl-2.5 (10px) = 30px; +18px aligns flush with d1 child titles (38px + 10px = 48px).
+      _agyIndentPx: 18 + Math.max(0, depth - 1) * 14,
     };
   }
 
@@ -1424,7 +1424,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
             ? (t.collapseInboxRead || '收起已读')
             : (t.expandInboxRead || '+{n} 条已读')
           ).replace('{n}', String(foldedRead.length)),
-          _agyIndentPx: 0,
+          _agyIndentPx: 18,
         });
       }
     };
@@ -1458,7 +1458,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       out.push({
         type: 'spacer',
         id: 'spacer-agy-inbox-topics-tail',
-        height: 8,
+        height: 12,
       });
     }
     out.push(...standaloneOut);
@@ -1662,7 +1662,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
             out.push({
               type: 'spacer',
               id: `spacer-agy-${statusPathKey}-tail`,
-              height: 6,
+              height: 10,
             });
           }
           out.push({
@@ -2786,25 +2786,25 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 }
 [data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d1:"],
 [data-testid="conversation-list-history"] [data-sidebar-section-id^="agy-nested-d1:"] {
-  padding-left: 22px;
+  padding-left: 38px;
   box-sizing: border-box;
 }
 [data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d2:"],
 [data-testid="conversation-list-history"] [data-sidebar-section-id^="agy-nested-d2:"] {
-  padding-left: 36px;
+  padding-left: 52px;
   box-sizing: border-box;
 }
 [data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d3:"],
 [data-testid="conversation-list-history"] [data-sidebar-section-id^="agy-nested-d3:"] {
-  padding-left: 50px;
+  padding-left: 66px;
   box-sizing: border-box;
 }
 [data-sidebar-section-id^="agy-nested-d"] {
   position: relative;
 }
-[data-sidebar-section-id^="agy-nested-d1:"]::before { left: 11px; }
-[data-sidebar-section-id^="agy-nested-d2:"]::before { left: 25px; }
-[data-sidebar-section-id^="agy-nested-d3:"]::before { left: 39px; }
+[data-sidebar-section-id^="agy-nested-d1:"]::before { left: 25px; }
+[data-sidebar-section-id^="agy-nested-d2:"]::before { left: 39px; }
+[data-sidebar-section-id^="agy-nested-d3:"]::before { left: 53px; }
 [data-sidebar-section-id^="agy-nested-d"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])::before {
   content: "";
   position: absolute;
@@ -2815,15 +2815,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   background-color: var(--border, rgba(127,127,127,0.2));
   background-color: color-mix(in srgb, currentColor 20%, transparent);
 }
-[data-sidebar-section-id^="agy-nested-d1:"]::after { left: 11px; }
-[data-sidebar-section-id^="agy-nested-d2:"]::after { left: 25px; }
-[data-sidebar-section-id^="agy-nested-d3:"]::after { left: 39px; }
+[data-sidebar-section-id^="agy-nested-d1:"]::after { left: 25px; }
+[data-sidebar-section-id^="agy-nested-d2:"]::after { left: 39px; }
+[data-sidebar-section-id^="agy-nested-d3:"]::after { left: 53px; }
 [data-sidebar-section-id^="agy-nested-d"]::after {
   content: "";
   position: absolute;
   top: 0;
   height: 50%;
-  width: 9px;
+  width: 11px;
   box-sizing: border-box;
   background: transparent;
   pointer-events: none;
@@ -2844,11 +2844,42 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   top: 2px;
   height: calc(50% - 2px);
 }
+.agy-native-hdr-btn {
+  font-size: 12px;
+  letter-spacing: 0.015em;
+}
+.agy-native-hdr-btn .truncate {
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.72;
+}
+.agy-native-hdr-btn .agy-native-glyph {
+  opacity: 0.65;
+}
 .agy-native-req-btn {
   transition: background-color 120ms ease;
 }
 .agy-native-req-btn .truncate {
-  color: color-mix(in srgb, var(--foreground, inherit) 82%, transparent);
+  font-size: 13px;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--foreground, inherit) 88%, transparent);
+}
+.agy-fold-label {
+  font-size: 11.5px;
+  line-height: 1.3;
+  opacity: 0.6;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+button:has(.agy-fold-label) {
+  padding-top: 2px !important;
+  padding-bottom: 4px !important;
+}
+button:has(.agy-fold-label):hover {
+  background: transparent !important;
+}
+button:has(.agy-fold-label):hover .agy-fold-label {
+  opacity: 1;
+  color: var(--foreground, inherit);
 }
 .agy-topic-pinned-badge {
   flex-shrink: 0;
@@ -3041,13 +3072,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   pointer-events: none;
   z-index: 2;
 }
-.agy-header-held {
-  font-size: 10px;
-  line-height: 1.2;
-  color: #16a34a;
-  opacity: 0.9;
-  white-space: nowrap;
-}
 .agy-ctx-chevron {
   display: inline-flex;
   align-items: center;
@@ -3086,28 +3110,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   padding: 0 6px;
   outline: none;
 }
-.agy-topic-held {
-  position: absolute;
-  right: 8px;
-  bottom: 5px;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 10.5px;
-  line-height: 1.1;
-  color: #16a34a;
-  background: var(--row-bg, var(--sidebar, #ffffff));
-  padding: 1px 5px;
-  border-radius: 5px;
-  pointer-events: none;
-  z-index: 3;
-}
 [data-testid="conversation-row-sidebar"]:hover .agy-inbox-badge,
 [data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-inbox-badge,
 [data-testid="conversation-row-sidebar"]:hover .agy-topic-pill,
-[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-topic-pill,
-[data-testid="conversation-row-sidebar"]:hover .agy-topic-held,
-[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-topic-held {
+[data-testid="conversation-row-sidebar"]:has(:focus-visible) .agy-topic-pill {
   opacity: 0;
 }
 .agy-inbox-pop-item {
@@ -4192,19 +4198,21 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const rows = listEl.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
     for (const row of rows) {
       const id = row.getAttribute('data-cascade-id');
-      const existing = row.querySelector('.agy-topic-held');
+      row.querySelector('.agy-topic-held')?.remove();
       const topicKey = id ? state.topicHeldById.get(id) : null;
       if (!topicKey) {
-        existing?.remove();
+        if (row.hasAttribute('data-agy-topic-held')) {
+          row.removeAttribute('data-agy-topic-held');
+          if (row.getAttribute('title') === row.getAttribute('data-agy-hsig')) row.removeAttribute('title');
+          row.removeAttribute('data-agy-hsig');
+        }
         continue;
       }
-      if (existing && existing.getAttribute('data-agy-hsig') === t.topicHeldDone) continue;
-      existing?.remove();
-      const badge = el('span', 'agy-topic-held', t.topicHeldDone);
-      badge.setAttribute('data-agy-hsig', t.topicHeldDone);
-      badge.setAttribute('data-agy-topic-key', topicKey);
-      badge.title = t.topicHeldDone;
-      row.appendChild(badge);
+      row.setAttribute('data-agy-topic-held', topicKey);
+      row.setAttribute('data-agy-hsig', t.topicHeldDone);
+      if (!row.getAttribute('title') || row.getAttribute('title') === t.topicHeldDone) {
+        row.setAttribute('title', t.topicHeldDone);
+      }
     }
   }
 
@@ -4965,7 +4973,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const markReadBtn = makeHeaderActions(item, bgCls);
 
     if (item._agyKind === 'req-header') {
-      const padLeft = 4 + Math.min(item._agyDepth ?? 1, 4) * 14;
+      const padLeft = 4 + Math.min(Math.max(item._agyDepth ?? 1, 1), 3) * 14;
+      const inPinnedSection = String(item._agyToggleKey || '').includes('pinned-topics/');
       const heldNote = item._agyHeldDone > 0 && t.topicGroupHeld
         ? String(t.topicGroupHeld).replace('{n}', String(item._agyHeldDone))
         : '';
@@ -4976,7 +4985,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           : String(item._agyTotal);
         rightEl = h(
           'span',
-          { className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums' },
+          {
+            className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums',
+            title: heldNote || 'Working',
+          },
           h(
             'span',
             { className: 'agy-native-spinner', title: 'Working' },
@@ -4986,7 +4998,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
             h('span', null),
           ),
           h('span', null, countText),
-          heldNote ? h('span', { className: 'agy-header-held' }, heldNote) : null,
         );
       } else if (item._agyUnread > 0) {
         rightEl = h(
@@ -5038,7 +5049,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
             'span',
             { className: 'inline-flex items-center gap-1.5 min-w-0 flex-1' },
             h('span', { className: 'agy-req-chev shrink-0' }, svgReactIcon(ICON_PATHS.chevron, 14)),
-            item._agyTopicKey && isTopicPinned(item._agyTopicKey)
+            item._agyTopicKey && isTopicPinned(item._agyTopicKey) && !inPinnedSection
               ? h('span', {
                   className: 'agy-topic-pinned-badge shrink-0',
                   'data-testid': 'agy-topic-pinned-badge',
@@ -5288,6 +5299,19 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           return {
             ...nativeRowById.get(it.cascadeId),
             ...it,
+          };
+        }
+        if (it.type === 'show-more' && typeof it.groupId === 'string' && it.groupId.startsWith('agy-fold:')) {
+          return {
+            ...it,
+            label: h(
+              'span',
+              {
+                className: 'agy-fold-label truncate',
+                style: it._agyIndentPx ? { paddingLeft: `${it._agyIndentPx}px` } : undefined,
+              },
+              it.label,
+            ),
           };
         }
         if (it.type === 'show-more' && it._agyIndentPx) {

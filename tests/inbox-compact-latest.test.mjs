@@ -82,7 +82,7 @@ const BASELINE_GROUPED = [
   '{"cascadeId":"n1","groupId":"agy-nested-d1:inbox/req:TOPIC:alpha::pos=only","id":"n1","isIndented":true,"type":"row"}',
   '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700028800000,"_agyRunning":0,"_agyToggleKey":"col:inbox/req:TOPIC:beta","_agyTopicKey":"TOPIC:beta","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:inbox/req:TOPIC:beta","isCollapsed":false,"label":"BETA","type":"header"}',
   '{"cascadeId":"n2","groupId":"agy-nested-d1:inbox/req:TOPIC:beta::pos=only","id":"n2","isIndented":true,"type":"row"}',
-  '{"height":8,"id":"spacer-agy-inbox-topics-tail","type":"spacer"}',
+  '{"height":12,"id":"spacer-agy-inbox-topics-tail","type":"spacer"}',
   ROW('n3'),
 ];
 
@@ -684,7 +684,7 @@ const foldRow = (hidden, expanded) => GOLD({
   groupId: 'agy-fold:req:INBOX',
   isIndented: true,
   label: (expanded ? ZH.collapseReadIdle : ZH.expandReadIdle).replace('{n}', String(hidden)),
-  _agyIndentPx: 0,
+  _agyIndentPx: 18,
 });
 
 const tailRow = (id, pos) => GOLD({
