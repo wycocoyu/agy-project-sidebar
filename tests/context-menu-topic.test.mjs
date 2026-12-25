@@ -920,3 +920,246 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
     console.warn = orig.warn;
   }
 });
+
+// RM-b (board #188): the overlay row menu derives 移动到话题 from the catalog length and 移出本话题
+// from the override flags, and the two branches at compat/sidebar-widget.cjs:4001 / :4007 are
+// independent. The reachable "catalog empty while an override still exists" state is a pending
+// placeholder key: collectTopicCatalog skips it (:3489) while conversationHasTopicOverride only
+// excludes INBOX (:3465) and conversationAlreadyUnassigned requires it (:3460).
+test('Row context menu keeps the remove entry when the pending placeholder leaves the catalog empty', async () => {
+  const widgetMount = require('../compat/sidebar-widget.cjs');
+  const orig = {
+    window: globalThis.window,
+    document: globalThis.document,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    observer: globalThis.MutationObserver,
+    raf: globalThis.requestAnimationFrame,
+    interval: globalThis.setInterval,
+    clear: globalThis.clearInterval,
+    warn: console.warn,
+  };
+  const PENDING = 'TOPIC:@@naming';
+
+  const matches = (node, selector) => selector.split(',').map(part => part.trim()).some(part => {
+    const attrs = [...part.matchAll(/\[([a-z-]+)="([^"]+)"\]/g)];
+    if (!attrs.length) return false;
+    return attrs.every(m => String(node.getAttribute(m[1]) ?? node[m[1]] ?? '') === m[2]);
+  });
+  const mkNode = (tag, attrs = {}) => {
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      children: [],
+      parentNode: null,
+      get parentElement() { return this.parentNode; },
+      attrs: { ...attrs },
+      style: {},
+      id: attrs.id || '',
+      textContent: attrs.text || '',
+      listeners: new Map(),
+      classList: { add() {}, remove() {}, contains: () => false },
+      setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+      insertBefore(c, ref) {
+        c.parentNode = this;
+        const at = ref ? this.children.indexOf(ref) : -1;
+        this.children.splice(at < 0 ? this.children.length : at, 0, c);
+        return c;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const i = this.parentNode.children.indexOf(this);
+        if (i >= 0) this.parentNode.children.splice(i, 1);
+        this.parentNode = null;
+      },
+      addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(fn); },
+      removeEventListener() {},
+      contains(other) { return other === this || this.children.some(c => c.contains?.(other)); },
+      closest(selector) {
+        let cur = this;
+        while (cur) {
+          if (matches(cur, selector)) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      querySelectorAll(selector) {
+        const out = [];
+        const walk = n => { for (const c of n.children) { if (matches(c, selector)) out.push(c); walk(c); } };
+        walk(this);
+        return out;
+      },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
+      getBoundingClientRect: () => ({ x: 10, y: 10, left: 10, top: 10, right: 120, bottom: 40, width: 110, height: 30 }),
+    };
+    return node;
+  };
+
+  let overrides = { 'conv-rm-b': { key: 'TOPIC:catalog', label: 'CATALOG' } };
+  const tree = () => ({
+    projects: [{ id: 'p1', name: 'Alpha' }],
+    conversations: [
+      { id: 'conv-rm-b', title: '1225 | 调试 | COC-9 pending catalog case', statusGroup: 'idle', isUnread: false, updatedAtMs: Date.now(), projectKey: 'p1' },
+    ],
+    preferences: {
+      groupByDimensions: ['status', 'topic'],
+      inboxEnabled: true,
+      collapsedGroupKeys: [],
+      topicOverrides: overrides,
+      groupIdleAtMs: {},
+      language: 'zh-CN',
+    },
+  });
+
+  const row = mkNode('div', { 'data-testid': 'conversation-row-sidebar', 'data-cascade-id': 'conv-rm-b' });
+  const kebab = mkNode('button', { 'data-testid': 'conversation-kebab' });
+  row.appendChild(kebab);
+  const menu = mkNode('div', { role: 'menu' });
+  for (const testid of ['conversation-rename-menu-item', 'conversation-copy-submenu']) {
+    menu.appendChild(mkNode('div', { role: 'menuitem', 'data-testid': testid }));
+  }
+  const listEl = mkNode('div', { 'data-testid': 'conversation-list-sidebar' });
+  listEl.__reactFiber$ctx = {
+    type: () => ({ $$typeof: Symbol.for('react.element'), type: 'div', props: {} }),
+    memoizedProps: { surface: 'sidebar', items: [], subtitleContext: { setting: 'on', groupBy: 'status' } },
+    return: null,
+  };
+  const varsHost = mkNode('div', { class: 'agy-layout-vars' });
+  const body = mkNode('body');
+  for (const n of [row, menu, listEl, varsHost]) body.appendChild(n);
+
+  const doc = {
+    body,
+    head: mkNode('head'),
+    documentElement: mkNode('html'),
+    createElement: tag => mkNode(tag),
+    createElementNS: (_ns, tag) => mkNode(tag),
+    getElementById: id => [varsHost, listEl, menu].find(n => n.id === id) || body.children.find(n => n.id === id) || null,
+    querySelector: sel => body.querySelector(sel),
+    querySelectorAll: sel => body.querySelectorAll(sel),
+    addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+  };
+
+  const win = {
+    location: { pathname: '/c/conv-rm-b', href: `http://127.0.0.1:63280/c/conv-rm-b` },
+    innerWidth: 1200,
+    innerHeight: 800,
+    handlers: new Map(),
+    addEventListener(type, fn) { if (!this.handlers.has(type)) this.handlers.set(type, new Set()); this.handlers.get(type).add(fn); },
+    removeEventListener(type, fn) { this.handlers.get(type)?.delete(fn); },
+    emit(type, event) { for (const fn of this.handlers.get(type) || []) fn(event); },
+    dispatchEvent() {},
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    requestAnimationFrame: cb => { cb(); return 1; },
+    __agyProjectSidebarHost: {
+      getTree: async () => tree(),
+      setPreferences: async patch => ({ ...patch, topicOverrides: { ...overrides } }),
+      patchTopics: async () => ({}),
+    },
+  };
+  win.window = win;
+  win.top = win;
+
+  class FakeEvent {
+    constructor(type, init = {}) { this.type = type; Object.assign(this, init); }
+    preventDefault() {}
+    stopPropagation() {}
+  }
+  globalThis.KeyboardEvent = FakeEvent;
+  globalThis.MouseEvent = FakeEvent;
+  globalThis.window = win;
+  globalThis.document = doc;
+  globalThis.MutationObserver = class { constructor(cb) { this.cb = cb; } observe() { globalThis.__rmObserver = this.cb; } disconnect() {} };
+  globalThis.requestAnimationFrame = cb => { cb(); return 1; };
+  globalThis.setInterval = () => 1;
+  globalThis.clearInterval = () => {};
+
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const ctxNodes = () => menu.querySelectorAll('[data-agy-ctx="true"]');
+  const ids = () => ctxNodes().map(n => n.getAttribute('data-testid'));
+  // every pass of the sync is idempotent, so convergence is polled on the observable entry set
+  // instead of a fixed sleep: the first pass may still run on an unhydrated preference map, and the
+  // wanted set is asserted verbatim afterwards, never used as a loose predicate.
+  const openMenu = async (want) => {
+    win.emit('pointerdown', { target: kebab });
+    let seen = ids();
+    for (let i = 0; i < 12 && JSON.stringify(seen) !== JSON.stringify(want); i += 1) {
+      globalThis.__rmObserver?.();
+      seen = ids();
+      if (JSON.stringify(seen) !== JSON.stringify(want)) await tick();
+    }
+    return seen;
+  };
+
+  try {
+    widgetMount({ updateConversationAnnotations: () => ({}) });
+    for (let i = 0; i < 8 && !win.__agyProjectSidebarDiag?.().bridgeAvailable; i += 1) await tick();
+    assert.equal(win.__agyProjectSidebarDiag().bridgeAvailable, true, 'renderer bridge never came up');
+    const before = await openMenu([
+      'conversation-new-topic-menu-item', 'conversation-move-topic-submenu', 'conversation-remove-topic-menu-item',
+    ]);
+    assert.deepEqual(before, [
+      'conversation-new-topic-menu-item', 'conversation-move-topic-submenu', 'conversation-remove-topic-menu-item',
+    ], 'the seeded catalog topic is what makes this a real before/after pair, not a menu that never renders');
+
+    win.__agyProjectSidebarDispose();
+    assert.equal(ctxNodes().length, 0, 'dispose must detach every injected entry before the pending pass');
+
+    overrides = { 'conv-rm-b': { key: PENDING, label: '…' } };
+    widgetMount({ updateConversationAnnotations: () => ({}) });
+    for (let i = 0; i < 8 && !win.__agyProjectSidebarDiag?.().bridgeAvailable; i += 1) await tick();
+    const after = await openMenu([
+      'conversation-new-topic-menu-item', 'conversation-remove-topic-menu-item',
+    ]);
+    assert.deepEqual(after, [
+      'conversation-new-topic-menu-item', 'conversation-remove-topic-menu-item',
+    ], 'an empty catalog may not swallow the promoted remove row');
+    assert.equal(
+      menu.querySelector('[data-testid="conversation-move-topic-submenu"][data-agy-ctx="true"]'),
+      null,
+      'the else branch must reclaim a move submenu that survived from the previous state',
+    );
+    assert.equal(win.__agyProjectSidebarDiag().nodes, 2, `diag.nodes must follow the reclaimed submenu: ${JSON.stringify(win.__agyProjectSidebarDiag())}`);
+    assert.equal(win.__agyProjectSidebarDiag().contextConvId, 'conv-rm-b');
+    const slots = menu.children.map(n => n.getAttribute('data-testid')).filter(Boolean);
+    assert.deepEqual(
+      slots,
+      [
+        'conversation-rename-menu-item',
+        'conversation-new-topic-menu-item', 'conversation-remove-topic-menu-item',
+        'conversation-copy-submenu',
+      ],
+      'the remove row is promoted to the first level and stays ahead of the native tail it is inserted before',
+    );
+    assert.equal(
+      slots.indexOf('conversation-remove-topic-menu-item') < slots.indexOf('conversation-copy-submenu'),
+      true,
+      'the reclaimed submenu slot may not push the promoted row past the Host tail',
+    );
+  } finally {
+    globalThis.window?.__agyProjectSidebarDispose?.();
+    globalThis.window = orig.window;
+    globalThis.document = orig.document ?? {
+      body: null,
+      head: null,
+      documentElement: null,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {},
+      createElement: () => null,
+      createElementNS: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+    };
+    globalThis.KeyboardEvent = orig.KeyboardEvent ?? FakeEvent;
+    globalThis.MouseEvent = orig.MouseEvent ?? FakeEvent;
+    globalThis.MutationObserver = orig.observer;
+    globalThis.requestAnimationFrame = orig.raf;
+    globalThis.setInterval = orig.interval;
+    globalThis.clearInterval = orig.clear;
+    console.warn = orig.warn;
+  }
+});
