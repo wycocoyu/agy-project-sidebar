@@ -404,6 +404,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return String(key || '').toLowerCase() === PENDING_TOPIC_KEY_LOWER;
   }
 
+  const TOPIC_NAMING_BLUR_GRACE_MS = 150;
+
+  function shouldIgnoreTopicNamingBlur({ nowMs, phase, graceUntilMs } = {}) {
+    return phase === 'naming' && Number(graceUntilMs) > Number(nowMs);
+  }
+
   function hashTopicKey(text) {
     let acc = 0x811c9dc5;
     for (let i = 0; i < text.length; i += 1) {
@@ -466,6 +472,151 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       showMore: sorted.length > limit,
       showRemove: Boolean(input.hasTopicOverride) && !Boolean(input.alreadyUnassigned),
     };
+  }
+
+  const NATIVE_CTX_NEW_TOPIC_ID = 'agy-ctx-new-topic';
+  const NATIVE_CTX_MOVE_TOPIC_ID = 'agy-ctx-move-topic';
+  const NATIVE_CTX_REMOVE_TOPIC_ID = 'agy-ctx-remove-topic';
+  const NATIVE_MENU_MAX_TOPICS = 50;
+  const CONVERSATION_MENU_ANCHOR_IDS = ['rename', 'pin', 'delete', 'archive', 'mark-read'];
+
+  function isConversationAnchorItem(item) {
+    if (!item || typeof item !== 'object') return false;
+    if (CONVERSATION_MENU_ANCHOR_IDS.includes(String(item.id ?? ''))) return true;
+    return String(item.testId ?? item.testid ?? '') === 'conversation-rename-menu-item';
+  }
+
+  function evaluateFiberItems(rawItems) {
+    let list = rawItems;
+    if (typeof list === 'function') {
+      try {
+        list = list();
+      } catch {
+        return null;
+      }
+    }
+    return Array.isArray(list) ? list : null;
+  }
+
+  function findConversationMenuItems(node, opts = {}) {
+    const maxHops = Number.isFinite(opts.maxHops) ? opts.maxHops : 8;
+    const isAnchor = typeof opts.isAnchor === 'function' ? opts.isAnchor : isConversationAnchorItem;
+    const fiberKey = node && Object.keys(node).find(key => key.startsWith('__reactFiber$'));
+    let fiber = fiberKey ? node[fiberKey] : (node?.__reactFiber ?? null);
+    for (let hop = 0; fiber && hop < maxHops; hop += 1) {
+      const list = evaluateFiberItems(fiber.memoizedProps?.items);
+      if (list && list.some(isAnchor)) return list;
+      fiber = fiber.return;
+    }
+    return null;
+  }
+
+  function isMenuSeparator(item) {
+    return Boolean(item) && (item.type === 'separator' || item.type === 'divider');
+  }
+
+  function collapseMenuSeparators(list) {
+    const out = [];
+    for (const item of list) {
+      if (isMenuSeparator(item) && (out.length === 0 || isMenuSeparator(out[out.length - 1]))) continue;
+      out.push(item);
+    }
+    while (out.length > 0 && isMenuSeparator(out[out.length - 1])) out.pop();
+    return out;
+  }
+
+  function injectTopicActions(items, input = {}) {
+    const cleaned = collapseMenuSeparators(
+      (items || []).filter(d => Boolean(d) && d.hidden !== true && d.visible !== false),
+    );
+    const spec = input.spec;
+    if (!spec) return cleaned;
+    const convId = String(input.convId || '');
+    const labels = input.labels || {};
+    const handlers = input.handlers instanceof Map ? input.handlers : new Map();
+    const onNewTopic = input.onNewTopic || (id => startTopicNaming(id));
+    const onMove = input.onMove || ((id, topic) => moveConversationToTopic(id, topic));
+    const onRemove = input.onRemove || (id => removeConversationFromTopic(id));
+    const register = (id, onClick) => {
+      handlers.set(id, onClick);
+      return onClick;
+    };
+
+    const actions = [];
+    if (spec.showNewTopic) {
+      actions.push({
+        id: NATIVE_CTX_NEW_TOPIC_ID,
+        label: labels.ctxNewTopic,
+        onClick: register(NATIVE_CTX_NEW_TOPIC_ID, () => onNewTopic(convId)),
+      });
+    }
+    if (spec.showMoveSubmenu) {
+      const subItems = [];
+      for (const topic of input.topics || []) {
+        const id = `${NATIVE_CTX_MOVE_TOPIC_ID}:${topic.slug || resolveTopicSlug(topic.key)}`;
+        subItems.push({
+          id,
+          label: topic.label || topic.key,
+          onClick: register(id, () => onMove(convId, topic)),
+        });
+      }
+      if (spec.showRemove) {
+        subItems.push({ type: 'separator' });
+        subItems.push({
+          id: NATIVE_CTX_REMOVE_TOPIC_ID,
+          label: labels.ctxRemoveFromTopic,
+          onClick: register(NATIVE_CTX_REMOVE_TOPIC_ID, () => onRemove(convId)),
+        });
+      }
+      actions.push({
+        id: NATIVE_CTX_MOVE_TOPIC_ID,
+        type: 'submenu',
+        label: labels.ctxMoveToTopic,
+        items: subItems,
+      });
+    }
+    if (actions.length === 0) return cleaned;
+
+    const indexOfId = id => cleaned.findIndex(d => d.id === id);
+    const markReadIdx = indexOfId('mark-read');
+    const copyIdx = indexOfId('copy');
+    const firstSeparatorIdx = cleaned.findIndex(isMenuSeparator);
+    let at = cleaned.length;
+    if (markReadIdx >= 0) at = markReadIdx + 1;
+    else if (copyIdx >= 0) at = copyIdx;
+    else if (firstSeparatorIdx >= 0) at = firstSeparatorIdx;
+    return [...cleaned.slice(0, at), ...actions, ...cleaned.slice(at)];
+  }
+
+  function normalizeNativeAccelerator(value) {
+    if (typeof value !== 'string' || !value) return '';
+    return value
+      .replace(/\u2303/g, 'Control+')
+      .replace(/\u2325/g, 'Alt+')
+      .replace(/\u21e7/g, 'Shift+')
+      .replace(/\u2318/g, 'CmdOrCtrl+')
+      .replace(/\u23ce/g, 'Enter');
+  }
+
+  function serializeNativeMenu(items, handlers) {
+    const sink = handlers instanceof Map ? handlers : new Map();
+    const out = [];
+    for (const d of items || []) {
+      if (!d) continue;
+      if (typeof d.onClick === 'function' && d.id != null) sink.set(String(d.id), d.onClick);
+      const entry = {
+        id: d.id,
+        label: d.nativeLabel ?? d.label,
+        type: d.type && d.type !== 'item' && d.type !== 'label' ? d.type : 'normal',
+        checked: d.checked,
+        disabled: d.type === 'label' ? true : d.disabled,
+      };
+      const accelerator = normalizeNativeAccelerator(d.accelerator);
+      if (accelerator) entry.accelerator = accelerator;
+      if (Array.isArray(d.items)) entry.submenu = serializeNativeMenu(d.items, sink);
+      out.push(entry);
+    }
+    return out;
   }
 
   function matchExistingTopic(topics, rawName) {
@@ -779,7 +930,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const isIdleBucket = bucketKey === 'idle';
     const defaultCollapsed = isIdleBucket;
     const toggleKey = defaultCollapsed ? `exp:${gPathKey}` : `col:${gPathKey}`;
-    const isCollapsed = resolveHeaderCollapse(cluster.items, toggleKey, defaultCollapsed, opts);
+    const isCollapsed = isPendingTopicKey(cluster.reqKey)
+      ? false
+      : resolveHeaderCollapse(cluster.items, toggleKey, defaultCollapsed, opts);
 
     out.push({
       type: 'header',
@@ -995,6 +1148,41 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return { inboxEntries, remainingConvs, metaById };
   }
 
+  function buildInboxTopicGroupedItems(visible, opts) {
+    const { clusters } = buildReqClusters(visible.map(e => e.conv), opts.sortBy || 'last_updated');
+    const clusterByKey = new Map(clusters.map(c => [c.reqKey, c]));
+    const emitted = new Set();
+    const out = [];
+    for (const e of visible) {
+      const reqKey = e.conv.reqKey;
+      if (e.conv.reqKind === 'inbox' || !reqKey || reqKey === 'INBOX') {
+        out.push({
+          type: 'row',
+          id: e.conv.id,
+          cascadeId: e.conv.id,
+          isIndented: true,
+          groupId: 'inbox',
+        });
+        continue;
+      }
+      if (emitted.has(reqKey)) continue;
+      emitted.add(reqKey);
+      const cluster = clusterByKey.get(reqKey);
+      const gPathKey = `inbox/req:${reqKey}`;
+      const toggleKey = `col:${gPathKey}`;
+      const isCollapsed = isPendingTopicKey(reqKey)
+        ? false
+        : resolveHeaderCollapse(cluster.items, toggleKey, false, opts);
+      out.push(makeReqClusterHeader(cluster, gPathKey, 1, isCollapsed, toggleKey));
+      if (isCollapsed) continue;
+      const childGroupId = `agy-nested-d1:${gPathKey}`;
+      for (const it of cluster.items) {
+        out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: childGroupId });
+      }
+    }
+    return out;
+  }
+
   function buildInboxSectionItems(inboxEntries, opts) {
     const { t } = opts;
     const out = [];
@@ -1029,14 +1217,18 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     if (!isInboxCollapsed && inboxEntries.length > 0) {
       const visible = sliceWithReveal(inboxEntries, 40, 'inbox:list', e => opts?._revealMatchFn?.(e.conv), opts);
-      for (const e of visible) {
-        out.push({
-          type: 'row',
-          id: e.conv.id,
-          cascadeId: e.conv.id,
-          isIndented: true,
-          groupId: 'inbox',
-        });
+      if (opts.groupInboxByTopic) {
+        out.push(...buildInboxTopicGroupedItems(visible, opts));
+      } else {
+        for (const e of visible) {
+          out.push({
+            type: 'row',
+            id: e.conv.id,
+            cascadeId: e.conv.id,
+            isIndented: true,
+            groupId: 'inbox',
+          });
+        }
       }
       if (inboxEntries.length > visible.length) {
         out.push({
@@ -1409,7 +1601,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         const gPathKey = prefixPath ? `${prefixPath}/req:${cluster.reqKey}` : `req:${cluster.reqKey}`;
         const defaultCollapsed = cluster.highestStatus === 'idle';
         const toggleKey = defaultCollapsed ? `exp:${gPathKey}` : `col:${gPathKey}`;
-        const isCollapsed = resolveHeaderCollapse(cluster.items, toggleKey, defaultCollapsed, opts);
+        const isCollapsed = isPendingTopicKey(cluster.reqKey)
+          ? false
+          : resolveHeaderCollapse(cluster.items, toggleKey, defaultCollapsed, opts);
         out.push(makeReqClusterHeader(cluster, gPathKey, depth, isCollapsed, toggleKey));
         if (!isCollapsed) {
           out.push(...emitGenericDims(cluster.items, restDims, gPathKey, depth + 1, opts));
@@ -1565,6 +1759,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       isHistory,
       sortBy,
       t,
+      groupInboxByTopic: dimList.includes('topic'),
       _revealMatchFn: opts._revealMatchFn,
       _revealOut: opts._revealOut,
     };
@@ -1886,6 +2081,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       classifyInboxConversation,
       partitionInboxBuckets,
       buildVirtualItemsForDims,
+      buildInboxSectionItems,
       resolveRevealPlan,
       getEffectiveDimsFromState,
       normalizeDims,
@@ -1895,6 +2091,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       reconcileGroupIdleAtMs,
       buildReqClusters,
       buildTopicMenuItems,
+      findConversationMenuItems,
+      injectTopicActions,
+      serializeNativeMenu,
+      normalizeNativeAccelerator,
+      shouldIgnoreTopicNamingBlur,
+      TOPIC_NAMING_BLUR_GRACE_MS,
+      NATIVE_MENU_MAX_TOPICS,
       resolveTopicSlug,
       sortTopicsByRecency,
       matchExistingTopic,
@@ -2520,6 +2723,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     topicHeldById: new Map(),
     contextConvId: null,
     topicNaming: null,
+    namingBlurGraceUntilMs: 0,
     namingPrevGroupBy: null,
     pendingTopic: null,
     moveTopicsExpanded: false,
@@ -2900,6 +3104,39 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
   }
 
+  // boundary: macOS hands focus back to the window asynchronously after a native menu closes, so a
+  // plain autoFocus can fire onBlur and self-cancel the input before the user types a single char
+  const onTopicNamingOutsidePointer = ev => {
+    if (!state.topicNaming) return;
+    if (ev.target?.closest?.('.agy-topic-inline-input')) return;
+    if (shouldIgnoreTopicNamingBlur({
+      nowMs: Date.now(),
+      phase: state.topicNaming.phase,
+      graceUntilMs: state.namingBlurGraceUntilMs,
+    })) return;
+    cancelTopicNaming();
+  };
+
+  function focusTopicNamingInput(attempt = 0) {
+    const input = document.querySelector('.agy-topic-inline-input');
+    if (input) {
+      if (document.activeElement !== input) input.focus();
+      return;
+    }
+    if (attempt < 3 && state.topicNaming) requestAnimationFrame(() => focusTopicNamingInput(attempt + 1));
+  }
+
+  function armTopicNamingFocusGuard() {
+    state.namingBlurGraceUntilMs = Date.now() + TOPIC_NAMING_BLUR_GRACE_MS;
+    document.addEventListener('pointerdown', onTopicNamingOutsidePointer, true);
+    requestAnimationFrame(focusTopicNamingInput);
+  }
+
+  function disarmTopicNamingFocusGuard() {
+    state.namingBlurGraceUntilMs = 0;
+    document.removeEventListener('pointerdown', onTopicNamingOutsidePointer, true);
+  }
+
   function startTopicNaming(convId) {
     if (!convId) return;
     if (state.topicNaming) cancelTopicNaming();
@@ -2914,10 +3151,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     state.topicNaming = res.state;
     applyTopicEffect(res.effect);
     if (!dims.includes('topic')) void updatePrefs({ groupByDimensions: [...dims, 'topic'] });
+    armTopicNamingFocusGuard();
   }
 
   function commitTopicNaming() {
     if (!state.topicNaming) return;
+    disarmTopicNamingFocusGuard();
     const res = transitionTopicNaming(state.topicNaming, {
       type: 'commit',
       topics: collectTopicCatalog(),
@@ -2928,6 +3167,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   function cancelTopicNaming() {
     if (!state.topicNaming) return;
+    disarmTopicNamingFocusGuard();
     const prevGroupBy = state.topicNaming.prevGroupBy;
     const res = transitionTopicNaming(state.topicNaming, { type: 'cancel' });
     state.topicNaming = res.state;
@@ -3148,12 +3388,81 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return null;
   }
 
+  const NATIVE_ROW_EDITABLE_SELECTOR = 'input,textarea,[contenteditable]';
+  const nativeCtxDiag = {
+    nativeMenusShown: 0,
+    nativeMenuFallback: 0,
+    lastMode: null,
+    nativeMenuLastError: null,
+    nativeMenuErrorStep: null,
+  };
+
+  function nativeBridgePresent() {
+    return typeof window.electronNative?.showContextMenu === 'function';
+  }
+
+  function buildRowTopicMenuInput(convId) {
+    const spec = buildTopicMenuItems({
+      topics: collectTopicCatalog(),
+      groupIdleAtMs: state.prefs.groupIdleAtMs,
+      limit: NATIVE_MENU_MAX_TOPICS,
+      hasTopicOverride: conversationHasTopicOverride(convId),
+      alreadyUnassigned: conversationAlreadyUnassigned(convId),
+    });
+    return {
+      convId,
+      spec,
+      labels: getI18n(state.prefs.language),
+      topics: spec.items,
+      handlers: new Map(),
+    };
+  }
+
+  function selfCallRowMenu(ev, row, convId) {
+    const rawItems = findConversationMenuItems(row);
+    if (!rawItems) return false;
+    const input = buildRowTopicMenuInput(convId);
+    const handlers = input.handlers;
+    const payload = serializeNativeMenu(injectTopicActions(rawItems, input), handlers);
+    if (payload.length === 0) return false;
+    ev.preventDefault();
+    ev.stopPropagation();
+    window.electronNative.showContextMenu(payload)
+      .then(clickedId => {
+        if (clickedId) handlers.get(String(clickedId))?.();
+      })
+      .catch(err => {
+        nativeCtxDiag.nativeMenuLastError = String(err?.message || err);
+        nativeCtxDiag.nativeMenuErrorStep = 'dispatch';
+      });
+    return true;
+  }
+
+  function takeOverNativeRowMenu(ev, row, convId) {
+    nativeCtxDiag.lastMode = 'fallback';
+    try {
+      if (selfCallRowMenu(ev, row, convId)) {
+        nativeCtxDiag.nativeMenusShown += 1;
+        nativeCtxDiag.lastMode = 'selfcall';
+        return;
+      }
+    } catch (err) {
+      nativeCtxDiag.nativeMenuLastError = String(err?.message || err);
+      nativeCtxDiag.nativeMenuErrorStep = 'prepare';
+    }
+    nativeCtxDiag.nativeMenuFallback += 1;
+  }
+
   const onRowMenuTrigger = ev => {
     const trigger = ev.target?.closest?.('[data-testid="conversation-kebab"],[data-testid="conversation-archive-button"]');
     const row = trigger || ev.target?.closest?.('[data-testid="conversation-row-sidebar"]');
     if (!row) return;
     const id = resolveCascadeIdFromNode(row);
     if (id) state.contextConvId = id;
+    if (ev.type !== 'contextmenu' || trigger || !id) return;
+    if (!nativeBridgePresent()) return;
+    if (ev.target?.closest?.(NATIVE_ROW_EDITABLE_SELECTOR)) return;
+    takeOverNativeRowMenu(ev, row, id);
   };
 
   function syncTopicHeldBadges(listEl, t) {
@@ -3916,7 +4225,17 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
                       cancelTopicNaming();
                     }
                   },
-                  onBlur: () => cancelTopicNaming(),
+                  onBlur: () => {
+                    if (shouldIgnoreTopicNamingBlur({
+                      nowMs: Date.now(),
+                      phase: state.topicNaming?.phase,
+                      graceUntilMs: state.namingBlurGraceUntilMs,
+                    })) {
+                      focusTopicNamingInput();
+                      return;
+                    }
+                    cancelTopicNaming();
+                  },
                 })
               : h('span', { className: 'truncate text-[12.5px] font-medium' }, item.label),
           ),
@@ -4592,6 +4911,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     pendingTopicConvId: state.pendingTopic?.convId || null,
     bridgeAvailable: typeof window.__agyProjectSidebarHost?.patchTopics === 'function',
     ...ctxDiag,
+    ...nativeCtxDiag,
     injected: ctxDiag.nodes,
   });
 
@@ -4668,6 +4988,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     for (const n of document.querySelectorAll('[data-agy-ctx="true"]')) n.remove();
     state.contextConvId = null;
     state.topicNaming = null;
+    disarmTopicNamingFocusGuard();
     state.pendingTopic = null;
     window.removeEventListener('popstate', onRouteChange);
     delete window.__agyProjectSidebarReveal;
