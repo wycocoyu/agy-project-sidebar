@@ -77,26 +77,47 @@ const fnBody = name => {
   return assert.fail(`unbalanced braces while reading ${name}`);
 };
 
-// a pseudo element is only visible if the engine that drops color-mix still has a plain value for the
-// same property, so the fallback has to be written before the mix and never after it
-const FALLBACK_DECL = 'background-color:var(--border';
-const MIX_DECL = flat('background-color: color-mix(in srgb, currentColor 16%, transparent)');
+// renderCustomHeaderElement emits the req-header branch first and returns, then the top-header branch
+// recomputes its own indent, so the second padLeft declaration is the seam between the two
+const reqHeaderRender = () => {
+  const body = fnBody('renderCustomHeaderElement');
+  const first = body.indexOf('const padLeft =');
+  assert.notEqual(first, -1, 'renderCustomHeaderElement computes no indent for the topic header');
+  const second = body.indexOf('const padLeft =', first + 1);
+  assert.notEqual(second, -1, 'renderCustomHeaderElement lost its top-header branch, so the cut below is meaningless');
+  return body.slice(first, second);
+};
 
+// a pseudo element is only visible if the engine that drops color-mix still has a plain value for the
+// same property, so the fallback has to be written before the mix and never after it. The hairline is
+// painted three ways: the spine as a background fill, the elbow as a left and a bottom border.
+const HAIRLINE_MIX = '14%';
+const BG_FALLBACK = 'background-color:var(--border';
+const BG_MIX = flat(`background-color: color-mix(in srgb, currentColor ${HAIRLINE_MIX}, transparent)`);
+const SIDE_FALLBACK = flat('border-left: 1px solid var(--border, rgba(127,127,127,0.2))');
+const SIDE_MIX = flat(`border-left-color: color-mix(in srgb, currentColor ${HAIRLINE_MIX}, transparent)`);
+const FOOT_FALLBACK = flat('border-bottom: 1px solid var(--border, rgba(127,127,127,0.2))');
+const FOOT_MIX = flat(`border-bottom-color: color-mix(in srgb, currentColor ${HAIRLINE_MIX}, transparent)`);
+
+const declsOf = body => body.split(';').map(flat).filter(Boolean);
+
+// the stylesheet splits one visual element over a shared rule and a per-depth rule, the way a browser
+// cascade merges them, so a geometry claim has to read the union and never a single block in isolation
 const declsFor = (pseudo, depth) => {
   const rules = [
     ...ruleWith('"agy-nested-d"', r => r.selector.includes(`::${pseudo}`)),
     ...ruleWith(`"agy-nested-${depth}:"`, r => r.selector.includes(`::${pseudo}`)),
   ];
   const out = [];
-  for (const rule of rules) out.push(...rule.body.split(';').map(flat).filter(Boolean));
+  for (const rule of rules) out.push(...declsOf(rule.body));
   return out;
 };
 
-const assertFallbackOrder = (decls, label) => {
-  const fallback = decls.findIndex(d => d.startsWith(FALLBACK_DECL));
-  const mix = decls.findIndex(d => d.startsWith(MIX_DECL));
-  assert.notEqual(fallback, -1, `${label} has no var(--border) background-color, seen ${decls.join(' ')}`);
-  assert.notEqual(mix, -1, `${label} has no 16% currentColor mix, seen ${decls.join(' ')}`);
+const assertFallbackOrder = (decls, label, fallbackDecl, mixDecl) => {
+  const fallback = decls.findIndex(d => d.startsWith(fallbackDecl));
+  const mix = decls.findIndex(d => d.startsWith(mixDecl));
+  assert.notEqual(fallback, -1, `${label} has no ${fallbackDecl} declaration, seen ${decls.join(' ')}`);
+  assert.notEqual(mix, -1, `${label} has no ${HAIRLINE_MIX} currentColor mix, seen ${decls.join(' ')}`);
   assert.ok(fallback < mix, `${label} must keep the plain value before color-mix`);
 };
 
@@ -131,6 +152,29 @@ const layout = (dims, extra = {}) => api.buildVirtualItemsForDims(LAYOUT_CONVS, 
   ...extra,
 });
 
+// the position marker is part of the groupId contract, so group membership is enumerated as literal
+// ids rather than a prefix match: a row that lost its marker, or invented a sixth form, is not a member
+const POS_SUFFIXES = ['', '::pos=first', '::pos=mid', '::pos=last', '::pos=only'];
+const nestedIdsOf = base => POS_SUFFIXES.map(suffix => `${base}${suffix}`);
+const rowsOfGroup = (items, base) => items.filter(it => nestedIdsOf(base).includes(it.groupId));
+const posMarksOf = (items, base) => rowsOfGroup(items, base).map(it => it.groupId.slice(base.length));
+const splitMark = groupId => {
+  const cut = groupId.indexOf('::pos=');
+  return cut === -1 ? [groupId, ''] : [groupId.slice(0, cut), groupId.slice(cut)];
+};
+const assertMarkersLegal = items => {
+  const nested = items.filter(it => String(it.groupId || '').startsWith('agy-nested-'));
+  assert.ok(nested.length > 0, 'no nested row was emitted, so this sweep proves nothing');
+  for (const it of nested) {
+    const [base, mark] = splitMark(it.groupId);
+    assert.equal(POS_SUFFIXES.includes(mark), true, `${it.groupId} carries an undefined position marker`);
+    assert.match(base, /^agy-nested-d[123]:/, `${it.groupId} lost the depth prefix the CSS selects on`);
+    assert.equal(base.includes('req:'), true, `${it.groupId} lost the req: segment the row lookups match on`);
+    assert.equal(base.includes('::pos='), false, `${it.groupId} is marked twice`);
+  }
+  return nested;
+};
+
 // a1 is the unread member of ALPHA and a2 the follow-up member of the same topic, so the cluster
 // straddles two inbox rank segments and has to be emitted whole in its earliest one
 const INBOX_CONVS = [
@@ -147,9 +191,28 @@ const INBOX_OVERRIDES = {
   g1: { key: 'TOPIC:GAMMA', label: 'GAMMA' },
 };
 const INBOX_PREFS_WITH_FOLLOW_UP = { ...INBOX_PREFS, followUp: { a2: T0 - 96 * HR } };
+const ALPHA_NESTED = 'agy-nested-d1:inbox/req:TOPIC:alpha';
 
-const inboxGrouped = pinnedTopics => {
-  const scoped = api.assignRequirements(INBOX_CONVS, { topicOverrides: INBOX_OVERRIDES, explicitTopicsOnly: true });
+// a third ALPHA member that is plain read idle turns the cluster into head / middle / tail, which is
+// the only shape where a bare (unmarked) nested row is legal
+const TRIO_CONVS = [...INBOX_CONVS, { id: 'a3', title: 'read alpha member', statusGroup: 'idle', isUnread: false, updatedAtMs: T0 + 7 * HR, projectKey: 'p1' }];
+const TRIO_OVERRIDES = { ...INBOX_OVERRIDES, a3: { key: 'TOPIC:ALPHA', label: 'ALPHA' } };
+
+// three running members of one topic nested two levels deep, so the marker contract is not proven only
+// at the d1 depth the inbox happens to sit at
+const DEEP_CONVS = [
+  { id: 'r1', title: 'running one', statusGroup: 'in_progress', isUnread: false, updatedAtMs: NOW - HR, projectKey: 'p1' },
+  { id: 'r2', title: 'running two', statusGroup: 'in_progress', isUnread: false, updatedAtMs: NOW - 2 * HR, projectKey: 'p1' },
+  { id: 'r3', title: 'running three', statusGroup: 'in_progress', isUnread: true, updatedAtMs: NOW - 3 * HR, projectKey: 'p1' },
+];
+const DEEP_OVERRIDES = {
+  r1: { key: 'TOPIC:ALPHA', label: 'ALPHA' },
+  r2: { key: 'TOPIC:ALPHA', label: 'ALPHA' },
+  r3: { key: 'TOPIC:ALPHA', label: 'ALPHA' },
+};
+
+const inboxGrouped = (pinnedTopics, convs = INBOX_CONVS, overrides = INBOX_OVERRIDES) => {
+  const scoped = api.assignRequirements(convs, { topicOverrides: overrides, explicitTopicsOnly: true });
   const groupCtxById = new Map();
   for (const cluster of api.buildReqClusters(scoped, 'last_updated').clusters) {
     if (cluster.highestStatus === 'idle') continue;
@@ -334,9 +397,14 @@ test('one topic cluster is emitted whole in its earliest inbox rank segment', ()
   );
   assert.equal(new Set(items.map(it => it.cascadeId || it.id)).size, items.length, 'no row id may appear twice');
   assert.deepEqual(
-    items.filter(it => it.groupId === 'agy-nested-d1:inbox/req:TOPIC:alpha').map(it => it.cascadeId),
+    rowsOfGroup(items, ALPHA_NESTED).map(it => it.cascadeId),
     ['a1', 'a2'],
     'the unread rank has to carry the follow-up member with it',
+  );
+  assert.deepEqual(
+    posMarksOf(items, ALPHA_NESTED),
+    ['::pos=first', '::pos=last'],
+    'a two member cluster is one head and one tail, never two middles that both draw a hanging spine',
   );
   assert.deepEqual(items.filter(it => it.cascadeId === 'free').map(it => it.groupId), ['inbox'], 'a topic-less row stays flat in the inbox bucket');
 
@@ -345,9 +413,11 @@ test('one topic cluster is emitted whole in its earliest inbox rank segment', ()
   assert.ok(pos['TOPIC:gamma'] < pos['TOPIC:beta'], 'within the read rank the pinned topic leads');
   assert.ok(pos['TOPIC:alpha'] < pos['TOPIC:gamma'], 'a pinned rank 2 topic may never be lifted above an unread cluster');
   assert.deepEqual(
-    pinned.filter(it => it.groupId === 'agy-nested-d1:inbox/req:TOPIC:alpha').map(it => it.cascadeId),
+    rowsOfGroup(pinned, ALPHA_NESTED).map(it => it.cascadeId),
     ['a1', 'a2'],
+    'pinning another topic may not renumber the members of this one',
   );
+  assert.deepEqual(posMarksOf(pinned, ALPHA_NESTED), ['::pos=first', '::pos=last']);
   const plain = position(inboxGrouped([]));
   assert.ok(plain['TOPIC:beta'] < plain['TOPIC:gamma'], 'without a pin the inbox order is untouched');
 });
@@ -547,38 +617,190 @@ test('topic child rows keep the d1/d2/d3 prefixes and gain a 22/36/50 indent lad
   assert.deepEqual(ladder, { d1: 22, d2: 36, d3: 50 }, 'the indent has to grow 14px per depth from 22px');
 });
 
-test('each topic depth draws a vertical rail and a branch tick that cannot steal clicks', () => {
+// the two rules that paint a spine must both exclude the rows that terminate their own branch, or the
+// last child keeps a vertical line hanging below it
+const SPINE_NOT = [
+  ':not([data-sidebar-section-id$="::pos=last"])',
+  ':not([data-sidebar-section-id$="::pos=only"])',
+];
+
+test('the curved hairline spine is drawn on every depth except the last child of its group', () => {
   for (const depth of ['d1', 'd2', 'd3']) {
     const rail = declsFor('before', depth);
-    assert.ok(rail.includes('content:""'), `${depth}::before has no content, so nothing is drawn at all`);
-    assert.ok(rail.includes('position:absolute'), `${depth}::before has to be placed against the row box`);
-    assert.ok(rail.includes('width:1.5px'), `${depth}::before is not the approved 1.5px rail`);
-    assert.ok(rail.includes('top:0') && rail.includes('bottom:0'), `${depth}::before has to span the whole row height`);
-    assert.ok(rail.includes('pointer-events:none'), `${depth}::before may never swallow a row click`);
-    assertFallbackOrder(rail, `${depth}::before`);
-
-    const tick = declsFor('after', depth);
-    assert.ok(tick.includes('content:""'), `${depth}::after has no content, so nothing is drawn at all`);
-    assert.ok(tick.includes('position:absolute'), `${depth}::after has to be placed against the row box`);
-    assert.ok(tick.includes('width:8px'), `${depth}::after is not the approved 8px branch tick`);
-    assert.ok(tick.includes('height:1.5px'), `${depth}::after has to be as thick as the rail`);
-    assert.ok(tick.includes('top:50%'), `${depth}::after has to sit on the row centre line`);
-    assert.ok(tick.includes('pointer-events:none'), `${depth}::after may never swallow a row click`);
-    assertFallbackOrder(tick, `${depth}::after`);
+    for (const needle of ['content:""', 'position:absolute', 'width:1px', 'top:0', 'bottom:0', 'pointer-events:none']) {
+      assert.equal(rail.includes(needle), true, `${depth}::before must declare ${needle} once its rules cascade, or the hairline is not drawn there`);
+    }
+    assertFallbackOrder(rail, `${depth}::before`, BG_FALLBACK, BG_MIX);
+    assert.equal(rail.includes('width:1.5px'), false, `${depth}::before still carries the retired 1.5px rail beside the new one`);
   }
 
+  const painters = ruleWith('"agy-nested-d"', r => r.selector.includes('::before') && /content:\s*""/.test(r.body));
+  assert.equal(painters.length, 1, `exactly one rule may paint the spine, seen: ${painters.map(p => p.selector).join(' | ')}`);
+  for (const needle of SPINE_NOT) {
+    assert.ok(painters[0].selector.includes(needle), `${needle} is missing, so the spine of the last row overshoots it as a dead tail: ${painters[0].selector}`);
+  }
+
+  const lifts = ruleWith('"agy-nested-d"', r => r.selector.endsWith('::before') && /top:\s*2px/.test(r.body));
+  assert.notEqual(lifts.length, 0, 'the head row draws its spine flush with the row edge, touching the header above it');
+  for (const rule of lifts) {
+    assert.ok(rule.selector.includes('[data-sidebar-section-id$="::pos=first"]'), `${rule.selector} lifts a spine that is not the head of its group`);
+    for (const needle of SPINE_NOT) {
+      assert.ok(rule.selector.includes(needle), `${needle} is missing from ${rule.selector}, so a lift could reach a terminating row`);
+    }
+  }
+});
+
+test('every nested row ends in a 7px curved elbow that stops at the row centre', () => {
+  const elbows = ruleWith('"agy-nested-d"', r => r.selector.endsWith('::after') && /border-bottom-left-radius/.test(r.body));
+  assert.equal(elbows.length, 1, `one rule must own the elbow, seen: ${elbows.map(r => r.selector).join(' | ')}`);
+  const after = declsOf(elbows[0].body);
+  for (const needle of ['content:""', 'position:absolute', 'top:0', 'height:50%', 'width:9px', 'box-sizing:border-box', 'background:transparent', 'pointer-events:none', 'border-bottom-left-radius:7px']) {
+    assert.equal(after.includes(needle), true, `the elbow must declare ${needle}, seen ${after.join(' ')}`);
+  }
+  assertFallbackOrder(after, 'elbow border-left', SIDE_FALLBACK, SIDE_MIX);
+  assertFallbackOrder(after, 'elbow border-bottom', FOOT_FALLBACK, FOOT_MIX);
+  assert.equal(after.includes('height:1.5px'), false, 'the retired thick tick must not survive beside the curved elbow');
+  assert.equal(after.includes('top:50%'), false, 'an elbow anchored on the centre line overshoots the joint it is meant to draw');
+
+  for (const depth of ['d1', 'd2', 'd3']) {
+    const merged = declsFor('after', depth);
+    for (const needle of ['border-bottom-left-radius:7px', 'width:9px', 'pointer-events:none', 'height:50%']) {
+      assert.equal(merged.includes(needle), true, `${depth}::after loses ${needle} once its rules cascade`);
+    }
+    assert.equal(merged.includes('width:8px'), false, `${depth}::after still carries the retired 8px branch tick`);
+  }
+
+  const lifts = {};
+  for (const mark of ['::pos=first', '::pos=only']) {
+    const hits = ruleWith('"agy-nested-d"', r => r.selector.endsWith(`${mark}"]::after`) && /height:\s*calc\(50%\s*-\s*\d+px\)/.test(r.body));
+    assert.equal(hits.length, 1, `no elbow lift rule for ${mark}`);
+    assert.ok(declsOf(hits[0].body).includes('top:2px'), `the ${mark} elbow must start 2px below the row edge`);
+    lifts[mark] = Number(hits[0].body.match(/height:\s*calc\(50%\s*-\s*(\d+)px\)/)[1]);
+  }
+  assert.deepEqual(lifts, { '::pos=first': 2, '::pos=only': 2 }, 'a head and a single child have to drop their joint by the same offset');
+});
+
+test('the hairline sits under the chevron at 11/25/39 and no retired geometry survives', () => {
   const offsets = {};
   for (const depth of ['d1', 'd2', 'd3']) {
     const rules = ruleWith(`"agy-nested-${depth}:"`, r => /::(before|after)/.test(r.selector) && /left:\s*\d+px/.test(r.body));
-    assert.notEqual(rules.length, 0, `${depth} gives its rail and tick no horizontal offset at all`);
+    assert.equal(rules.length, 2, `${depth} must place both a spine and an elbow, seen ${rules.map(r => r.selector).join(' | ')}`);
     const lefts = [...new Set(rules.map(r => Number(r.body.match(/left:\s*(\d+)px/)[1])))];
-    assert.equal(lefts.length, 1, `${depth} declares competing offsets: ${lefts.join('/')}`);
+    assert.equal(lefts.length, 1, `${depth} draws its spine and its elbow on different vertical lines: ${lefts.join('/')}`);
     offsets[depth] = lefts[0];
   }
-  assert.deepEqual(offsets, { d1: 13, d2: 27, d3: 41 }, 'the indent ladder has to be tracked by a 14px offset step');
+  assert.deepEqual(offsets, { d1: 11, d2: 25, d3: 39 }, 'the connector has to track the 22/36/50 indent under the chevron centre');
   assert.equal(new Set(Object.values(offsets)).size, 3, 'three depths drawn on one vertical line is the bug the merged rules cannot catch');
 
-  ruleWith('.agy-native-req-btn', r => /background/.test(r.body) && /color-mix\(in srgb,\s*var\(--primary/.test(r.body));
+  const nestedRules = [
+    ...cssRules('"agy-nested-d"'),
+    ...cssRules('"agy-nested-d1:"'),
+    ...cssRules('"agy-nested-d2:"'),
+    ...cssRules('"agy-nested-d3:"'),
+  ];
+  assert.ok(nestedRules.length >= 12, `the gate only sees ${nestedRules.length} nested rules, so a stray block is outside its reach`);
+  for (const rule of nestedRules) {
+    for (const decl of declsOf(rule.body)) {
+      assert.equal(['left:13px', 'left:27px', 'left:41px'].includes(decl), false, `${rule.selector} still carries the retired ${decl} offset`);
+      assert.equal(/^(width:1\.5px|width:8px|height:1\.5px|top:50%)$/.test(decl), false, `${rule.selector} still carries the retired ${decl}`);
+    }
+  }
+});
+
+test('nested child rows are marked first, mid, last and only on top of the depth prefix', () => {
+  const items = inboxGrouped([]);
+  assert.deepEqual(posMarksOf(items, ALPHA_NESTED), ['::pos=first', '::pos=last']);
+  assert.deepEqual(
+    posMarksOf(items, 'agy-nested-d1:inbox/req:TOPIC:beta'),
+    ['::pos=only'],
+    'a single child has to terminate its own elbow instead of drawing a head splice',
+  );
+  assert.deepEqual(items.filter(it => it.cascadeId === 'free').map(it => it.groupId), ['inbox'], 'a flat inbox row is not a nested child and carries no marker');
+  assertMarkersLegal(items);
+
+  const trio = inboxGrouped([], TRIO_CONVS, TRIO_OVERRIDES);
+  assert.deepEqual(
+    rowsOfGroup(trio, ALPHA_NESTED).map(it => it.cascadeId),
+    ['a1', 'a3', 'a2'],
+    'a three member cluster must stay in one rank segment',
+  );
+  assert.deepEqual(
+    posMarksOf(trio, ALPHA_NESTED),
+    ['::pos=first', '', '::pos=last'],
+    'the middle child is the only row that may keep a bare group id',
+  );
+  assertMarkersLegal(trio);
+
+  const deep = api.buildVirtualItemsForDims(DEEP_CONVS, ['project', 'status', 'topic'], {
+    inbox: INBOX_PREFS, nowMs: NOW, topicOverrides: DEEP_OVERRIDES, explicitTopicsOnly: true,
+    collapsedKeys: [], groupIdleAtMs: {}, t: {},
+  });
+  const deepBase = 'agy-nested-d2:proj:p1/status:in_progress/req:TOPIC:alpha';
+  assert.deepEqual(rowsOfGroup(deep, deepBase).map(it => it.cascadeId), ['r1', 'r2', 'r3']);
+  assert.deepEqual(
+    posMarksOf(deep, deepBase),
+    ['::pos=first', '', '::pos=last'],
+    'the marker is what stops a d2 spine from running past the end of its group',
+  );
+  assertMarkersLegal(deep);
+});
+
+test('a frameless topic header keeps no permanent fill, no inset frame and no tag icon', () => {
+  const blocks = ruleWith('.agy-native-req-btn', r => flat(r.selector) === '.agy-native-req-btn');
+  assert.equal(blocks.length, 1, `the bare .agy-native-req-btn rule is declared ${blocks.length} times`);
+  const decls = declsOf(blocks[0].body);
+  for (const decl of decls) {
+    assert.equal(/^background/.test(decl), false, `a permanent fill puts the box back into the sidebar: ${decl}`);
+    assert.equal(/box-shadow/.test(decl), false, `an inset border puts the frame back into the sidebar: ${decl}`);
+  }
+  assert.equal(decls.includes('transition:background-color120msease'), true, `the hover tint has to be eased, seen ${decls.join(' ')}`);
+  assert.ok(widgetSrc.includes('hover:bg-muted'), 'the hover background has to stay on the button class');
+
+  assert.equal(countOf('ICON_PATHS.sell'), 0, 'no render site may name the tag icon any more (board #83)');
+  const req = reqHeaderRender();
+  assert.equal(req.includes('sell'), false, `the topic header still references the tag icon: ${(req.match(/.*sell.*/) || [''])[0].trim()}`);
+  assert.ok(req.includes('agy-req-chev'), 'the chevron is the glyph the frameless header keeps');
+  assert.ok(req.includes('agy-topic-pinned-badge'), 'the pinned pill is the badge the frameless header keeps');
+
+  // board #83: sell is a live constant for top-header, reached only through _agyIconName, so the same
+  // gate that bans it from the topic header has to keep the whole chain that draws it there
+  assert.equal(countOf(`sell: 'M856-390`), 1, 'the sell key must stay declared in ICON_PATHS');
+  assert.equal(countOf(`iconName = isFallback ? 'folder' : 'sell'`), 1, 'the bucket that selects the sell icon must stay wired');
+  assert.equal(countOf('ICON_PATHS[item._agyIconName]'), 1, 'top-header must keep resolving its icon dynamically');
+});
+
+test('an idle topic header shows a plain count and keeps the relative age in the tooltip only', () => {
+  const req = reqHeaderRender();
+  assert.equal(req.includes('${ageText}'), false, 'the right slot may never render an age · count label such as "now · 4"');
+  const idle = flat(req.slice(req.indexOf('const ageText')));
+  assert.ok(/title:idleTip,\},String\(item\._agyTotal\),\)/.test(idle), `the idle slot must render the bare total, seen ${idle.slice(0, 240)}`);
+  assert.ok(idle.includes('constidleTip=[ageText,'), 'the tooltip has to keep the age the label lost');
+
+  assert.ok(req.includes('`${item._agyRunning}/${item._agyTotal}`'), 'a partly running group still has to read running/total');
+  assert.ok(flat(req).includes("h('span',{className:'agy-native-unread',title:'Unread'}),h('span',null,String(item._agyTotal))"), 'the unread dot may not leave with the age text');
+  assert.equal((req.match(/agy-header-right-meta/g) || []).length, 3, 'running, unread and idle each own exactly one meta slot');
+});
+
+test('the menu button fades into the count slot instead of stacking beside it', () => {
+  const actions = ruleWith('.agy-group-header-actions', r => flat(r.selector) === '.agy-group-header-actions');
+  assert.equal(actions.length, 1, 'the action cluster is declared more than once');
+  const idleDecls = declsOf(actions[0].body);
+  for (const needle of ['opacity:0', 'pointer-events:none', 'transition:opacity120msease']) {
+    assert.equal(idleDecls.includes(needle), true, `an unhovered header must hide the button without reserving its clicks: ${idleDecls.join(' ')}`);
+  }
+  const shown = ruleWith('.agy-group-header-actions', r => /:hover/.test(r.selector) && /opacity:\s*1/.test(r.body));
+  assert.notEqual(shown.length, 0, 'nothing ever reveals the ··· button');
+  assert.equal(declsOf(shown[0].body).includes('pointer-events:auto'), true, 'a revealed button that cannot be clicked is decoration');
+
+  const meta = ruleWith('.agy-header-right-meta', r => flat(r.selector) === '.agy-header-right-meta');
+  assert.equal(meta.length, 1, 'the meta transition is declared more than once');
+  assert.equal(declsOf(meta[0].body).includes('transition:opacity120msease'), true, 'the count has to fade out, not vanish between frames');
+
+  const dimmed = ruleWith('.agy-header-right-meta', r => /:hover/.test(r.selector) && /opacity:\s*0/.test(r.body));
+  assert.notEqual(dimmed.length, 0, 'a hovered header never clears the count, so it overlaps the ··· button');
+  for (const rule of dimmed) {
+    assert.ok(rule.selector.includes(':has(.agy-group-header-actions)'), 'a header with no action button must keep its count visible on hover');
+  }
 });
 
 test('every topic header menu key is consumed at a render site with a matching fallback', () => {

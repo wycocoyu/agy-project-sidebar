@@ -70,6 +70,8 @@ const project = items => items.map(it => JSON.stringify(Object.fromEntries(Objec
 // Captured from compat/sidebar-widget.cjs at HEAD 234885c, i.e. before the native-menu and Inbox
 // grouping work started. Every layout without the Topic dimension has to stay byte-identical to this,
 // otherwise the Side Panel and the other consumers of buildVirtualItemsForDims change shape for free.
+// pureTopic is the one case that is allowed to move: the hairline tree rail selects a nested child's
+// position out of its groupId, so the two ALPHA rows now end in ::pos=first / ::pos=last by design.
 const INBOX_FLAT_GOLDEN = {
   statusNoOv: [
     '{"_agyDepth":0,"_agyIconName":"schedule","_agyKind":"top-header","_agyToggleKey":"col:status:in_progress","_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-status-in-progress","isCollapsed":false,"label":"In Progress","type":"header"}',
@@ -103,8 +105,8 @@ const INBOX_FLAT_GOLDEN = {
   ],
   pureTopic: [
     '{"_agyBlocked":0,"_agyDepth":0,"_agyHeldDone":1,"_agyKind":"req-header","_agyLatestMs":1700035999000,"_agyRunning":1,"_agyToggleKey":"col:req:TOPIC:alpha","_agyTopicKey":"TOPIC:alpha","_agyTotal":2,"_agyUnread":1,"_agyUnreadIds":["i-unread"],"count":2,"id":"header-agy-req:req:TOPIC:alpha","isCollapsed":false,"label":"ALPHA","type":"header"}',
-    '{"cascadeId":"c-run","groupId":"agy-nested-d1:req:TOPIC:alpha","id":"c-run","isIndented":true,"type":"row"}',
-    '{"cascadeId":"i-unread","groupId":"agy-nested-d1:req:TOPIC:alpha","id":"i-unread","isIndented":true,"type":"row"}',
+    '{"cascadeId":"c-run","groupId":"agy-nested-d1:req:TOPIC:alpha::pos=first","id":"c-run","isIndented":true,"type":"row"}',
+    '{"cascadeId":"i-unread","groupId":"agy-nested-d1:req:TOPIC:alpha::pos=last","id":"i-unread","isIndented":true,"type":"row"}',
     '{"_agyBlocked":0,"_agyDepth":0,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700018000000,"_agyRunning":0,"_agyToggleKey":"exp:req:TOPIC:beta","_agyTopicKey":"TOPIC:beta","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:req:TOPIC:beta","isCollapsed":true,"label":"BETA","type":"header"}',
     '{"_agyBlocked":0,"_agyDepth":0,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1699992800000,"_agyRunning":0,"_agyToggleKey":"exp:req:TOPIC:gamma","_agyTopicKey":"TOPIC:gamma","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:req:TOPIC:gamma","isCollapsed":true,"label":"GAMMA","type":"header"}',
     '{"_agyDepth":0,"_agyIconName":"folder","_agyKind":"top-header","_agyRunning":0,"_agyToggleKey":"exp:req:INBOX","_agyUnread":0,"_agyUnreadIds":[],"count":2,"id":"header-agy:req:INBOX","isCollapsed":true,"label":"Standalone","type":"header"}',
@@ -156,7 +158,7 @@ test('buildInboxSectionItems groups only when asked, and the default is the flat
       '{"_agyDepth":0,"_agyIconName":"inbox","_agyInboxKind":"inbox","_agyKind":"top-header","_agySettleableIds":["i-read"],"_agyToggleKey":"col:inbox","_agyUnread":0,"_agyUnreadIds":[],"count":2,"id":"header-inbox","isCollapsed":false,"label":"Inbox","type":"header"}',
       '{"cascadeId":"i-follow","groupId":"inbox","id":"i-follow","isIndented":true,"type":"row"}',
       '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700018000000,"_agyRunning":0,"_agyToggleKey":"col:inbox/req:TOPIC:beta","_agyTopicKey":"TOPIC:beta","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:inbox/req:TOPIC:beta","isCollapsed":false,"label":"BETA","type":"header"}',
-      '{"cascadeId":"i-read","groupId":"agy-nested-d1:inbox/req:TOPIC:beta","id":"i-read","isIndented":true,"type":"row"}',
+      '{"cascadeId":"i-read","groupId":"agy-nested-d1:inbox/req:TOPIC:beta::pos=only","id":"i-read","isIndented":true,"type":"row"}',
     ],
   );
 });
@@ -185,7 +187,7 @@ test('Inbox topic groups nest one level, keep standalone rows flat, and never cr
   assert.equal(beta.count, 1);
 
   const readRow = inboxBlock.find(x => x.cascadeId === 'i-read');
-  assert.equal(readRow.groupId, 'agy-nested-d1:inbox/req:TOPIC:beta');
+  assert.equal(readRow.groupId, 'agy-nested-d1:inbox/req:TOPIC:beta::pos=only');
 
   // the legacy alias behaves like Topic, so the same nesting has to appear for ['status','requirement']
   assert.deepEqual(
@@ -216,7 +218,7 @@ test('An explicit inbox topic group still collapses, and the pending group refus
     assert.equal(ghosts[0]._agyDepth, 1);
     assert.equal(ghosts[0].isCollapsed, false, 'the pending topic header must stay expanded while naming');
     const member = items.find(x => x.cascadeId === 'i-read');
-    assert.equal(member.groupId, `agy-nested-d1:inbox/req:${PENDING_TOPIC_KEY}`, 'the named conversation must stay under the pending header');
+    assert.equal(member.groupId, `agy-nested-d1:inbox/req:${PENDING_TOPIC_KEY}::pos=only`, 'the named conversation must stay under the pending header');
   }
 
   // collapsing the whole Inbox still hides the pending group: the section, not the group, is closed
