@@ -669,7 +669,7 @@ class RowMenuEvent {
   stopPropagation() { this.propagationStopped = true }
 }
 
-const mountRowMenuHost = ({ bridge, menuItems, overrides = {} }) => {
+const mountRowMenuHost = ({ bridge, bridgeRaw, menuItems, overrides = {} }) => {
   const shown = [];
   const ctl = { clicked: null };
   const body = mkEl();
@@ -732,7 +732,10 @@ const mountRowMenuHost = ({ bridge, menuItems, overrides = {} }) => {
       patchTopics: async () => ({}),
     },
   };
-  if (bridge) {
+  if (bridgeRaw !== undefined) {
+    // bridgeRaw lets a test hand the widget an unusable bridge: absent, falsy or non-callable
+    win.electronNative = bridgeRaw;
+  } else if (bridge) {
     win.electronNative = {
       showContextMenu: async payload => { shown.push(payload); return ctl.clicked },
     };
@@ -891,6 +894,229 @@ test('A successful takeover blocks the Host once and keeps every Host action rea
     await tick();
     assert.deepEqual(hostCalls, ['rename'], 'the clicked Host item must run its own onClick, not a no-op');
   } finally {
+    await h.restore();
+  }
+});
+
+// =========================================================================
+// Merge gates: a menu that renders must never show a dangling rule, a bridge that
+// cannot be called must leave the Host menu alone, and the click contract must be
+// keyed on id so a translated label cannot silently break it.
+// =========================================================================
+
+const isSep = item => Boolean(item) && (item.type === 'separator' || item.type === 'divider');
+
+const assertNoDanglingSeparators = (list, note) => {
+  assert.equal(list.length > 0 && isSep(list[0]), false, `${note}: a leading separator hangs`);
+  assert.equal(list.length > 0 && isSep(list[list.length - 1]), false, `${note}: a trailing separator hangs`);
+  for (let i = 1; i < list.length; i += 1) {
+    assert.equal(isSep(list[i - 1]) && isSep(list[i]), false, `${note}: separator at ${i} doubles up`);
+  }
+};
+
+test('injectTopicActions cannot leave a leading, trailing or doubled separator for any Host shape', () => {
+  const shapes = [
+    [{ type: 'separator' }, { id: 'rename' }, { type: 'separator' }, { type: 'separator' }, { id: 'mark-read' }, { type: 'separator' }],
+    [{ type: 'separator' }],
+    [{ type: 'divider' }, { id: 'rename' }, { type: 'separator' }, { id: 'mark-read' }, { id: 'delete' }],
+    [{ id: 'rename' }, { type: 'separator' }, { type: 'divider' }],
+    [{ id: 'mark-read' }, { type: 'separator' }],
+    [],
+  ];
+  const spec = { showNewTopic: true, showMoveSubmenu: true, showRemove: true };
+  shapes.forEach((items, at) => {
+    const src = items.map(x => x.id ?? x.type);
+    // cleanup only, and the fully injected menu: neither may hang a rule
+    assertNoDanglingSeparators(injectTopicActions(items, {}), `shape ${at} cleaned`);
+    const injected = injectTopicActions(items, { spec, convId: 'c-1', topics: [], labels: {} });
+    assertNoDanglingSeparators(injected, `shape ${at} injected`);
+    assert.equal(injected !== items, true, `shape ${at}: the Host array is handed back as a copy`);
+    assert.deepEqual(items.map(x => x.id ?? x.type), src, `shape ${at}: the Host menu array must not be mutated`);
+  });
+
+  // both Host rules carry meaning and survive; the injected block lands between them, so the one
+  // that used to trail mark-read now trails the topic actions and still has delete after it
+  const kept = injectTopicActions([
+    { id: 'rename' }, { type: 'separator' }, { id: 'mark-read' }, { type: 'separator' }, { id: 'delete' },
+  ], { spec, convId: 'c-1', topics: [], labels: {} });
+  assert.deepEqual(kept.map(x => x.id ?? x.type), [
+    'rename', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'separator', 'delete',
+  ]);
+  assert.equal(kept.filter(isSep).length, 2);
+
+  // mark-read last, and a menu whose only content was rules: no rule can be left behind
+  assert.deepEqual(injectTopicActions(
+    [{ id: 'rename' }, { type: 'separator' }, { id: 'mark-read' }],
+    { spec, convId: 'c-1', topics: [], labels: {} },
+  ).map(x => x.id ?? x.type), ['rename', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic']);
+  assert.deepEqual(injectTopicActions(
+    [{ id: 'copy' }, { type: 'separator' }],
+    { spec: { showNewTopic: false, showMoveSubmenu: false }, convId: 'c-1', topics: [], labels: {} },
+  ).map(x => x.id ?? x.type), ['copy']);
+});
+
+test('the injected actions keep their id contract when the labels are translated', async () => {
+  const handlers = new Map();
+  const labels = { ctxNewTopic: '新建话题并归入', ctxMoveToTopic: '移至话题', ctxRemoveFromTopic: '移出当前话题' };
+  const calls = [];
+  const injected = injectTopicActions(
+    [{ id: 'rename', label: '重命名', onClick: () => calls.push('host-rename') }],
+    {
+      spec: { showNewTopic: true, showMoveSubmenu: true, showRemove: true },
+      convId: 'c-7',
+      handlers,
+      topics: [{ key: 'TOPIC:ZH', label: '中文话题', slug: 'zh' }],
+      labels,
+      onNewTopic: id => calls.push(`new:${id}`),
+      onMove: (id, topic) => calls.push(`move:${id}:${topic.key}`),
+      onRemove: id => calls.push(`remove:${id}`),
+    },
+  );
+  const payload = serializeNativeMenu(injected, handlers);
+
+  // the labels carry the shared prefix 「话题」, so a prefix match would still work here; the ids
+  // prove the contract never needed one: the constants are exact, and the label is display only
+  assert.deepEqual(payload.map(x => x.id ?? x.type), ['rename', 'agy-ctx-new-topic', 'agy-ctx-move-topic']);
+  assert.deepEqual(payload.map(x => x.label ?? ''), ['重命名', labels.ctxNewTopic, labels.ctxMoveToTopic]);
+  assert.deepEqual(payload[2].submenu.map(x => x.id ?? x.type), ['agy-ctx-move-topic:zh', 'separator', 'agy-ctx-remove-topic']);
+  assert.deepEqual(payload[2].submenu.map(x => x.label ?? ''), ['中文话题', '', labels.ctxRemoveFromTopic]);
+
+  for (const id of ['rename', 'agy-ctx-new-topic', 'agy-ctx-move-topic:zh', 'agy-ctx-remove-topic']) {
+    handlers.get(id)?.();
+  }
+  assert.deepEqual(calls, ['host-rename', 'new:c-7', 'move:c-7:TOPIC:ZH', 'remove:c-7']);
+
+  // an odd label must not be able to redirect the click
+  calls.length = 0;
+  const hostile = serializeNativeMenu(injectTopicActions([], {
+    spec: { showNewTopic: true, showMoveSubmenu: false, showRemove: false },
+    convId: 'c-8',
+    handlers: new Map(),
+    labels: { ctxNewTopic: 'agy-ctx-move-topic' },
+    onNewTopic: id => calls.push(`new:${id}`),
+  }), new Map());
+  assert.deepEqual(hostile.map(x => [x.id, x.label]), [['agy-ctx-new-topic', 'agy-ctx-move-topic']]);
+  handlers.get('agy-ctx-new-topic')?.();
+  assert.deepEqual(calls, ['new:c-7']);
+});
+
+test('A bridge that is absent, falsy or not callable is never taken over', async () => {
+  const cases = [
+    ['no electronNative property', undefined],
+    ['electronNative is null', null],
+    ['electronNative is 0', 0],
+    ['showContextMenu is missing', {}],
+    ['showContextMenu is a number', { showContextMenu: 42 }],
+    ['showContextMenu is a string', { showContextMenu: 'showContextMenu' }],
+    ['showContextMenu is an object', { showContextMenu: { then: () => {} } }],
+  ];
+  for (const [note, bridgeRaw] of cases) {
+    const hostCalls = [];
+    const items = hostMenuFixture(hostCalls);
+    const h = mountRowMenuHost({ bridge: false, bridgeRaw, menuItems: items });
+    try {
+      await settle();
+      const ev = new RowMenuEvent(h.row);
+      assert.doesNotThrow(() => h.win.emit('contextmenu', ev), note);
+      assert.equal(ev.defaultPrevented, false, `${note}: an unusable bridge must not cancel the Host menu`);
+      assert.equal(ev.propagationStopped, false, `${note}: an unusable bridge must not swallow the event`);
+      assert.equal(h.shown.length, 0, note);
+      const diag = h.win.__agyProjectSidebarDiag();
+      assert.equal(diag.nativeMenusShown, 0, `${note}: nothing was shown, so it must not be counted`);
+      assert.equal(diag.nativeMenuFallback, 0, `${note}: an unusable bridge is not a failed takeover attempt`);
+      assert.equal(diag.lastMode, null, note);
+      assert.equal(diag.nativeMenuLastError, null, `${note}: no error may be recorded for a bridge never called`);
+      assert.equal(diag.nativeMenuErrorStep, null, note);
+      assert.deepEqual(items.map(x => x.id ?? x.type), ['rename', 'pin', 'separator', 'mark-read', 'delete'], note);
+      assert.equal(hostCalls.length, 0, note);
+    } finally {
+      await h.restore();
+    }
+  }
+});
+
+test('Two right clicks rebuild the menu from the live Host items instead of stacking a copy', async () => {
+  // injectTopicActions is pure and would duplicate if its own output were fed back in, but the
+  // production path cannot do that: selfCallRowMenu re-reads the Host fiber array through
+  // findConversationMenuItems on every right click and never writes back, so this asserts the
+  // invariant where it actually matters.
+  const hostCalls = [];
+  const items = hostMenuFixture(hostCalls);
+  const shape = items.map(x => x.id ?? x.type);
+  const h = mountRowMenuHost({
+    bridge: true,
+    menuItems: items,
+    overrides: { [CTX_CONV_ID]: { key: 'TOPIC:alpha', label: 'Alpha' } },
+  });
+  try {
+    await settle();
+    h.win.emit('contextmenu', new RowMenuEvent(h.row));
+    h.win.emit('contextmenu', new RowMenuEvent(h.row));
+    await settle();
+    assert.equal(h.shown.length, 2);
+    const ids = payload => payload.map(x => x.id ?? x.type);
+    assert.deepEqual(ids(h.shown[1]), ids(h.shown[0]), 'the second open must be byte-identical to the first');
+    for (const payload of h.shown) {
+      assert.equal(payload.filter(x => x.id === 'agy-ctx-new-topic').length, 1);
+      assert.equal(payload.filter(x => x.id === 'agy-ctx-move-topic').length, 1);
+      assertNoDanglingSeparators(payload, 'mounted payload');
+    }
+    assert.deepEqual(items.map(x => x.id ?? x.type), shape, 'the Host fiber array is never written back to');
+    assert.equal(h.win.__agyProjectSidebarDiag().nativeMenusShown, 2);
+  } finally {
+    await h.restore();
+  }
+});
+
+test('The bridge is called as a method of window.electronNative, so no .call is needed', async () => {
+  const receivers = [];
+  const hostCalls = [];
+  const bridgeRaw = {
+    showContextMenu(payload) {
+      receivers.push(this);
+      return Promise.resolve(String(payload[0]?.id ?? ''));
+    },
+  };
+  const h = mountRowMenuHost({ bridge: false, bridgeRaw, menuItems: hostMenuFixture(hostCalls) });
+  try {
+    await settle();
+    h.win.emit('contextmenu', new RowMenuEvent(h.row));
+    await settle();
+    assert.equal(receivers.length, 1);
+    assert.equal(receivers[0], bridgeRaw, 'the bridge keeps its own receiver, so this inside it survives the takeover');
+    assert.deepEqual(hostCalls, ['rename'], 'the id the bridge answered with has to reach the Host closure');
+  } finally {
+    await h.restore();
+  }
+});
+
+test('A rejected showContextMenu is recorded at the dispatch step and never escapes the module', async () => {
+  const attempts = [];
+  const rejections = [];
+  const onRejection = reason => rejections.push(reason);
+  process.on('unhandledRejection', onRejection);
+  const bridgeRaw = {
+    showContextMenu: async payload => {
+      attempts.push(payload);
+      throw new Error('ipc channel unavailable');
+    },
+  };
+  const h = mountRowMenuHost({ bridge: false, bridgeRaw, menuItems: hostMenuFixture([]) });
+  try {
+    await settle();
+    const ev = new RowMenuEvent(h.row);
+    h.win.emit('contextmenu', ev);
+    await settle();
+    assert.equal(attempts.length, 1);
+    assert.equal(ev.defaultPrevented, true);
+    const diag = h.win.__agyProjectSidebarDiag();
+    assert.equal(diag.lastMode, 'selfcall');
+    assert.equal(diag.nativeMenusShown, 1, 'the menu was requested, so the counter is honest');
+    assert.match(String(diag.nativeMenuLastError), /ipc channel unavailable/);
+    assert.equal(diag.nativeMenuErrorStep, 'dispatch', 'a rejected bridge is a dispatch failure, not a prepare failure');
+    assert.deepEqual(rejections, [], 'the rejection has to be caught inside the module');
+  } finally {
+    process.off('unhandledRejection', onRejection);
     await h.restore();
   }
 });
