@@ -1916,6 +1916,33 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return out;
   }
 
+  function buildPinnedTopicsItems(pinnedClusters, sharedOpts) {
+    const { t } = sharedOpts;
+    const allConvs = [];
+    for (const cluster of pinnedClusters) allConvs.push(...cluster.items);
+    const toggleKey = 'col:pinned-topics';
+    const isCollapsed = resolveHeaderCollapse(allConvs, toggleKey, false, sharedOpts);
+    const unreadIds = collectUnreadIds(allConvs);
+    const out = [{
+      type: 'header',
+      id: 'header-agy:pinned-topics',
+      label: t.pinnedTopicsTitle || '置顶话题',
+      count: pinnedClusters.length,
+      isCollapsed,
+      _agyKind: 'top-header',
+      _agyIconName: 'push_pin',
+      _agyDepth: 0,
+      _agyToggleKey: toggleKey,
+      _agyUnread: unreadIds.length,
+      _agyUnreadIds: unreadIds,
+    }];
+    if (isCollapsed) return out;
+    for (const cluster of pinnedClusters) {
+      emitClusterGroupItems(out, cluster, `pinned-topics/req:${cluster.reqKey}`, 1, cluster.highestStatus, sharedOpts);
+    }
+    return out;
+  }
+
   function buildVirtualItemsForDims(convs, dims, opts = {}) {
     const t = opts.t || {
       statusBlocked: 'Blocked',
@@ -1930,6 +1957,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       collapseReadIdle: '▾ 收起 {n} 条已读空闲会话',
       inboxCompactExpand: '▸ 展开其余 {n} 条',
       inboxCompactCollapse: '▾ 收起，仅保留最新 1 条',
+      pinnedTopicsTitle: '置顶话题',
     };
     const scoped = assignRequirements(convs || [], {
       topicOverrides: opts.topicOverrides,
@@ -1950,8 +1978,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const topicGroups = [];
     const topicHeldById = new Map();
     const groupCtxById = new Map();
+    let stickyClusters = [];
     if (stickyTopics) {
-      const { clusters: stickyClusters } = buildReqClusters(scoped, sortBy);
+      const { clusters } = buildReqClusters(scoped, sortBy);
+      stickyClusters = clusters;
       const anchors = opts.groupIdleAtMs && typeof opts.groupIdleAtMs === 'object' ? opts.groupIdleAtMs : {};
       for (const cluster of stickyClusters) {
         const allIdle = cluster.highestStatus === 'idle';
@@ -1991,12 +2021,30 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       _revealMatchFn: opts._revealMatchFn,
       _revealOut: opts._revealOut,
     };
+    let pinnedItems = [];
+    let sectionConvs = scoped;
+    const pinnedKeys = sharedOpts.pinnedTopics.filter(Boolean);
+    if (pinnedKeys.length > 0 && stickyTopics && !isPureTopicsView) {
+      const pinnedSet = new Set(pinnedKeys.map(String));
+      const pinnedClusters = orderByPinnedTopics(
+        stickyClusters.filter(c => pinnedSet.has(String(c.reqKey))),
+        pinnedSet,
+      );
+      if (pinnedClusters.length > 0) {
+        const pinnedIds = new Set();
+        for (const cluster of pinnedClusters) {
+          for (const it of cluster.items) pinnedIds.add(it.id);
+        }
+        sectionConvs = scoped.filter(c => !pinnedIds.has(c.id));
+        pinnedItems = buildPinnedTopicsItems(pinnedClusters, sharedOpts);
+      }
+    }
     if (!inboxPrefs) {
-      return emitGenericDims(scoped, dimList, '', 0, sharedOpts);
+      return [...pinnedItems, ...emitGenericDims(sectionConvs, dimList, '', 0, sharedOpts)];
     }
 
     const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
-    const { inboxEntries, remainingConvs, metaById } = partitionInboxBuckets(scoped, inboxPrefs, nowMs, groupCtxById);
+    const { inboxEntries, remainingConvs, metaById } = partitionInboxBuckets(sectionConvs, inboxPrefs, nowMs, groupCtxById);
     if (opts.outMetaById instanceof Map) {
       for (const [k, v] of metaById.entries()) opts.outMetaById.set(k, v);
     }
@@ -2004,13 +2052,17 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const inboxItems = buildInboxSectionItems(inboxEntries, sharedOpts);
 
     if (dimList[0] === 'status') {
-      return emitGenericDims(remainingConvs, dimList, '', 0, {
-        ...sharedOpts,
-        _inboxItemsBeforeIdle: inboxItems,
-      });
+      return [
+        ...pinnedItems,
+        ...emitGenericDims(remainingConvs, dimList, '', 0, {
+          ...sharedOpts,
+          _inboxItemsBeforeIdle: inboxItems,
+        }),
+      ];
     }
 
     return [
+      ...pinnedItems,
       ...inboxItems,
       ...emitGenericDims(remainingConvs, dimList, '', 0, sharedOpts),
     ];
@@ -2379,6 +2431,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       nativeStatusGroupFromGroupId,
       resolveLiveStatusGroup,
       toggleInboxCompactExpand,
+      buildPinnedTopicsItems,
       makeHeaderActions,
     };
   }
@@ -2730,6 +2783,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 }
 .agy-group-settle-all-btn:hover {
   color: #16a34a;
+}
+.agy-group-topic-pin-btn[data-pinned="true"] {
+  color: #2563eb;
 }
 .agy-inbox-controls {
   display: inline-flex;
@@ -4726,6 +4782,28 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     const topicKey = item?._agyKind === 'req-header' ? String(item?._agyTopicKey || '') : '';
     if (topicKey && !isPendingTopicKey(topicKey)) {
+      const pinnedNow = (Array.isArray(prefs.pinnedTopics) ? prefs.pinnedTopics : []).includes(topicKey);
+      buttons.push(h(
+        'button',
+        {
+          key: 'topic-pin',
+          type: 'button',
+          'data-testid': 'agy-topic-pin-btn',
+          'data-agy-topic-key': topicKey,
+          'data-pinned': pinnedNow ? 'true' : 'false',
+          title: pinnedNow ? (t.topicMenuUnpin || 'Unpin topic') : (t.topicMenuPin || 'Pin topic'),
+          'aria-label': pinnedNow ? (t.topicMenuUnpin || 'Unpin topic') : (t.topicMenuPin || 'Pin topic'),
+          onPointerDown: ev => ev.stopPropagation(),
+          onMouseDown: ev => ev.stopPropagation(),
+          onClick: ev => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            pinTopicGroup(topicKey);
+          },
+          className: `agy-group-mark-read-btn agy-group-topic-pin-btn ${bgCls}`,
+        },
+        svgReactIcon(ICON_PATHS.push_pin, 14),
+      ));
       buttons.push(h(
         'button',
         {

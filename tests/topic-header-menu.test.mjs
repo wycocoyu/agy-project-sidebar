@@ -335,7 +335,7 @@ test('orderByPinnedTopics is a stable partition that never invents, drops or ali
   assert.ok(fnBody('buildInboxTopicGroupedItems').includes('k => k'), 'the inbox segment holds plain keys and must pass the identity keyOf');
 });
 
-test('a pinned topic moves to the head of its own section and never crosses a section border', () => {
+test('a pinned topic is lifted into the global pinned section and disappears from its own section', () => {
   const unpinned = layout(['status', 'topic']);
   assert.deepEqual(shape(unpinned), [
     'header:header-status-in-progress',
@@ -348,26 +348,77 @@ test('a pinned topic moves to the head of its own section and never crosses a se
     'row:p-gamma/p-gamma',
   ]);
 
+  // board #140 route 1: the global pinned section now owns a pinned cluster, so the old claim that an
+  // idle pin may never leave its own section is inverted on purpose. What survives is the other half of
+  // the contract: the cluster moves whole, it is never duplicated, and a running cluster keeps its place.
   const pinnedGamma = layout(['status', 'topic'], { pinnedTopics: ['TOPIC:gamma'] });
   assert.deepEqual(shape(pinnedGamma), [
+    'header:header-agy:pinned-topics',
+    'header:TOPIC:gamma',
     'header:header-status-in-progress',
     'header:TOPIC:alpha',
     'row:p-run/p-run',
     'header:header-inbox',
-    'header:TOPIC:gamma',
-    'row:p-gamma/p-gamma',
     'header:TOPIC:beta',
     'row:p-beta/p-beta',
-  ], 'pinning an Idle topic may not lift it into the In Progress section');
+  ], 'the pinned idle cluster leaves the inbox segment instead of being sorted inside it');
+
   const pos = position(pinnedGamma);
-  assert.ok(pos['TOPIC:alpha'] < pos['TOPIC:gamma'], 'the running cluster keeps its place above a pinned idle topic');
-  assert.ok(pos['header-inbox'] < pos['TOPIC:gamma'], 'the pinned topic stays inside the idle half of the list');
+  assert.ok(pos['header-agy:pinned-topics'] < pos['header-status-in-progress'], 'the pinned section sits above every status section');
+  assert.equal(pinnedGamma.filter(it => it._agyTopicKey === 'TOPIC:gamma').length, 1, 'the cluster is emitted once, never in the pinned section and the inbox both');
+  assert.equal(pinnedGamma.some(it => it.cascadeId === 'p-gamma'), false, 'a pinned idle cluster opens collapsed, its rows stay behind the header');
+  assert.ok(pinnedGamma.some(it => it.cascadeId === 'p-run') && pinnedGamma.some(it => it.cascadeId === 'p-beta'), 'pinning one topic may not hide the clusters that stay behind');
+
+  const gammaHeader = pinnedGamma.find(it => it._agyTopicKey === 'TOPIC:gamma');
+  const section = pinnedGamma[0];
+  assert.equal(section.id, 'header-agy:pinned-topics');
+  assert.equal(section._agyKind, 'top-header');
+  assert.equal(section._agyIconName, 'push_pin', 'the section needs its own glyph or it reads as another status bucket');
+  assert.equal(section._agyToggleKey, 'col:pinned-topics');
+  assert.equal(section.count, 1, 'the section badge counts pinned clusters, not conversations');
+  assert.equal(section.isCollapsed, false, 'the section itself is open by default, only an idle cluster inside it folds');
+
+  const opened = layout(['status', 'topic'], {
+    pinnedTopics: ['TOPIC:gamma'],
+    collapsedKeys: ['exp:pinned-topics/req:TOPIC:gamma'],
+  });
+  const rows = opened.filter(it => it.cascadeId === 'p-gamma');
+  assert.deepEqual(rows.map(it => it.groupId), ['agy-nested-d1:pinned-topics/req:TOPIC:gamma::pos=only'], 'an expanded pinned cluster nests under the pinned path, not under the section it came from');
+  assert.ok(position(opened)['header-agy:pinned-topics'] < position(opened)['header-inbox'], 'the opened cluster still sits above the inbox');
+
+  const folded = layout(['status', 'topic'], {
+    pinnedTopics: ['TOPIC:gamma'],
+    collapsedKeys: ['col:pinned-topics'],
+  });
+  assert.deepEqual(shape(folded), [
+    'header:header-agy:pinned-topics',
+    'header:header-status-in-progress',
+    'header:TOPIC:alpha',
+    'row:p-run/p-run',
+    'header:header-inbox',
+    'header:TOPIC:beta',
+    'row:p-beta/p-beta',
+  ], 'collapsing the section hides the whole pinned cluster and nothing else');
+
+  const pinnedRunning = layout(['status', 'topic'], { pinnedTopics: ['TOPIC:alpha'] });
+  assert.deepEqual(shape(pinnedRunning).slice(0, 3), [
+    'header:header-agy:pinned-topics',
+    'header:TOPIC:alpha',
+    'row:p-run/p-run',
+  ], 'a cluster with live work is never folded away behind its pinned header');
+  assert.equal(pinnedRunning.some(it => it.id === 'header-status-in-progress'), false, 'once its only cluster is pinned the empty In Progress section must not be left behind');
 
   assert.deepEqual(
     layout(['topic'], { pinnedTopics: ['TOPIC:gamma'] }).filter(it => it._agyKind === 'req-header').map(it => it._agyTopicKey),
     ['TOPIC:gamma', 'TOPIC:alpha', 'TOPIC:beta'],
-    'the requirement-only layout honours the pin too',
+    'the requirement-only layout honours the pin in place and grows no global section',
   );
+  assert.equal(layout(['topic'], { pinnedTopics: ['TOPIC:gamma'] }).some(it => it.id === 'header-agy:pinned-topics'), false);
+  assert.equal(
+    layout(['status', 'topic'], { pinnedTopics: ['TOPIC:gamma'], isHistory: true }).some(it => it.id === 'header-agy:pinned-topics'),
+    false, 'the History view keeps pinned topics where they sort',
+  );
+  assert.equal(layout(['status', 'topic'], { pinnedTopics: ['TOPIC:nope'] }).some(it => it.id === 'header-agy:pinned-topics'), false, 'a stale pinned key may not invent an empty section');
 
   const statusCalls = fnBody('buildStatusRequirementItems').match(/orderByPinnedTopics\([^)]*\)/g) || [];
   assert.notEqual(statusCalls.length, 0, 'the status buckets no longer partition by pin at all');

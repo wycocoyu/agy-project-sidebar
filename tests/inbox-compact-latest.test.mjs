@@ -241,6 +241,43 @@ test('the two fold rows never coexist, so a repeat click on the same row cannot 
   assert.deepEqual(foldIds(buildSection(entries, {})), [], 'a compact-off inbox must offer neither row');
 });
 
+// the header action buttons are React-shaped plain objects here, so the tree is walked instead of rendered
+const headerButtons = element => {
+  const found = [];
+  const walk = node => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'button') found.push(node.props);
+    [].concat(node.props?.children || []).filter(Boolean).forEach(walk);
+  };
+  walk(element);
+  return found;
+};
+
+const ACTION_T = {
+  markGroupRead: '全部标为已读',
+  settleAllInbox: '全部归档',
+  inboxCompactToggle: '精简模式：仅保留最新 1 条',
+  topicMenuMore: '话题操作',
+};
+
+const actionsFor = (item, compact) => {
+  const makeHeaderActions = need('makeHeaderActions');
+  const root = makeHeaderActions(item, 'bg-sidebar', { t: ACTION_T, prefs: { inboxCompactLatest: compact } });
+  return headerButtons(root);
+};
+
+const iconPathOf = props => {
+  const svg = [].concat(props.children || []).find(node => node && node.type === 'svg');
+  const path = [].concat(svg?.props?.children || []).find(node => node && node.type === 'path');
+  return path?.props?.d || '';
+};
+
+const compactToggleOf = props => {
+  const hits = props.filter(p => p['data-testid'] === 'agy-inbox-compact-toggle');
+  assert.equal(hits.length, 1, `the inbox header must carry exactly one compact toggle, got ${hits.length}`);
+  return hits[0];
+};
+
 test('compact on keeps the show-more pagination honest past forty entries', () => {
   const many = Array.from({ length: 45 }, (_, i) => idleConv(`m${i}`, (i + 1) * 0.2));
   const entries = inboxEntriesOf(many, {});
@@ -356,10 +393,62 @@ test('both dictionaries ship the three compact keys in the same slot with {n} on
   assert.equal(en.inboxCompactExpand, '▸ Show {n} more');
 });
 
-test('the compact toggle button and both fold group ids are wired at their render and click sites', () => {
-  assert.ok(countOf("'agy-inbox-compact-toggle'") >= 1, 'the toggle button needs its testid at the render site');
-  assert.ok(countOf('agy-inbox-compact-toggle-btn') >= 1, 'the toggle needs a class hook or the style cannot be scoped to it');
-  assert.ok(countOf('data-agy-active') >= 3, 'the toggle has to expose which state it is in or the button cannot render as pressed');
+test('the inbox header button mirrors the compact switch and disappears when there is nothing to fold', () => {
+  const entries = inboxEntriesOf(THREE, THREE_OVERRIDES);
+  const header = buildSection(entries, { inboxCompactLatest: true })[0];
+  assert.equal(header._agyKind, 'top-header', 'the fold row is owned by the inbox header, so the button has to hang off the same node');
+
+  const on = compactToggleOf(actionsFor(header, true));
+  assert.equal(on['data-agy-active'], '1', 'a compact inbox must show the button as pressed');
+  assert.equal(on.title, ACTION_T.inboxCompactToggle, 'the title must come from the dictionary key, not a hardcoded string');
+  assert.equal(on['aria-label'], ACTION_T.inboxCompactToggle);
+  assert.equal(on['data-agy-group-id'], header.id, 'the button must name the header it folds so a per-group state cannot leak');
+
+  const off = compactToggleOf(actionsFor(header, false));
+  assert.equal(off['data-agy-active'], '0', 'with the switch off the same header must read as unpressed');
+  assert.notEqual(off['data-agy-active'], on['data-agy-active'], 'the two states must be distinguishable without a re-render');
+
+  for (const dirty of ['yes', 1, {}, [], 'false']) {
+    assert.equal(compactToggleOf(actionsFor(header, dirty))['data-agy-active'], '0', `${JSON.stringify(dirty)} is truthy but not true, and the switch is strict`);
+  }
+
+  assert.equal(on.className.includes('agy-inbox-compact-toggle-btn'), true, 'the stylesheet needs this hook to press the button');
+  assert.equal(on.className.includes('bg-sidebar'), true, 'the button must inherit the surface class or it floats on one of the two surfaces');
+  assert.equal(typeof on.onClick, 'function');
+  const settleable = actionsFor(header, true).find(p => p['data-testid'] === 'agy-inbox-settle-all');
+  assert.ok(settleable, 'settle-all must stay next to the toggle');
+  assert.ok(iconPathOf(on), 'the toggle must render a glyph, an empty path draws a blank button');
+  assert.notEqual(iconPathOf(on), iconPathOf(settleable), 'the toggle needs its own glyph or the two buttons are indistinguishable');
+});
+
+test('a one-entry inbox gets no toggle when compact is off and still gets one when it is on', () => {
+  const solo = buildSection(inboxEntriesOf([idleConv('solo', 1)], {}), {})[0];
+  assert.equal(solo.count, 1);
+  assert.equal(actionsFor(solo, false).some(p => p['data-testid'] === 'agy-inbox-compact-toggle'), false, 'an unfolded header must not offer a button that changes nothing');
+
+  const soloOn = actionsFor(solo, true);
+  assert.equal(compactToggleOf(soloOn)['data-agy-active'], '1', 'with compact on this button is the only way back out of the mode, so it has to stay');
+});
+
+test('the toggle coexists with the topic menu button and never leaks onto a foreign header', () => {
+  const grouped = buildSection(inboxEntriesOf(THREE, THREE_OVERRIDES), {
+    inboxCompactLatest: true,
+    groupInboxByTopic: true,
+  });
+  const topicHeader = grouped.find(it => it._agyKind === 'req-header');
+  assert.ok(topicHeader, 'the grouped inbox must still emit a topic header');
+  const topicProps = actionsFor(topicHeader, true);
+  const menu = topicProps.filter(p => p['data-testid'] === 'agy-topic-header-menu-btn');
+  assert.equal(menu.length, 1, 'adding a compact toggle must not push the ··· topic menu out of the header');
+  assert.equal(menu[0]['data-agy-topic-key'], topicHeader._agyTopicKey);
+  assert.ok(!topicProps.some(p => p['data-testid'] === 'agy-inbox-compact-toggle'), 'a grouped topic header must not grow its own toggle: the fold is owned by the inbox header, one button per inbox');
+  assert.ok(topicProps.some(p => p['data-testid'] === 'agy-group-mark-read'), 'the topic header keeps its own mark-read button');
+
+  const foreign = actionsFor({ id: 'project-p1', label: 'P1', _agyKind: 'top-header', count: 5 }, true);
+  assert.equal(foreign.length, 0, 'a project header is not an inbox and must grow no compact button');
+});
+
+test('the compact toggle button and both fold group ids are wired at their click and reveal sites', () => {
   for (const key of ['inboxCompactToggle', 'inboxCompactExpand', 'inboxCompactCollapse']) {
     assert.ok(countOf(`t.${key}`) >= 1, `t.${key} must be consumed literally or the dead-copy gate in context-menu-topic drops it`);
   }
