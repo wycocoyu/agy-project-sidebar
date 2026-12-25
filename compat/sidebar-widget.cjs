@@ -2949,6 +2949,16 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 .agy-native-hdr-btn .agy-native-glyph {
   opacity: 0.65;
 }
+.agy-native-hdr-btn[data-agy-top-header="col:inbox"] .truncate {
+  color: var(--primary, #2563eb);
+  font-weight: 600;
+  opacity: 0.92;
+}
+.agy-native-hdr-btn[data-agy-top-header="col:inbox"] .agy-native-glyph,
+.agy-native-hdr-btn[data-agy-top-header="col:inbox"] .agy-native-chev {
+  color: var(--primary, #2563eb);
+  opacity: 0.88;
+}
 .agy-native-req-btn {
   transition: background-color 120ms ease;
 }

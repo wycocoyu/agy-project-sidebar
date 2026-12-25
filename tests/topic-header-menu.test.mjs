@@ -947,6 +947,10 @@ test('visual declutter keeps pinned pill out of pinned-topics, held copy in tool
   assert.ok(req.includes('toggleReadIdleFold(item._agyFoldKey)'), 'clicking the inline header fold chip toggles read-idle fold');
   const chipCss = ruleWith('.agy-header-fold-btn', r => flat(r.selector) === '.agy-header-fold-btn');
   assert.equal(chipCss.length, 1, 'inline header fold chip must declare its own compact style');
+
+  const inboxBlueCss = ruleWith('data-agy-top-header="col:inbox"', r => r.selector.includes('.truncate'));
+  assert.equal(inboxBlueCss.length, 1, 'Inbox top-header title must declare its blue accent rule');
+  assert.ok(declsOf(inboxBlueCss[0].body).includes('color:var(--primary,#2563eb)'), 'Inbox title must use semantic blue accent');
 });
 
 test('Antigravity 2.43.1 Redux store supplies live summaries and blue-dot unread parity so unread rows are never folded', () => {
