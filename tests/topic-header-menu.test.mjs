@@ -405,6 +405,10 @@ test('renaming a topic writes a per-member delta, merges on a collision and keep
   assert.equal(plan.pinnedChanged, false);
   assert.deepEqual(plan.nextPinned, []);
 
+  const noMergePinned = planTopicRename({ ...base, newName: 'RELEASE', pinnedTopics: ['TOPIC:alpha', 'TOPIC:beta'] });
+  assert.equal(noMergePinned.pinnedChanged, false, 'a plain rename never touches the pin list');
+  assert.deepEqual(noMergePinned.nextPinned, ['TOPIC:alpha', 'TOPIC:beta'], 'a renamed topic keeps its own pin rank');
+
   const merged = planTopicRename({
     ...base,
     newName: 'beta',
@@ -421,6 +425,22 @@ test('renaming a topic writes a per-member delta, merges on a collision and keep
   }
   assert.equal(merged.pinnedChanged, true, 'the pin has to travel with the merged members');
   assert.deepEqual(merged.nextPinned, ['TOPIC:beta']);
+
+  const midRank = planTopicRename({
+    ...base,
+    newName: 'beta',
+    topics: [{ key: 'TOPIC:beta', label: 'BETA' }],
+    pinnedTopics: ['TOPIC:zeta', 'TOPIC:alpha', 'TOPIC:gamma'],
+  });
+  assert.deepEqual(midRank.nextPinned, ['TOPIC:beta', 'TOPIC:zeta', 'TOPIC:gamma'], 'the surviving key is head-inserted like a fresh pin, never appended to the tail');
+
+  const targetPinned = planTopicRename({
+    ...base,
+    newName: 'beta',
+    topics: [{ key: 'TOPIC:beta', label: 'BETA' }],
+    pinnedTopics: ['TOPIC:gamma', 'TOPIC:beta', 'TOPIC:alpha'],
+  });
+  assert.deepEqual(targetPinned.nextPinned, ['TOPIC:beta', 'TOPIC:gamma'], 'a merge may never store the surviving key twice');
   assert.deepEqual(jsonKeys(merged), ['label', 'mergedKey', 'nextPinned', 'pinnedChanged', 'prevEntries', 'remove', 'undoPatch', 'updates']);
 
   const selfHit = planTopicRename({ ...base, newName: 'ALPHA X', topics: [{ key: 'TOPIC:alpha', label: 'ALPHA' }] });
