@@ -70,6 +70,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       inboxFollowUp: {},
       explicitTopicsOnly: true,
       topicOverrides: {},
+      pinnedTopics: [],
       groupIdleAtMs: {},
     });
 
