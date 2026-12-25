@@ -441,6 +441,27 @@ test('renaming a topic writes a per-member delta, merges on a collision and keep
     pinnedTopics: ['TOPIC:gamma', 'TOPIC:beta', 'TOPIC:alpha'],
   });
   assert.deepEqual(targetPinned.nextPinned, ['TOPIC:beta', 'TOPIC:gamma'], 'a merge may never store the surviving key twice');
+
+  const survivorRankKept = planTopicRename({
+    ...base,
+    newName: 'beta',
+    topics: [{ key: 'TOPIC:beta', label: 'BETA' }],
+    pinnedTopics: ['TOPIC:zeta', 'TOPIC:beta', 'TOPIC:gamma'],
+  });
+  assert.equal(survivorRankKept.pinnedChanged, false, 'eating an unpinned topic is not a pin operation');
+  assert.deepEqual(
+    survivorRankKept.nextPinned,
+    ['TOPIC:zeta', 'TOPIC:beta', 'TOPIC:gamma'],
+    'the survivor keeps its own rank unless the eaten key was pinned (board #64: product semantics fork, change only with a ruling)',
+  );
+
+  const unpinnedMerge = planTopicRename({
+    ...base,
+    newName: 'beta',
+    topics: [{ key: 'TOPIC:beta', label: 'BETA' }],
+  });
+  assert.equal(unpinnedMerge.pinnedChanged, false, 'a merge may never pin a topic the user never pinned');
+  assert.deepEqual(unpinnedMerge.nextPinned, []);
   assert.deepEqual(jsonKeys(merged), ['label', 'mergedKey', 'nextPinned', 'pinnedChanged', 'prevEntries', 'remove', 'undoPatch', 'updates']);
 
   const selfHit = planTopicRename({ ...base, newName: 'ALPHA X', topics: [{ key: 'TOPIC:alpha', label: 'ALPHA' }] });
