@@ -698,6 +698,138 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return null;
   }
 
+  function topicMemberId(member) {
+    return String(member?.id ?? member?.convId ?? '');
+  }
+
+  function orderByPinnedTopics(list, pinnedKeys, keyOf = null) {
+    const items = Array.isArray(list) ? list : [];
+    const pinned = pinnedKeys instanceof Set
+      ? pinnedKeys
+      : new Set(Array.isArray(pinnedKeys) ? pinnedKeys : []);
+    if (pinned.size === 0) return [...items];
+    const readKey = typeof keyOf === 'function'
+      ? keyOf
+      : it => String(it?.reqKey || it?.topicKey || it?.key || '');
+    const head = [];
+    const tail = [];
+    for (const it of items) {
+      const key = readKey(it);
+      if (key && pinned.has(key)) head.push(it);
+      else tail.push(it);
+    }
+    return [...head, ...tail];
+  }
+
+  function togglePinnedTopic(pinnedTopics, topicKey) {
+    const current = (Array.isArray(pinnedTopics) ? pinnedTopics : [])
+      .filter(key => typeof key === 'string' && key.trim());
+    const key = String(topicKey || '').trim();
+    if (!key || isPendingTopicKey(key)) return { next: current, pinned: false, changed: false };
+    const isPinned = current.includes(key);
+    return {
+      next: isPinned ? current.filter(k => k !== key) : [key, ...current],
+      pinned: !isPinned,
+      changed: true,
+    };
+  }
+
+  function buildTopicHeaderMenuActions(input = {}) {
+    const t = input.t || {};
+    return [
+      {
+        id: 'pin',
+        testid: 'agy-topic-act-pin',
+        label: input.pinned ? (t.topicMenuUnpin || 'Unpin topic') : (t.topicMenuPin || 'Pin topic'),
+      },
+      { id: 'complete', testid: 'agy-topic-act-complete', label: t.topicMenuComplete || 'Complete topic' },
+      { id: 'separator', separator: true },
+      { id: 'edit', testid: 'agy-topic-act-edit', label: t.topicMenuEdit || 'Rename topic' },
+      { id: 'ungroup', testid: 'agy-topic-act-ungroup', label: t.topicMenuUngroup || 'Ungroup topic', danger: true },
+    ];
+  }
+
+  function topicDeltaFromPrev(prevEntries) {
+    const updates = {};
+    const remove = [];
+    for (const [id, entry] of Object.entries(prevEntries || {})) {
+      if (entry && entry.key) updates[id] = { key: entry.key, label: entry.label ?? entry.key };
+      else remove.push(id);
+    }
+    return { updates, remove };
+  }
+
+  function collectTopicDeltaMembers(members, explicitTopicsOnly) {
+    const prevEntries = {};
+    const updates = {};
+    const remove = [];
+    for (const m of members || []) {
+      const id = topicMemberId(m);
+      if (!id) continue;
+      const prev = m.override || null;
+      if (prev) {
+        prevEntries[id] = prev;
+        remove.push(id);
+      } else if (explicitTopicsOnly === false) {
+        prevEntries[id] = null;
+        updates[id] = { key: 'INBOX', label: '' };
+      }
+    }
+    return { prevEntries, updates, remove };
+  }
+
+  function planTopicRename(input = {}) {
+    const topicKey = String(input.topicKey || '');
+    if (!topicKey || isPendingTopicKey(topicKey)) return null;
+    const name = normalizeTopicName(input.newName);
+    if (!name || name.toUpperCase() === 'INBOX') return null;
+    if (name === normalizeTopicName(input.currentLabel)) return null;
+    const hit = matchExistingTopic(input.topics, name);
+    const merge = hit && hit.key !== topicKey ? hit : null;
+
+    const prevEntries = {};
+    const updates = {};
+    for (const m of input.members || []) {
+      const id = topicMemberId(m);
+      if (!id) continue;
+      prevEntries[id] = m.override || null;
+      updates[id] = merge
+        ? { key: merge.key, label: merge.label || merge.key }
+        : { key: topicKey, label: name };
+    }
+    if (Object.keys(updates).length === 0) return null;
+
+    const pinned = Array.isArray(input.pinnedTopics) ? input.pinnedTopics : [];
+    const pinnedChanged = Boolean(merge) && pinned.includes(topicKey);
+    return {
+      updates,
+      remove: [],
+      prevEntries,
+      undoPatch: topicDeltaFromPrev(prevEntries),
+      label: name,
+      mergedKey: merge ? merge.key : null,
+      pinnedChanged,
+      nextPinned: pinnedChanged ? [merge.key, ...pinned.filter(k => k !== topicKey && k !== merge.key)] : [...pinned],
+    };
+  }
+
+  function planTopicUngroup(input = {}) {
+    const topicKey = String(input.topicKey || '');
+    if (!topicKey || isPendingTopicKey(topicKey)) return null;
+    const { prevEntries, updates, remove } = collectTopicDeltaMembers(input.members, input.explicitTopicsOnly);
+    if (remove.length === 0 && Object.keys(updates).length === 0) return null;
+    const pinned = Array.isArray(input.pinnedTopics) ? input.pinnedTopics : [];
+    const nextPinned = pinned.filter(key => key !== topicKey);
+    return {
+      updates,
+      remove,
+      prevEntries,
+      undoPatch: topicDeltaFromPrev(prevEntries),
+      pinnedChanged: nextPinned.length !== pinned.length,
+      nextPinned,
+    };
+  }
+
   function getStatusGroup(conv) {
     if (conv.statusGroup === 'blocked' || conv.statusGroup === 'in_progress' || conv.statusGroup === 'idle') {
       return conv.statusGroup;
@@ -1117,6 +1249,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     };
   }
 
+  function inboxEntryRank(entry) {
+    if (entry.conv.isUnread || entry.cls.isManualUnread) return 0;
+    if (entry.cls.isFollowUp) return 1;
+    return 2;
+  }
+
   function partitionInboxBuckets(convs, inboxPrefs, nowMs = Date.now(), groupCtxById = null) {
     const inboxEntries = [];
     const remainingConvs = [];
@@ -1132,15 +1270,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       }
     }
 
-    const inboxRank = entry => {
-      if (entry.conv.isUnread || entry.cls.isManualUnread) return 0;
-      if (entry.cls.isFollowUp) return 1;
-      return 2;
-    };
-
     inboxEntries.sort((a, b) => {
-      const ra = inboxRank(a);
-      const rb = inboxRank(b);
+      const ra = inboxEntryRank(a);
+      const rb = inboxEntryRank(b);
       if (ra !== rb) return ra - rb;
       return (b.cls.anchorMs || b.conv.updatedAtMs || 0) - (a.cls.anchorMs || a.conv.updatedAtMs || 0);
     });
@@ -1148,36 +1280,74 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return { inboxEntries, remainingConvs, metaById };
   }
 
+  function isInboxClusterEntry(e) {
+    const conv = e.conv;
+    return Boolean(conv.reqKind) && conv.reqKind !== 'inbox' && Boolean(conv.reqKey) && conv.reqKey !== 'INBOX';
+  }
+
   function buildInboxTopicGroupedItems(visible, opts) {
     const { clusters } = buildReqClusters(visible.map(e => e.conv), opts.sortBy || 'last_updated');
     const clusterByKey = new Map(clusters.map(c => [c.reqKey, c]));
+    const pinnedKeys = Array.isArray(opts.pinnedTopics) ? opts.pinnedTopics : [];
     const emitted = new Set();
     const out = [];
+
+    // A topic's members can straddle inbox rank segments; the cluster is batch-emitted in its
+    // earliest segment (highestInboxRank), the same predicate status grouping uses via highestStatus.
+    const highestInboxRank = new Map();
+    const segments = [];
+    let segment = null;
     for (const e of visible) {
-      const reqKey = e.conv.reqKey;
-      if (e.conv.reqKind === 'inbox' || !reqKey || reqKey === 'INBOX') {
-        out.push({
-          type: 'row',
-          id: e.conv.id,
-          cascadeId: e.conv.id,
-          isIndented: true,
-          groupId: 'inbox',
-        });
-        continue;
+      const rank = inboxEntryRank(e);
+      if (!segment || segment.rank !== rank) {
+        segment = { rank, entries: [] };
+        segments.push(segment);
       }
-      if (emitted.has(reqKey)) continue;
-      emitted.add(reqKey);
+      segment.entries.push(e);
+      if (!isInboxClusterEntry(e)) continue;
+      const reqKey = e.conv.reqKey;
+      const prev = highestInboxRank.get(reqKey);
+      if (prev === undefined || rank < prev) highestInboxRank.set(reqKey, rank);
+    }
+
+    const pushCluster = reqKey => {
+      if (emitted.has(reqKey)) return;
       const cluster = clusterByKey.get(reqKey);
+      if (!cluster) return;
+      emitted.add(reqKey);
       const gPathKey = `inbox/req:${reqKey}`;
       const toggleKey = `col:${gPathKey}`;
       const isCollapsed = isPendingTopicKey(reqKey)
         ? false
         : resolveHeaderCollapse(cluster.items, toggleKey, false, opts);
       out.push(makeReqClusterHeader(cluster, gPathKey, 1, isCollapsed, toggleKey));
-      if (isCollapsed) continue;
+      if (isCollapsed) return;
       const childGroupId = `agy-nested-d1:${gPathKey}`;
       for (const it of cluster.items) {
         out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: childGroupId });
+      }
+    };
+
+    for (const seg of segments) {
+      const segKeys = [];
+      for (const [reqKey, rank] of highestInboxRank.entries()) {
+        if (rank === seg.rank) segKeys.push(reqKey);
+      }
+      for (const reqKey of orderByPinnedTopics(segKeys, pinnedKeys, k => k)) {
+        if (pinnedKeys.includes(reqKey)) pushCluster(reqKey);
+      }
+      for (const e of seg.entries) {
+        if (!isInboxClusterEntry(e)) {
+          out.push({
+            type: 'row',
+            id: e.conv.id,
+            cascadeId: e.conv.id,
+            isIndented: true,
+            groupId: 'inbox',
+          });
+          continue;
+        }
+        pushCluster(e.conv.reqKey);
       }
     }
     return out;
@@ -1278,11 +1448,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     for (const bKey of ['blocked', 'in_progress']) {
       buckets[bKey].entries.sort((a, b) => (b.latestActiveMs || 0) - (a.latestActiveMs || 0));
+      buckets[bKey].entries = orderByPinnedTopics(buckets[bKey].entries, opts.pinnedTopics);
     }
     buckets.idle.entries.sort((a, b) => {
       if (Boolean(a.isUnread) !== Boolean(b.isUnread)) return a.isUnread ? -1 : 1;
       return (b.latestMs || 0) - (a.latestMs || 0);
     });
+    buckets.idle.entries = orderByPinnedTopics(buckets.idle.entries, opts.pinnedTopics);
 
     const out = [];
     const inboxInsert = depth === 0 && Array.isArray(opts._inboxItemsBeforeIdle) && opts._inboxItemsBeforeIdle.length > 0
@@ -1371,7 +1543,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const { t } = opts;
     const sortBy = opts.sortBy || 'last_updated';
     const { clusters, standaloneRows } = buildReqClusters(convs, sortBy);
-    const sortedClusters = sortReqClusters(clusters);
+    const sortedClusters = orderByPinnedTopics(sortReqClusters(clusters), opts.pinnedTopics);
 
     const pageKey = prefixPath || 'root:requirement';
     const visible = sliceWithReveal(sortedClusters, 40, pageKey, c => c.items.some(opts?._revealMatchFn || (() => false)), opts);
@@ -1593,7 +1765,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const [headDim, ...restDims] = dims;
     if (headDim === 'topic') {
       const { clusters, standaloneRows } = buildReqClusters(convs, sortBy);
-      const sortedClusters = sortReqClusters(clusters);
+      const sortedClusters = orderByPinnedTopics(sortReqClusters(clusters), opts.pinnedTopics);
       const pageKey = prefixPath ? `${prefixPath}/req:groups` : 'root:requirement';
       const visible = sliceWithReveal(sortedClusters, 40, pageKey, c => c.items.some(opts?._revealMatchFn || (() => false)), opts);
       const out = [];
@@ -1760,6 +1932,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       sortBy,
       t,
       groupInboxByTopic: dimList.includes('topic'),
+      pinnedTopics: Array.isArray(opts.pinnedTopics) ? opts.pinnedTopics : [],
       _revealMatchFn: opts._revealMatchFn,
       _revealOut: opts._revealOut,
     };
@@ -2115,6 +2288,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       matchesNativeFilter,
       findAnnotationsContext,
       markGroupConversationsAsRead,
+      orderByPinnedTopics,
+      togglePinnedTopic,
+      topicMemberId,
+      buildTopicHeaderMenuActions,
+      topicDeltaFromPrev,
+      collectTopicDeltaMembers,
+      planTopicRename,
+      planTopicUngroup,
+      buildInboxSettlePlan,
     };
   }
 
@@ -2131,6 +2313,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const CTX_REMOVE_TOPIC_TESTID = 'conversation-remove-topic-menu-item';
   const CTX_MOVE_MORE_TESTID = 'conversation-move-topic-more-menu-item';
   const MOVE_TOPIC_POPOVER_ID = 'agy-move-topic-popover';
+  const TOPIC_HEADER_MENU_ID = 'agy-topic-header-menu';
+  const TOPIC_HEADER_MENU_BTN_TESTID = 'agy-topic-header-menu-btn';
   const CTX_MENU_ANCHOR_TESTIDS = ['conversation-mark-read-menu-item', 'conversation-rename-menu-item', 'conversation-archive-menu-item', 'conversation-delete-menu-item'];
   const ctxTargetState = { warned: false };
   const topicBridgeState = { warned: false };
@@ -2165,6 +2349,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     check: 'M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z',
     done_all: 'M268-240 42-466l57-56 170 170 56 56-57 56Zm226 0L268-466l56-57 170 170 368-368 56 57-424 424Zm0-226-57-56 198-198 57 56-198 198Z',
     push_pin: 'm640-480 80 80v80H520v240l-40 40-40-40v-240H240v-80l80-80v-280h-40v-80h400v80h-40v280Zm-286 0h252l-46-46v-314H400v314l-46 46Zm126 0Z',
+    more_horiz: 'M240-400q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Zm240 0q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Zm240 0q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Z',
   };
 
   const MENU_INBOX_TOGGLE_ID = 'agy-menu-inbox-toggle';
@@ -2293,18 +2478,74 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 }
 [data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d1:"],
 [data-testid="conversation-list-history"] [data-sidebar-section-id^="agy-nested-d1:"] {
-  padding-left: 14px;
+  padding-left: 22px;
   box-sizing: border-box;
 }
 [data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d2:"],
 [data-testid="conversation-list-history"] [data-sidebar-section-id^="agy-nested-d2:"] {
-  padding-left: 28px;
+  padding-left: 36px;
   box-sizing: border-box;
 }
 [data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d3:"],
 [data-testid="conversation-list-history"] [data-sidebar-section-id^="agy-nested-d3:"] {
-  padding-left: 42px;
+  padding-left: 50px;
   box-sizing: border-box;
+}
+[data-sidebar-section-id^="agy-nested-d"] {
+  position: relative;
+}
+[data-sidebar-section-id^="agy-nested-d1:"]::before { left: 13px; }
+[data-sidebar-section-id^="agy-nested-d2:"]::before { left: 27px; }
+[data-sidebar-section-id^="agy-nested-d3:"]::before { left: 41px; }
+[data-sidebar-section-id^="agy-nested-d"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  pointer-events: none;
+  background-color: var(--border, rgba(127,127,127,0.22));
+  background-color: color-mix(in srgb, currentColor 16%, transparent);
+}
+[data-sidebar-section-id^="agy-nested-d1:"]::after { left: 13px; }
+[data-sidebar-section-id^="agy-nested-d2:"]::after { left: 27px; }
+[data-sidebar-section-id^="agy-nested-d3:"]::after { left: 41px; }
+[data-sidebar-section-id^="agy-nested-d"]::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 1.5px;
+  pointer-events: none;
+  background-color: var(--border, rgba(127,127,127,0.22));
+  background-color: color-mix(in srgb, currentColor 16%, transparent);
+}
+.agy-native-req-btn {
+  background: color-mix(in srgb, var(--primary, #6366f1) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 12%, transparent);
+}
+.agy-native-req-btn .truncate {
+  color: var(--foreground, inherit);
+}
+.agy-topic-pinned-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--primary, #6366f1);
+  background: color-mix(in srgb, var(--primary, #6366f1) 12%, transparent);
+}
+.agy-inbox-pop-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border, rgba(127,127,127,0.22));
+}
+.agy-topic-act-danger {
+  color: var(--destructive, #dc2626);
+}
+.agy-topic-act-danger:hover {
+  background: color-mix(in srgb, var(--destructive, #dc2626) 12%, transparent);
 }
 .agy-native-hdr-btn .agy-native-chev {
   display: none;
@@ -2712,6 +2953,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       inboxFollowUp: {},
       explicitTopicsOnly: true,
       topicOverrides: {},
+      pinnedTopics: [],
       groupIdleAtMs: {},
     },
     detectedNativeDim: 'status',
@@ -2723,6 +2965,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     topicHeldById: new Map(),
     contextConvId: null,
     topicNaming: null,
+    topicRenaming: null,
     namingBlurGraceUntilMs: 0,
     namingPrevGroupBy: null,
     pendingTopic: null,
@@ -2944,8 +3187,19 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   }
 
   function settleAllInboxConversations(ids = []) {
+    const plan = buildInboxSettlePlan(ids);
+    if (!plan) return;
+    closeMoveTopicPopover();
+    const t = getI18n(state.prefs.language);
+    showUndoToast(t.toastSettledAll.replace('{n}', String(plan.ids.length)), () => {
+      void applyInboxDelta(plan.undoDelta);
+    });
+    void applyInboxDelta(plan.delta);
+  }
+
+  function buildInboxSettlePlan(ids = []) {
     const cleanIds = [...new Set((ids || []).filter(Boolean))];
-    if (!cleanIds.length) return;
+    if (!cleanIds.length) return null;
     const nowMs = Date.now();
     const settleMap = {};
     const restoreSettled = {};
@@ -2960,17 +3214,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       if (state.prefs.inboxSettled?.[id]) restoreSettled[id] = state.prefs.inboxSettled[id];
       else unsettleOnUndo.push(id);
     }
-    closeMoveTopicPopover();
-    const t = getI18n(state.prefs.language);
-    showUndoToast(t.toastSettledAll.replace('{n}', String(cleanIds.length)), () => {
-      void applyInboxDelta({
-        settle: restoreSettled,
-        unsettle: unsettleOnUndo,
-      });
-    });
-    void applyInboxDelta({
-      settle: settleMap,
-    });
+    return {
+      ids: cleanIds,
+      delta: { settle: settleMap },
+      undoDelta: { settle: restoreSettled, unsettle: unsettleOnUndo },
+    };
   }
 
   function toggleFollowUpConversation(id, forceValue = null) {
@@ -3107,14 +3355,16 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   // boundary: macOS hands focus back to the window asynchronously after a native menu closes, so a
   // plain autoFocus can fire onBlur and self-cancel the input before the user types a single char
   const onTopicNamingOutsidePointer = ev => {
-    if (!state.topicNaming) return;
+    const active = state.topicNaming || state.topicRenaming;
+    if (!active) return;
     if (ev.target?.closest?.('.agy-topic-inline-input')) return;
     if (shouldIgnoreTopicNamingBlur({
       nowMs: Date.now(),
-      phase: state.topicNaming.phase,
+      phase: active.phase,
       graceUntilMs: state.namingBlurGraceUntilMs,
     })) return;
-    cancelTopicNaming();
+    if (state.topicNaming) cancelTopicNaming();
+    else cancelTopicRenaming();
   };
 
   function focusTopicNamingInput(attempt = 0) {
@@ -3123,7 +3373,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       if (document.activeElement !== input) input.focus();
       return;
     }
-    if (attempt < 3 && state.topicNaming) requestAnimationFrame(() => focusTopicNamingInput(attempt + 1));
+    if (attempt < 3 && (state.topicNaming || state.topicRenaming)) requestAnimationFrame(() => focusTopicNamingInput(attempt + 1));
   }
 
   function armTopicNamingFocusGuard() {
@@ -3140,6 +3390,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   function startTopicNaming(convId) {
     if (!convId) return;
     if (state.topicNaming) cancelTopicNaming();
+    if (state.topicRenaming) cancelTopicRenaming();
     const dims = getEffectiveDims();
     const prevGroupBy = Array.isArray(state.prefs.groupByDimensions) ? [...state.prefs.groupByDimensions] : null;
     const res = transitionTopicNaming(null, {
@@ -3269,6 +3520,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
 
     document.body.appendChild(pop);
+    positionPopoverAt(anchorEl, pop);
+  }
+
+  function positionPopoverAt(anchorEl, pop) {
     const anchorRect = anchorEl.getBoundingClientRect();
     const popRect = pop.getBoundingClientRect();
     const flipLeft = anchorRect.right + popRect.width > window.innerWidth - 8;
@@ -3278,6 +3533,201 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const top = Math.min(Math.max(8, anchorRect.top), Math.max(8, window.innerHeight - popRect.height - 8));
     pop.style.left = `${Math.round(left)}px`;
     pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function isTopicPinned(topicKey) {
+    const pinned = Array.isArray(state.prefs.pinnedTopics) ? state.prefs.pinnedTopics : [];
+    return pinned.includes(String(topicKey || ''));
+  }
+
+  function collectTopicMembers(topicKey) {
+    const out = [];
+    if (!(state.scopedById instanceof Map)) return out;
+    const key = String(topicKey || '');
+    for (const c of state.scopedById.values()) {
+      if (!c || c.id == null) continue;
+      if (String(c.reqKey) !== key) continue;
+      if (!c.reqKind || c.reqKind === 'inbox') continue;
+      const meta = state.inboxMetaById.get(c.id);
+      out.push({
+        id: c.id,
+        override: conversationTopicOverride(c.id),
+        isUnread: Boolean(c.isUnread || c.markedAsUnread),
+        followUp: Boolean(meta?.isFollowUp),
+        inInbox: meta?.bucket === 'inbox',
+      });
+    }
+    return out;
+  }
+
+  const onTopicHeaderMenuKeydown = ev => {
+    if (ev.key === 'Escape') closeTopicHeaderMenu();
+  };
+
+  function closeTopicHeaderMenu() {
+    const pop = document.getElementById(TOPIC_HEADER_MENU_ID);
+    if (!pop) return;
+    pop.remove();
+    document.removeEventListener('keydown', onTopicHeaderMenuKeydown, true);
+  }
+
+  function toggleTopicHeaderMenu(anchorEl, topicKey, topicLabel) {
+    const open = document.getElementById(TOPIC_HEADER_MENU_ID);
+    const openKey = open?.getAttribute('data-agy-topic-key');
+    closeTopicHeaderMenu();
+    if (openKey === String(topicKey || '')) return;
+    openTopicHeaderMenu(anchorEl, topicKey, topicLabel);
+  }
+
+  function openTopicHeaderMenu(anchorEl, topicKey, topicLabel) {
+    if (!anchorEl || !topicKey || isPendingTopicKey(topicKey)) return;
+    closeTopicHeaderMenu();
+    const t = getI18n(state.prefs.language);
+    const pop = el('div', '');
+    pop.id = TOPIC_HEADER_MENU_ID;
+    pop.setAttribute('role', 'menu');
+    pop.setAttribute('data-agy-topic-key', topicKey);
+    const stopEv = ev => ev.stopPropagation();
+    pop.addEventListener('pointerdown', stopEv);
+    pop.addEventListener('mousedown', stopEv);
+
+    const run = action => {
+      closeTopicHeaderMenu();
+      if (action === 'pin') pinTopicGroup(topicKey);
+      else if (action === 'complete') completeTopicGroup(topicKey);
+      else if (action === 'edit') startTopicRenaming(topicKey, topicLabel);
+      else ungroupTopic(topicKey);
+    };
+
+    for (const action of buildTopicHeaderMenuActions({ t, pinned: isTopicPinned(topicKey) })) {
+      if (action.separator) {
+        pop.appendChild(el('div', 'agy-inbox-pop-sep'));
+        continue;
+      }
+      const btn = el('button', action.danger ? 'agy-inbox-pop-item agy-topic-act-danger' : 'agy-inbox-pop-item');
+      btn.type = 'button';
+      btn.setAttribute('data-testid', action.testid);
+      btn.appendChild(el('span', 'agy-move-topic-name', action.label));
+      btn.addEventListener('click', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        run(action.id);
+      });
+      pop.appendChild(btn);
+    }
+
+    document.body.appendChild(pop);
+    positionPopoverAt(anchorEl, pop);
+    document.addEventListener('keydown', onTopicHeaderMenuKeydown, true);
+  }
+
+  function pinTopicGroup(topicKey) {
+    const t = getI18n(state.prefs.language);
+    const prev = Array.isArray(state.prefs.pinnedTopics) ? [...state.prefs.pinnedTopics] : [];
+    const res = togglePinnedTopic(prev, topicKey);
+    if (!res.changed) return;
+    void updatePrefs({ pinnedTopics: res.next });
+    showUndoToast(res.pinned ? (t.topicToastPinned || 'Topic pinned') : (t.topicToastUnpinned || 'Topic unpinned'), () => {
+      void updatePrefs({ pinnedTopics: prev });
+    });
+  }
+
+  function completeTopicGroup(topicKey) {
+    const t = getI18n(state.prefs.language);
+    const members = collectTopicMembers(topicKey);
+    if (!members.length) return;
+    const undoSteps = [];
+    const unreadIds = members.filter(m => m.isUnread).map(m => m.id);
+    if (unreadIds.length) {
+      const ctx = state.nativeAnnotationsCtx || findAnnotationsContext(patchedFiber);
+      if (ctx) state.nativeAnnotationsCtx = ctx;
+      const updateFn = typeof testEnv?.updateConversationAnnotations === 'function'
+        ? testEnv.updateConversationAnnotations
+        : ctx?.updateConversationAnnotations?.bind(ctx);
+      if (typeof updateFn === 'function') {
+        const res = markGroupConversationsAsRead(unreadIds, {
+          updateConversationAnnotations: updateFn,
+          localViewedMs: state.localViewedMs,
+          nowMs: Date.now(),
+        });
+        if (res.ok) undoSteps.push(res.undo);
+      }
+    }
+    const settlePlan = buildInboxSettlePlan(members.filter(m => m.inInbox && !m.followUp).map(m => m.id));
+    if (settlePlan) {
+      undoSteps.push(() => void applyInboxDelta(settlePlan.undoDelta));
+      void applyInboxDelta(settlePlan.delta);
+    }
+    closeMoveTopicPopover();
+    showUndoToast(t.topicToastCompleted || 'Topic completed', () => {
+      for (let i = undoSteps.length - 1; i >= 0; i -= 1) undoSteps[i]?.();
+      requestReactRefresh();
+    });
+    requestReactRefresh();
+  }
+
+  function ungroupTopic(topicKey) {
+    const t = getI18n(state.prefs.language);
+    const prevPinned = Array.isArray(state.prefs.pinnedTopics) ? [...state.prefs.pinnedTopics] : [];
+    const plan = planTopicUngroup({
+      topicKey,
+      members: collectTopicMembers(topicKey),
+      pinnedTopics: prevPinned,
+      explicitTopicsOnly: state.prefs.explicitTopicsOnly !== false,
+    });
+    closeMoveTopicPopover();
+    if (!plan) return;
+    void writeTopicPatch({ updates: plan.updates, remove: plan.remove });
+    if (plan.pinnedChanged) void updatePrefs({ pinnedTopics: plan.nextPinned });
+    showUndoToast(t.topicToastUngrouped || 'Topic ungrouped (chats kept)', () => {
+      void writeTopicPatch(plan.undoPatch);
+      if (plan.pinnedChanged) void updatePrefs({ pinnedTopics: prevPinned });
+    });
+  }
+
+  function startTopicRenaming(topicKey, topicLabel) {
+    if (!topicKey || isPendingTopicKey(topicKey)) return;
+    if (state.topicNaming) cancelTopicNaming();
+    closeMoveTopicPopover();
+    const label = String(topicLabel || topicKey);
+    state.topicRenaming = { topicKey: String(topicKey), label, draft: label, phase: 'naming' };
+    requestReactRefresh();
+    armTopicNamingFocusGuard();
+  }
+
+  function cancelTopicRenaming() {
+    if (!state.topicRenaming) return;
+    state.topicRenaming = null;
+    disarmTopicNamingFocusGuard();
+    requestReactRefresh();
+  }
+
+  function commitTopicRenaming() {
+    const renaming = state.topicRenaming;
+    if (!renaming) return;
+    const t = getI18n(state.prefs.language);
+    const prevPinned = Array.isArray(state.prefs.pinnedTopics) ? [...state.prefs.pinnedTopics] : [];
+    const plan = planTopicRename({
+      topicKey: renaming.topicKey,
+      currentLabel: renaming.label,
+      newName: renaming.draft,
+      members: collectTopicMembers(renaming.topicKey),
+      topics: collectTopicCatalog(),
+      pinnedTopics: prevPinned,
+    });
+    state.topicRenaming = null;
+    disarmTopicNamingFocusGuard();
+    if (!plan) {
+      requestReactRefresh();
+      return;
+    }
+    void writeTopicPatch({ updates: plan.updates, remove: plan.remove });
+    if (plan.pinnedChanged) void updatePrefs({ pinnedTopics: plan.nextPinned });
+    showUndoToast(t.topicToastRenamed || 'Topic renamed', () => {
+      void writeTopicPatch(plan.undoPatch);
+      if (plan.pinnedChanged) void updatePrefs({ pinnedTopics: prevPinned });
+    });
+    requestReactRefresh();
   }
 
   function findRowContextMenu() {
@@ -4123,6 +4573,29 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         svgReactIcon(ICON_PATHS.check, 14),
       ));
     }
+    const topicKey = item?._agyKind === 'req-header' ? String(item?._agyTopicKey || '') : '';
+    if (topicKey && !isPendingTopicKey(topicKey)) {
+      buttons.push(h(
+        'button',
+        {
+          key: 'topic-menu',
+          type: 'button',
+          'data-testid': TOPIC_HEADER_MENU_BTN_TESTID,
+          'data-agy-topic-key': topicKey,
+          title: t.topicMenuMore || 'Topic actions',
+          'aria-label': t.topicMenuMore || 'Topic actions',
+          onPointerDown: ev => ev.stopPropagation(),
+          onMouseDown: ev => ev.stopPropagation(),
+          onClick: ev => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            toggleTopicHeaderMenu(ev.currentTarget, topicKey, item.label);
+          },
+          className: `agy-group-mark-read-btn agy-group-topic-menu-btn ${bgCls}`,
+        },
+        svgReactIcon(ICON_PATHS.more_horiz, 14),
+      ));
+    }
     if (!buttons.length) return null;
     return h('span', { className: `agy-group-header-actions ${bgCls}` }, ...buttons);
   }
@@ -4179,7 +4652,17 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
       return h(
         'div',
-        { className: 'relative w-full group/header agy-group-header' },
+        {
+          className: 'relative w-full group/header agy-group-header',
+          onContextMenu: ev => {
+            const key = item._agyTopicKey;
+            if (!key || isPendingTopicKey(key)) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            const anchor = ev.currentTarget?.querySelector?.(`[data-testid="${TOPIC_HEADER_MENU_BTN_TESTID}"]`) || ev.target;
+            openTopicHeaderMenu(anchor, key, item.label);
+          },
+        },
         h(
           'button',
           {
@@ -4198,46 +4681,90 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
             { className: 'inline-flex items-center gap-1.5 min-w-0 flex-1' },
             h('span', { className: 'agy-req-chev shrink-0' }, svgReactIcon(ICON_PATHS.chevron, 14)),
             h('span', { className: 'shrink-0 opacity-85 inline-flex' }, svgReactIcon(ICON_PATHS.sell, 14)),
-            state.topicNaming?.phase === 'naming' && item._agyTopicKey === PENDING_TOPIC_KEY
+            item._agyTopicKey && isTopicPinned(item._agyTopicKey)
+              ? h('span', {
+                  className: 'agy-topic-pinned-badge shrink-0',
+                  'data-testid': 'agy-topic-pinned-badge',
+                }, t.topicPinnedBadge || 'Pinned')
+              : null,
+            state.topicRenaming?.phase === 'naming' && item._agyTopicKey === state.topicRenaming.topicKey
               ? h('input', {
                   type: 'text',
-                  className: 'agy-topic-inline-input',
-                  'aria-label': t.ctxTopicInlinePlaceholder,
-                  placeholder: t.ctxTopicInlinePlaceholder,
-                  defaultValue: state.topicNaming.draft,
+                  className: 'agy-topic-inline-input agy-topic-rename-input',
+                  'aria-label': t.topicMenuEdit || 'Rename topic',
+                  placeholder: t.topicMenuEdit || 'Rename topic',
+                  defaultValue: state.topicRenaming.draft,
                   maxLength: 160,
                   autoFocus: true,
                   onPointerDown: ev => ev.stopPropagation(),
                   onMouseDown: ev => ev.stopPropagation(),
                   onClick: ev => ev.stopPropagation(),
                   onInput: ev => {
-                    const res = transitionTopicNaming(state.topicNaming, { type: 'draft', value: ev?.target?.value });
-                    state.topicNaming = res.state;
+                    state.topicRenaming = { ...state.topicRenaming, draft: normalizeTopicName(ev?.target?.value) };
                   },
                   onKeyDown: ev => {
                     if (ev.key === 'Enter') {
                       ev.preventDefault();
                       ev.stopPropagation();
-                      commitTopicNaming();
+                      commitTopicRenaming();
                     } else if (ev.key === 'Escape') {
                       ev.preventDefault();
                       ev.stopPropagation();
-                      cancelTopicNaming();
+                      cancelTopicRenaming();
                     }
                   },
                   onBlur: () => {
                     if (shouldIgnoreTopicNamingBlur({
                       nowMs: Date.now(),
-                      phase: state.topicNaming?.phase,
+                      phase: state.topicRenaming?.phase,
                       graceUntilMs: state.namingBlurGraceUntilMs,
                     })) {
                       focusTopicNamingInput();
                       return;
                     }
-                    cancelTopicNaming();
+                    cancelTopicRenaming();
                   },
                 })
-              : h('span', { className: 'truncate text-[12.5px] font-medium' }, item.label),
+              : state.topicNaming?.phase === 'naming' && item._agyTopicKey === PENDING_TOPIC_KEY
+                ? h('input', {
+                    type: 'text',
+                    className: 'agy-topic-inline-input',
+                    'aria-label': t.ctxTopicInlinePlaceholder,
+                    placeholder: t.ctxTopicInlinePlaceholder,
+                    defaultValue: state.topicNaming.draft,
+                    maxLength: 160,
+                    autoFocus: true,
+                    onPointerDown: ev => ev.stopPropagation(),
+                    onMouseDown: ev => ev.stopPropagation(),
+                    onClick: ev => ev.stopPropagation(),
+                    onInput: ev => {
+                      const res = transitionTopicNaming(state.topicNaming, { type: 'draft', value: ev?.target?.value });
+                      state.topicNaming = res.state;
+                    },
+                    onKeyDown: ev => {
+                      if (ev.key === 'Enter') {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        commitTopicNaming();
+                      } else if (ev.key === 'Escape') {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        cancelTopicNaming();
+                      }
+                    },
+                    onBlur: () => {
+                      if (shouldIgnoreTopicNamingBlur({
+                        nowMs: Date.now(),
+                        phase: state.topicNaming?.phase,
+                        graceUntilMs: state.namingBlurGraceUntilMs,
+                      })) {
+                        focusTopicNamingInput();
+                        return;
+                      }
+                      cancelTopicNaming();
+                    },
+                  })
+                : h('span', { className: 'truncate text-[12.5px] font-medium' }, item.label),
           ),
           rightEl,
         ),
@@ -4373,6 +4900,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         isHistory,
         sortBy: nativeSettings.sortBy,
         topicOverrides: effectiveTopicOverrides(),
+        pinnedTopics: state.prefs.pinnedTopics || [],
         groupIdleAtMs: state.prefs.groupIdleAtMs,
         outTopicHeldById,
         outTopicGroups,
@@ -4507,6 +5035,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       const pop = document.getElementById(MOVE_TOPIC_POPOVER_ID);
       if (pop && !pop.contains(targetEl) && !targetEl?.closest?.(`[data-testid="${CTX_MOVE_TOPIC_TESTID}"]`)) {
         closeMoveTopicPopover();
+      }
+    }
+
+    if (e.type === 'pointerdown') {
+      const topicPop = document.getElementById(TOPIC_HEADER_MENU_ID);
+      if (topicPop && !topicPop.contains(targetEl) && !targetEl?.closest?.(`[data-testid="${TOPIC_HEADER_MENU_BTN_TESTID}"]`)) {
+        closeTopicHeaderMenu();
       }
     }
 
@@ -4766,6 +5301,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         activeChatId: targetId,
         isHistory: false,
         topicOverrides: effectiveTopicOverrides(),
+        pinnedTopics: state.prefs.pinnedTopics || [],
         inbox: state.prefs.inboxEnabled !== false ? getInboxPrefsFromState(state.prefs) : undefined,
         nowMs: Date.now(),
         t,
@@ -4978,6 +5514,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     clearUndoToast();
     clearRevealFlash();
     closeMoveTopicPopover();
+    closeTopicHeaderMenu();
     mo.disconnect();
     for (const ev of INTERCEPT_EVENTS) {
       window.removeEventListener(ev, onWindowMenuEvent, true);
@@ -4988,6 +5525,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     for (const n of document.querySelectorAll('[data-agy-ctx="true"]')) n.remove();
     state.contextConvId = null;
     state.topicNaming = null;
+    state.topicRenaming = null;
     disarmTopicNamingFocusGuard();
     state.pendingTopic = null;
     window.removeEventListener('popstate', onRouteChange);
