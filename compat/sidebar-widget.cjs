@@ -1057,6 +1057,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     };
   }
 
+  function markNestedGroupPos(baseGroupId, idx, total) {
+    if (typeof baseGroupId !== 'string' || !baseGroupId.startsWith('agy-nested-d')) return baseGroupId;
+    if (total === 1) return `${baseGroupId}::pos=only`;
+    if (total <= 1) return baseGroupId;
+    if (idx === 0) return `${baseGroupId}::pos=first`;
+    if (idx === total - 1) return `${baseGroupId}::pos=last`;
+    return baseGroupId;
+  }
+
   function emitClusterGroupItems(out, cluster, gPathKey, depth, bucketKey, opts) {
     const { expandedReadIdleGroups, activeChatId, t, isHistory } = opts;
     const isIdleBucket = bucketKey === 'idle';
@@ -1098,19 +1107,21 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           foldedReadIdle.push(it);
         }
       }
+      let foldExpanded = expandedReadIdleGroups.has(gPathKey);
+      if (!foldExpanded && opts?._revealOut && foldedReadIdle.some(opts._revealMatchFn)) {
+        opts._revealOut.readIdleKeys.push(gPathKey);
+        expandedReadIdleGroups.add(gPathKey);
+        foldExpanded = true;
+      }
+      const nestedTotal = visibleNow.length + (foldExpanded ? foldedReadIdle.length : 0);
+      let nestedIdx = 0;
       for (const it of visibleNow) {
-        out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: childGroupId });
+        out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: markNestedGroupPos(childGroupId, nestedIdx++, nestedTotal) });
       }
       if (foldedReadIdle.length > 0) {
-        let foldExpanded = expandedReadIdleGroups.has(gPathKey);
-        if (!foldExpanded && opts?._revealOut && foldedReadIdle.some(opts._revealMatchFn)) {
-          opts._revealOut.readIdleKeys.push(gPathKey);
-          expandedReadIdleGroups.add(gPathKey);
-          foldExpanded = true;
-        }
         if (foldExpanded) {
           for (const it of foldedReadIdle) {
-            out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: childGroupId });
+            out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: markNestedGroupPos(childGroupId, nestedIdx++, nestedTotal) });
           }
           out.push({
             type: 'show-more',
@@ -1134,8 +1145,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       return;
     }
 
+    const plainTotal = cluster.items.length;
+    let plainIdx = 0;
     for (const it of cluster.items) {
-      out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: childGroupId });
+      out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: markNestedGroupPos(childGroupId, plainIdx++, plainTotal) });
     }
   }
 
@@ -1323,9 +1336,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       out.push(makeReqClusterHeader(cluster, gPathKey, 1, isCollapsed, toggleKey));
       if (isCollapsed) return;
       const childGroupId = `agy-nested-d1:${gPathKey}`;
-      for (const it of cluster.items) {
-        out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: childGroupId });
-      }
+      const nestedTotal = cluster.items.length;
+      cluster.items.forEach((it, idx) => {
+        out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: markNestedGroupPos(childGroupId, idx, nestedTotal) });
+      });
     };
 
     for (const seg of segments) {
@@ -1503,6 +1517,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         }
       }
       const singleGroupId = depth > 0 ? `agy-nested-d${Math.min(depth, 3)}:${statusPathKey}` : bucket.nativeId;
+      const singleTotal = visible.reduce((n, e) => n + (e.kind === 'single' ? 1 : 0), 0);
+      let singleIdx = 0;
 
       for (const entry of visible) {
         if (entry.kind === 'single') {
@@ -1511,7 +1527,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
             id: entry.conv.id,
             cascadeId: entry.conv.id,
             isIndented: true,
-            groupId: singleGroupId,
+            groupId: markNestedGroupPos(singleGroupId, singleIdx++, singleTotal),
           });
         } else {
           const gPathKey = `${statusPathKey}/req:${entry.reqKey}`;
@@ -1574,15 +1590,16 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         });
         const visStandalone = sliceWithReveal(sortedStandalone, 40, inboxPathKey, opts?._revealMatchFn, opts);
         const childGroupId = `agy-nested-d${Math.min(Math.max(depth, 1), 3)}:${inboxPathKey}`;
-        for (const c of visStandalone) {
+        const nestedTotal = visStandalone.length;
+        visStandalone.forEach((c, idx) => {
           out.push({
             type: 'row',
             id: c.id,
             cascadeId: c.id,
             isIndented: true,
-            groupId: childGroupId,
+            groupId: markNestedGroupPos(childGroupId, idx, nestedTotal),
           });
-        }
+        });
         if (sortedStandalone.length > visStandalone.length) {
           out.push(makePageShowMore(inboxPathKey, sortedStandalone.length - visStandalone.length, depth, t, true));
         }
@@ -1703,12 +1720,14 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       });
       const key = prefixPath || 'root:none';
       const visible = sliceWithReveal(sorted, 60, key, opts?._revealMatchFn, opts);
-      const out = visible.map(c => ({
+      const nestedBase = depth > 0 ? `agy-nested-d${Math.min(depth, 3)}:${key}` : 'all';
+      const nestedTotal = visible.length;
+      const out = visible.map((c, idx) => ({
         type: 'row',
         id: c.id,
         cascadeId: c.id,
         isIndented: depth > 0,
-        groupId: depth > 0 ? `agy-nested-d${Math.min(depth, 3)}:${key}` : 'all',
+        groupId: markNestedGroupPos(nestedBase, idx, nestedTotal),
       }));
       if (sorted.length > visible.length) {
         out.push({
@@ -1838,15 +1857,16 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         const baseLimit = !opts.isHistory && (b.isFallback || sorted.length > 40) ? 40 : sorted.length;
         const visible = sliceWithReveal(sorted, baseLimit, pathKey, opts?._revealMatchFn, opts);
         const childGroupId = depth > 0 ? `agy-nested-d${Math.min(depth, 3)}:${pathKey}` : (b.nativeId || `agy:${pathKey}`);
-        for (const c of visible) {
+        const nestedTotal = visible.length;
+        visible.forEach((c, idx) => {
           out.push({
             type: 'row',
             id: c.id,
             cascadeId: c.id,
             isIndented: true,
-            groupId: childGroupId,
+            groupId: markNestedGroupPos(childGroupId, idx, nestedTotal),
           });
-        }
+        });
         if (sorted.length > visible.length) {
           out.push({
             type: 'show-more',
@@ -2494,35 +2514,50 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 [data-sidebar-section-id^="agy-nested-d"] {
   position: relative;
 }
-[data-sidebar-section-id^="agy-nested-d1:"]::before { left: 13px; }
-[data-sidebar-section-id^="agy-nested-d2:"]::before { left: 27px; }
-[data-sidebar-section-id^="agy-nested-d3:"]::before { left: 41px; }
-[data-sidebar-section-id^="agy-nested-d"]::before {
+[data-sidebar-section-id^="agy-nested-d1:"]::before { left: 11px; }
+[data-sidebar-section-id^="agy-nested-d2:"]::before { left: 25px; }
+[data-sidebar-section-id^="agy-nested-d3:"]::before { left: 39px; }
+[data-sidebar-section-id^="agy-nested-d"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])::before {
   content: "";
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 1.5px;
+  width: 1px;
   pointer-events: none;
-  background-color: var(--border, rgba(127,127,127,0.22));
-  background-color: color-mix(in srgb, currentColor 16%, transparent);
+  background-color: var(--border, rgba(127,127,127,0.2));
+  background-color: color-mix(in srgb, currentColor 14%, transparent);
 }
-[data-sidebar-section-id^="agy-nested-d1:"]::after { left: 13px; }
-[data-sidebar-section-id^="agy-nested-d2:"]::after { left: 27px; }
-[data-sidebar-section-id^="agy-nested-d3:"]::after { left: 41px; }
+[data-sidebar-section-id^="agy-nested-d1:"]::after { left: 11px; }
+[data-sidebar-section-id^="agy-nested-d2:"]::after { left: 25px; }
+[data-sidebar-section-id^="agy-nested-d3:"]::after { left: 39px; }
 [data-sidebar-section-id^="agy-nested-d"]::after {
   content: "";
   position: absolute;
-  top: 50%;
-  width: 8px;
-  height: 1.5px;
+  top: 0;
+  height: 50%;
+  width: 9px;
+  box-sizing: border-box;
+  background: transparent;
   pointer-events: none;
-  background-color: var(--border, rgba(127,127,127,0.22));
-  background-color: color-mix(in srgb, currentColor 16%, transparent);
+  border-left: 1px solid var(--border, rgba(127,127,127,0.2));
+  border-left-color: color-mix(in srgb, currentColor 14%, transparent);
+  border-bottom: 1px solid var(--border, rgba(127,127,127,0.2));
+  border-bottom-color: color-mix(in srgb, currentColor 14%, transparent);
+  border-bottom-left-radius: 7px;
+}
+[data-sidebar-section-id^="agy-nested-d"][data-sidebar-section-id$="::pos=only"]::after {
+  top: 2px;
+  height: calc(50% - 2px);
+}
+[data-sidebar-section-id^="agy-nested-d"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])[data-sidebar-section-id$="::pos=first"]::before {
+  top: 2px;
+}
+[data-sidebar-section-id^="agy-nested-d"][data-sidebar-section-id$="::pos=first"]::after {
+  top: 2px;
+  height: calc(50% - 2px);
 }
 .agy-native-req-btn {
-  background: color-mix(in srgb, var(--primary, #6366f1) 7%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 12%, transparent);
+  transition: background-color 120ms ease;
 }
 .agy-native-req-btn .truncate {
   color: var(--foreground, inherit);
@@ -2617,6 +2652,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 .agy-group-header:focus-within .agy-group-header-actions {
   opacity: 1;
   pointer-events: auto;
+}
+.agy-header-right-meta {
+  transition: opacity 120ms ease;
 }
 .agy-group-header:has(.agy-group-header-actions):hover .agy-header-right-meta,
 .agy-group-header:has(.agy-group-header-actions):focus-within .agy-header-right-meta {
@@ -4639,14 +4677,14 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         );
       } else {
         const ageText = formatRelativeTime(item._agyLatestMs);
-        const label = ageText ? `${ageText} · ${item._agyTotal}` : String(item._agyTotal);
+        const idleTip = [ageText, item._agyTotal > 1 ? t.topicGroupIdle : ''].filter(Boolean).join(' · ');
         rightEl = h(
           'span',
           {
             className: 'agy-header-right-meta ml-2 shrink-0 text-xs text-muted-foreground opacity-65 tabular-nums',
-            title: item._agyTotal > 1 ? t.topicGroupIdle : '',
+            title: idleTip,
           },
-          label,
+          String(item._agyTotal),
         );
       }
 
@@ -4680,7 +4718,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
             'span',
             { className: 'inline-flex items-center gap-1.5 min-w-0 flex-1' },
             h('span', { className: 'agy-req-chev shrink-0' }, svgReactIcon(ICON_PATHS.chevron, 14)),
-            h('span', { className: 'shrink-0 opacity-85 inline-flex' }, svgReactIcon(ICON_PATHS.sell, 14)),
             item._agyTopicKey && isTopicPinned(item._agyTopicKey)
               ? h('span', {
                   className: 'agy-topic-pinned-badge shrink-0',
