@@ -18,7 +18,7 @@ module.exports = function createI18n(lang = 'zh-CN') {
       ctxNewTopic: '新建话题并归入',
       ctxMoveToTopic: '移动到话题',
       ctxMoreTopics: '更多…',
-      ctxRemoveFromTopic: '从话题移除',
+      ctxRemoveFromTopic: '移出本话题',
       ctxTopicInlinePlaceholder: '新话题名称',
       ctxTopicExists: '已存在同名话题，将直接归入',
       ctxBridgeUnavailable: '话题写入通道不可用（版本不匹配）',

@@ -138,14 +138,15 @@ entries sit inside the native menu. The four injected nodes are
 - `New topic & assign`: always present, on a grouped or a standalone row alike
 
 - `Move to topic`: a submenu of existing topics, most recently used first, capped at
-  8 entries with a trailing `More…` item; shown only once at least one topic exists
+  8 entries with a trailing `More…` item, shown only once at least one topic exists
 
 - `More…` opens the remaining topics in a plugin-drawn popover (`agy-move-topic-popover`),
   the only surface this feature renders outside the native menu
 
-- `Remove from topic`: the last entry of that submenu. It deletes the row's explicit
-  override, offers undo, and appears only when such an override exists — a topic inferred
-  from the row title has nothing to remove
+- `Remove from topic`: its own top-level entry, placed right after `Move to topic`, and it
+  stays there even when no topic exists yet so the submenu is absent. It deletes the row's
+  explicit override, offers undo, and appears only when such an override exists, since a topic
+  inferred from the row title has nothing to remove
 
 **Inline naming instead of a dialog**
 
