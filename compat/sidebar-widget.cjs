@@ -360,6 +360,24 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return null;
   }
 
+  // AGY 2.43.1 moved the testid onto the row container itself: [data-testid="customize-group-by"] IS
+  // the wrap, while the older menu keeps it on the inner span so the wrap is its parentElement.
+  const GROUP_BY_TRIGGER_WRAP_SELECTOR = '[data-testid="group-by-submenu-trigger"],[data-testid="customize-group-by"]';
+
+  function collectGroupByTriggerWraps(root = document) {
+    if (!root || typeof root.querySelectorAll !== 'function') return [];
+    const wraps = [];
+    const seen = new Set();
+    for (const trig of root.querySelectorAll(GROUP_BY_TRIGGER_WRAP_SELECTOR)) {
+      const wrap = trig.getAttribute?.('data-testid') === 'customize-group-by' ? trig : trig.parentElement;
+      if (wrap && !seen.has(wrap)) {
+        seen.add(wrap);
+        wraps.push(wrap);
+      }
+    }
+    return wraps;
+  }
+
   const LEGACY_DIM_ALIASES = { requirement: 'topic' };
 
   function normalizeDimKey(dim) {
@@ -1026,8 +1044,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   function makeStandaloneHeader(standaloneRows, prefixPath, depth, opts) {
     const inboxPathKey = prefixPath ? `${prefixPath}/req:INBOX` : 'req:INBOX';
-    const inboxToggleKey = `exp:${inboxPathKey}`;
-    const isCollapsed = resolveHeaderCollapse(standaloneRows, inboxToggleKey, true, opts);
     let runningCount = 0;
     let unreadCount = 0;
     const unreadIds = [];
@@ -1036,9 +1052,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       if (isActiveConv(c)) runningCount += 1;
       else if (c.isUnread) unreadCount += 1;
     }
+    // A running conversation may never hide behind a collapsed header, so the default flips with the
+    // live count; an all-idle tail keeps the historical 独立会话 collapsed-by-default contract.
+    const defaultCollapsed = runningCount === 0;
+    const inboxToggleKey = `${defaultCollapsed ? 'exp' : 'col'}:${inboxPathKey}`;
+    const isCollapsed = resolveHeaderCollapse(standaloneRows, inboxToggleKey, defaultCollapsed, opts);
     return {
       inboxPathKey,
       isCollapsed,
+      runningCount,
       header: {
         type: 'header',
         id: `header-agy:${inboxPathKey}`,
@@ -1065,8 +1087,68 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return baseGroupId;
   }
 
+  function makeReadIdleFoldRow(gPathKey, foldedCount, depth, t, expanded) {
+    return {
+      type: 'show-more',
+      id: `show-more-agy-fold:${gPathKey}`,
+      groupId: `agy-fold:${gPathKey}`,
+      isIndented: true,
+      label: (expanded
+        ? (t.collapseReadIdle || '▾ 收起 {n} 条已读空闲会话')
+        : (t.expandReadIdle || '▸ 展开其余 {n} 条已读空闲会话')).replace('{n}', String(foldedCount)),
+      _agyIndentPx: depth * 14,
+    };
+  }
+
+  // One writer for both grouped bodies: the topic clusters and the standalone rows differ only in
+  // whether the read-and-idle tail is folded, so the nested position markers cannot drift apart.
+  function appendClusterRows(out, items, gPathKey, depth, opts, foldReadIdle) {
+    const childGroupId = `agy-nested-d${Math.min(Math.max(depth, 1), 3)}:${gPathKey}`;
+    const pushRows = (list, startIdx, total) => {
+      list.forEach((it, i) => out.push({
+        type: 'row',
+        id: it.id,
+        cascadeId: it.id,
+        isIndented: true,
+        groupId: markNestedGroupPos(childGroupId, startIdx + i, total),
+      }));
+    };
+
+    if (!foldReadIdle) {
+      pushRows(items, 0, items.length);
+      return;
+    }
+
+    const { expandedReadIdleGroups, activeChatId, t } = opts;
+    const visibleNow = [];
+    const foldedReadIdle = [];
+    for (const it of items) {
+      if (getStatusGroup(it) !== 'idle' || it.isUnread || (activeChatId && it.id === activeChatId)) {
+        visibleNow.push(it);
+      } else {
+        foldedReadIdle.push(it);
+      }
+    }
+    if (foldedReadIdle.length === 0) {
+      pushRows(visibleNow, 0, visibleNow.length);
+      return;
+    }
+    let foldExpanded = expandedReadIdleGroups.has(gPathKey);
+    if (!foldExpanded && opts?._revealOut && foldedReadIdle.some(opts._revealMatchFn)) {
+      opts._revealOut.readIdleKeys.push(gPathKey);
+      expandedReadIdleGroups.add(gPathKey);
+      foldExpanded = true;
+    }
+    const nestedTotal = visibleNow.length + (foldExpanded ? foldedReadIdle.length : 0);
+    pushRows(visibleNow, 0, nestedTotal);
+    if (foldExpanded) {
+      pushRows(foldedReadIdle, visibleNow.length, nestedTotal);
+    }
+    out.push(makeReadIdleFoldRow(gPathKey, foldedReadIdle.length, depth, t, foldExpanded));
+  }
+
   function emitClusterGroupItems(out, cluster, gPathKey, depth, bucketKey, opts) {
-    const { expandedReadIdleGroups, activeChatId, t, isHistory } = opts;
+    const { t, isHistory } = opts;
     const isIdleBucket = bucketKey === 'idle';
     const defaultCollapsed = isIdleBucket;
     const toggleKey = defaultCollapsed ? `exp:${gPathKey}` : `col:${gPathKey}`;
@@ -1095,60 +1177,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     if (isCollapsed) return;
 
-    const childGroupId = `agy-nested-d${Math.min(Math.max(depth, 1), 3)}:${gPathKey}`;
-    if (!isIdleBucket && !isHistory) {
-      const visibleNow = [];
-      const foldedReadIdle = [];
-      for (const it of cluster.items) {
-        if (getStatusGroup(it) !== 'idle' || it.isUnread || (activeChatId && it.id === activeChatId)) {
-          visibleNow.push(it);
-        } else {
-          foldedReadIdle.push(it);
-        }
-      }
-      let foldExpanded = expandedReadIdleGroups.has(gPathKey);
-      if (!foldExpanded && opts?._revealOut && foldedReadIdle.some(opts._revealMatchFn)) {
-        opts._revealOut.readIdleKeys.push(gPathKey);
-        expandedReadIdleGroups.add(gPathKey);
-        foldExpanded = true;
-      }
-      const nestedTotal = visibleNow.length + (foldExpanded ? foldedReadIdle.length : 0);
-      let nestedIdx = 0;
-      for (const it of visibleNow) {
-        out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: markNestedGroupPos(childGroupId, nestedIdx++, nestedTotal) });
-      }
-      if (foldedReadIdle.length > 0) {
-        if (foldExpanded) {
-          for (const it of foldedReadIdle) {
-            out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: markNestedGroupPos(childGroupId, nestedIdx++, nestedTotal) });
-          }
-          out.push({
-            type: 'show-more',
-            id: `show-more-agy-fold:${gPathKey}`,
-            groupId: `agy-fold:${gPathKey}`,
-            isIndented: true,
-            label: (t.collapseReadIdle || '▾ 收起 {n} 条已读空闲会话').replace('{n}', String(foldedReadIdle.length)),
-            _agyIndentPx: depth * 14,
-          });
-        } else {
-          out.push({
-            type: 'show-more',
-            id: `show-more-agy-fold:${gPathKey}`,
-            groupId: `agy-fold:${gPathKey}`,
-            isIndented: true,
-            label: (t.expandReadIdle || '▸ 展开其余 {n} 条已读空闲会话').replace('{n}', String(foldedReadIdle.length)),
-            _agyIndentPx: depth * 14,
-          });
-        }
-      }
-      return;
-    }
-
-    const plainTotal = cluster.items.length;
-    let plainIdx = 0;
-    for (const it of cluster.items) {
-      out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: markNestedGroupPos(childGroupId, plainIdx++, plainTotal) });
-    }
+    appendClusterRows(out, cluster.items, gPathKey, depth, opts, !isIdleBucket && !isHistory);
   }
 
   const EPS_MS = 1000;
@@ -1605,7 +1634,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
 
     if (standaloneRows.length > 0) {
-      const { inboxPathKey, isCollapsed: isInboxCollapsed, header } = makeStandaloneHeader(
+      const { inboxPathKey, isCollapsed: isInboxCollapsed, runningCount, header } = makeStandaloneHeader(
         standaloneRows,
         prefixPath,
         depth,
@@ -1618,20 +1647,24 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           if (Boolean(a.isUnread) !== Boolean(b.isUnread)) return a.isUnread ? -1 : 1;
           return getSortTimestampMs(b, sortBy) - getSortTimestampMs(a, sortBy);
         });
-        const visStandalone = sliceWithReveal(sortedStandalone, 40, inboxPathKey, opts?._revealMatchFn, opts);
-        const childGroupId = `agy-nested-d${Math.min(Math.max(depth, 1), 3)}:${inboxPathKey}`;
-        const nestedTotal = visStandalone.length;
-        visStandalone.forEach((c, idx) => {
-          out.push({
-            type: 'row',
-            id: c.id,
-            cascadeId: c.id,
-            isIndented: true,
-            groupId: markNestedGroupPos(childGroupId, idx, nestedTotal),
+        if (!opts.isHistory && runningCount > 0) {
+          appendClusterRows(out, sortedStandalone, inboxPathKey, depth, opts, true);
+        } else {
+          const visStandalone = sliceWithReveal(sortedStandalone, 40, inboxPathKey, opts?._revealMatchFn, opts);
+          const childGroupId = `agy-nested-d${Math.min(Math.max(depth, 1), 3)}:${inboxPathKey}`;
+          const nestedTotal = visStandalone.length;
+          visStandalone.forEach((c, idx) => {
+            out.push({
+              type: 'row',
+              id: c.id,
+              cascadeId: c.id,
+              isIndented: true,
+              groupId: markNestedGroupPos(childGroupId, idx, nestedTotal),
+            });
           });
-        });
-        if (sortedStandalone.length > visStandalone.length) {
-          out.push(makePageShowMore(inboxPathKey, sortedStandalone.length - visStandalone.length, depth, t, true));
+          if (sortedStandalone.length > visStandalone.length) {
+            out.push(makePageShowMore(inboxPathKey, sortedStandalone.length - visStandalone.length, depth, t, true));
+          }
         }
       }
     }
@@ -2109,10 +2142,18 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   const NATIVE_DIMS = ['project', 'repo', 'location', 'status'];
 
+  // A stored empty array is what an older build left on disk when the last dimension was unticked;
+  // it has to mean "follow the native menu", exactly like an absent value, or the row label, the
+  // checkmarks and the rendered list disagree and nothing can be clicked back out of it.
+  function getStoredDims(prefs) {
+    if (!Array.isArray(prefs?.groupByDimensions)) return null;
+    const dims = normalizeDims(prefs.groupByDimensions);
+    return dims.length ? dims : null;
+  }
+
   function getEffectiveDimsFromState(prefs, detectedNativeDim) {
-    if (Array.isArray(prefs?.groupByDimensions)) {
-      return normalizeDims(prefs.groupByDimensions);
-    }
+    const stored = getStoredDims(prefs);
+    if (stored) return stored;
     const nativeDim = normalizeDimKey(detectedNativeDim);
     if (nativeDim && nativeDim !== 'none' && NATIVE_DIMS.includes(nativeDim)) {
       return [nativeDim];
@@ -2124,7 +2165,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const dims = getEffectiveDimsFromState(prefs, detectedNativeDim);
     if (dims.length === 0) return false;
     if (dims.length === 1 && dims[0] !== 'topic') {
-      if (dims[0] === 'status' && Array.isArray(prefs?.groupByDimensions) && prefs?.inboxEnabled !== false) {
+      if (dims[0] === 'status' && getStoredDims(prefs) && prefs?.inboxEnabled !== false) {
         return true;
       }
       return Boolean(detectedNativeDim && dims[0] !== detectedNativeDim);
@@ -2450,6 +2491,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       normalizeDimKey,
       readGroupByDimFromTestid,
       queryGroupByOption,
+      collectGroupByTriggerWraps,
+      getStoredDims,
       reconcileGroupIdleAtMs,
       buildReqClusters,
       buildTopicMenuItems,
@@ -4217,10 +4260,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         return;
       }
     }
-    const trig = document.querySelector('[data-testid="group-by-submenu-trigger"]');
-    const valText = trig?.parentElement?.querySelector('span.ml-auto')?.textContent?.trim()?.toLowerCase();
-    if (valText && NATIVE_TEXT_TO_DIM[valText]) {
-      state.detectedNativeDim = NATIVE_TEXT_TO_DIM[valText];
+    for (const wrap of collectGroupByTriggerWraps(document)) {
+      const valText = wrap.querySelector('span.ml-auto')?.textContent?.trim()?.toLowerCase();
+      if (valText && NATIVE_TEXT_TO_DIM[valText]) {
+        state.detectedNativeDim = NATIVE_TEXT_TO_DIM[valText];
+        return;
+      }
     }
   }
 
@@ -4331,11 +4376,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const dims = getEffectiveDims();
     const customActive = shouldRenderCustomGrouping();
 
-    const triggers = document.querySelectorAll('[data-testid="group-by-submenu-trigger"]');
-    for (const trig of triggers) {
-      const wrap = trig.parentElement;
-      const valSpan = wrap?.querySelector('span.ml-auto');
-      if (!wrap || !valSpan) continue;
+    for (const wrap of collectGroupByTriggerWraps(document)) {
+      const valSpan = wrap.querySelector('span.ml-auto');
+      if (!valSpan) continue;
       if (customActive) {
         wrap.setAttribute('data-agy-req-groupby', 'true');
         valSpan.setAttribute('data-agy-req-label', formatSummaryLabel(dims, t));
@@ -5355,6 +5398,23 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         void updatePrefs({ groupByDimensions: null });
         return;
       }
+    }
+
+    if (next.length === 0) {
+      if (state.detectedNativeDim !== 'none') {
+        const noneRadio = queryGroupByOption(groupBox, 'none')?.closest?.('[role="menuitemradio"]');
+        if (noneRadio) {
+          bypassingMenuIntercept = true;
+          try {
+            noneRadio.click();
+          } finally {
+            bypassingMenuIntercept = false;
+          }
+          state.detectedNativeDim = 'none';
+        }
+      }
+      void updatePrefs({ groupByDimensions: null });
+      return;
     }
 
     void updatePrefs({ groupByDimensions: next });

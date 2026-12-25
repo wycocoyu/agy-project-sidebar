@@ -628,3 +628,168 @@ test('an all idle workspace keeps its full Idle count so the fix cannot shrink i
   assert.equal(counts['header-status-in-progress'], undefined);
   assert.equal(counts['header-status-blocked'], undefined);
 });
+
+// Wave 5 D3: a live conversation in the standalone tail may never sit behind a collapsed 独立会话
+// header, while an all-idle tail keeps its historical collapsed default.
+const ZH = createI18n('zh-CN');
+
+const tailConv = (id, statusGroup, hoursAgo, extra = {}) => ({
+  id,
+  title: `1225 | 分析 | ${id}`,
+  statusGroup,
+  isUnread: false,
+  updatedAtMs: NOW - hoursAgo * HR,
+  projectKey: 'p1',
+  ...extra,
+});
+
+const TAIL = () => [
+  tailConv('r1', 'in_progress', 1),
+  tailConv('i1', 'idle', 2),
+  tailConv('i2', 'idle', 3),
+  tailConv('i3', 'idle', 4),
+];
+
+const tailOpts = extra => ({
+  t: ZH,
+  collapsedSet: new Set(),
+  expandedReadIdleGroups: new Set(),
+  expandedLimits: {},
+  nowMs: NOW,
+  sortBy: 'last_updated',
+  ...extra,
+});
+
+const GOLD = obj => project([obj])[0];
+
+const STANDALONE_HEADER = (count, running, unread, unreadIds) => GOLD({
+  type: 'header',
+  id: 'header-agy:req:INBOX',
+  label: ZH.standalone,
+  count,
+  isCollapsed: running === 0,
+  _agyKind: 'top-header',
+  _agyIconName: 'folder',
+  _agyDepth: 0,
+  _agyToggleKey: running === 0 ? 'exp:req:INBOX' : 'col:req:INBOX',
+  _agyRunning: running,
+  _agyUnread: unread,
+  _agyUnreadIds: unreadIds,
+});
+
+const foldRow = (hidden, expanded) => GOLD({
+  type: 'show-more',
+  id: 'show-more-agy-fold:req:INBOX',
+  groupId: 'agy-fold:req:INBOX',
+  isIndented: true,
+  label: (expanded ? ZH.collapseReadIdle : ZH.expandReadIdle).replace('{n}', String(hidden)),
+  _agyIndentPx: 0,
+});
+
+const tailRow = (id, pos) => GOLD({
+  type: 'row',
+  id,
+  cascadeId: id,
+  isIndented: true,
+  groupId: `agy-nested-d1:req:INBOX${pos ? `::pos=${pos}` : ''}`,
+});
+
+test('a running standalone row opens the 独立会话 header and only the read-idle tail gets folded', () => {
+  const items = api.buildVirtualItemsForDims(TAIL(), ['topic'], tailOpts());
+  assert.deepEqual(project(items), [
+    STANDALONE_HEADER(4, 1, 0, []),
+    tailRow('r1', 'only'),
+    foldRow(3, false),
+  ], 'the live row has to be on screen with the read-idle tail behind one fold row');
+
+  const fold = items[items.length - 1];
+  assert.equal(fold.label.includes('{n}'), false, 'the {n} placeholder must be substituted');
+  assert.equal(fold.label.includes('3'), true, 'and it must state how many rows are hidden');
+});
+
+test('a blocked standalone row counts as live for the default too', () => {
+  const items = api.buildVirtualItemsForDims(
+    [tailConv('b1', 'blocked', 1), tailConv('i1', 'idle', 2)],
+    ['topic'],
+    tailOpts(),
+  );
+  assert.deepEqual(project(items), [
+    STANDALONE_HEADER(2, 1, 0, []),
+    tailRow('b1', 'only'),
+    foldRow(1, false),
+  ]);
+});
+
+test('an expanded tail returns every row with legal first/last markers and the collapse copy', () => {
+  const items = api.buildVirtualItemsForDims(TAIL(), ['topic'], tailOpts({
+    expandedReadIdleGroups: new Set(['req:INBOX']),
+  }));
+  assert.deepEqual(project(items), [
+    STANDALONE_HEADER(4, 1, 0, []),
+    tailRow('r1', 'first'),
+    tailRow('i1', ''),
+    tailRow('i2', ''),
+    tailRow('i3', 'last'),
+    foldRow(3, true),
+  ], 'markers are numbered over the whole visible tail, not over the folded part alone');
+});
+
+test('the current chat row is never folded away even when it is read and idle', () => {
+  const items = api.buildVirtualItemsForDims(TAIL(), ['topic'], tailOpts({ activeChatId: 'i2' }));
+  assert.deepEqual(project(items), [
+    STANDALONE_HEADER(4, 1, 0, []),
+    tailRow('r1', 'first'),
+    tailRow('i2', 'last'),
+    foldRow(2, false),
+  ]);
+});
+
+test('an all-idle standalone tail keeps the historical collapsed default', () => {
+  assert.deepEqual(
+    project(api.buildVirtualItemsForDims([tailConv('i1', 'idle', 2), tailConv('i2', 'idle', 3)], ['topic'], tailOpts())),
+    [STANDALONE_HEADER(2, 0, 0, [])],
+    'no rows and no fold row may leak out of a collapsed tail',
+  );
+
+  // an unread idle row is still not a live run, so it must not force the header open either
+  assert.deepEqual(
+    project(api.buildVirtualItemsForDims([tailConv('i1', 'idle', 2, { isUnread: true }), tailConv('i2', 'idle', 3)], ['topic'], tailOpts())),
+    [STANDALONE_HEADER(2, 0, 1, ['i1'])],
+  );
+});
+
+test('resolveRevealPlan reaches a folded-away row without reporting not-in-list', () => {
+  const convs = TAIL();
+  const plan = api.resolveRevealPlan(convs, ['topic'], 'i3', tailOpts());
+  assert.equal(plan.found, true, `a folded row is still in the list: ${JSON.stringify(plan.reason)}`);
+  assert.deepEqual(plan.readIdleKeys, ['req:INBOX']);
+  assert.deepEqual(plan.toggleOps, [], 'the header is already open, so reveal only lifts the tail fold');
+  assert.equal(plan.items.some(it => it.id === 'i3' && it.type === 'row'), true);
+  assert.equal(plan.items[plan.items.length - 1].label.includes('收起'), true);
+
+  // the plan is the fix: feeding it back as an expanded key must be idempotent
+  const again = api.buildVirtualItemsForDims(convs, ['topic'], tailOpts({ expandedReadIdleGroups: new Set(plan.readIdleKeys) }));
+  assert.deepEqual(project(again), project(plan.items));
+});
+
+test('the history view opens on a live row but keeps every standalone row visible', () => {
+  const items = api.buildVirtualItemsForDims(TAIL(), ['topic'], tailOpts({ isHistory: true }));
+  assert.deepEqual(project(items), [
+    STANDALONE_HEADER(4, 1, 0, []),
+    tailRow('r1', 'first'),
+    tailRow('i1', ''),
+    tailRow('i2', ''),
+    tailRow('i3', 'last'),
+  ], 'nothing is hidden in the history view, so no fold row may be offered');
+  assert.equal(items.some(it => it.type === 'show-more'), false);
+});
+
+test('the topic plus status view opens the standalone header without folding its rows', () => {
+  const items = api.buildVirtualItemsForDims(TAIL(), ['topic', 'status'], tailOpts());
+  const header = items.find(it => it.id === 'header-agy:req:INBOX');
+  assert.equal(header._agyToggleKey, 'col:req:INBOX');
+  assert.equal(header.isCollapsed, false);
+  assert.equal(header._agyRunning, 1);
+  assert.deepEqual(items.filter(it => it.type === 'row').map(it => it.id), ['r1', 'i1', 'i2', 'i3']);
+  assert.deepEqual(items.filter(it => it.groupId === 'agy-fold:req:INBOX').map(it => it.id), [], 'the fold belongs to the flat tail, a nested dimension bucket renders its own rows');
+});
