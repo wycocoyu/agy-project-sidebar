@@ -1088,6 +1088,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return baseGroupId;
   }
 
+  const TOPIC_PENDING_READ_LIMIT = 3;
+
   function makeReadIdleFoldRow(gPathKey, foldedCount, depth, t, expanded) {
     return {
       type: 'show-more',
@@ -1095,15 +1097,24 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       groupId: `agy-fold:${gPathKey}`,
       isIndented: true,
       label: (expanded
-        ? (t.collapseReadIdle || '收起已读')
-        : (t.expandReadIdle || '+{n} 条已读')).replace('{n}', String(foldedCount)),
+        ? (t.collapseReadIdle || '收起已归档')
+        : (t.expandReadIdle || '+{n} 条已归档')).replace('{n}', String(foldedCount)),
       // Antigravity's indented show-more wraps with pl-5 (20px) + pl-2.5 (10px) = 30px; +18px aligns flush with d1 child titles (38px + 10px = 48px).
       _agyIndentPx: 18 + Math.max(0, depth - 1) * 14,
     };
   }
 
+  function isTopicMemberPending(conv, meta) {
+    if (!conv) return false;
+    if (getStatusGroup(conv) !== 'idle') return true;
+    if (conv.isUnread || conv.markedAsUnread) return true;
+    if (!meta) return false;
+    if (meta.isManualUnread || meta.isFollowUp) return true;
+    return meta.bucket === 'inbox' || meta.heldBucket === 'inbox';
+  }
+
   // One writer for both grouped bodies: the topic clusters and the standalone rows differ only in
-  // whether the read-and-idle tail is folded, so the nested position markers cannot drift apart.
+  // whether the archived tail is folded, so the nested position markers cannot drift apart.
   function appendClusterRows(out, items, gPathKey, depth, opts, foldReadIdle, headerTarget = null) {
     const childGroupId = `agy-nested-d${Math.min(Math.max(depth, 1), 3)}:${gPathKey}`;
     const pushRows = (list, startIdx, total) => {
@@ -1122,13 +1133,22 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
 
     const { expandedReadIdleGroups, activeChatId, t = {} } = opts;
+    const metaById = opts.inboxMetaById instanceof Map ? opts.inboxMetaById : null;
     const visibleNow = [];
     const foldedReadIdle = [];
+    let pendingReadShown = 0;
     for (const it of items) {
-      const isUnread = Boolean(it.isUnread || it.markedAsUnread);
-      const isActive = Boolean(activeChatId && it.id === activeChatId);
-      if (getStatusGroup(it) !== 'idle' || isUnread || isActive) {
+      const meta = metaById ? metaById.get(it.id) : null;
+      const isUnread = Boolean(it.isUnread || it.markedAsUnread || meta?.isManualUnread);
+      const isFollowOrActive = Boolean(meta?.isFollowUp) || Boolean(activeChatId && it.id === activeChatId);
+      if (getStatusGroup(it) !== 'idle' || isUnread || isFollowOrActive) {
         visibleNow.push(it);
+        continue;
+      }
+      const isPendingUnsettled = Boolean(meta && (meta.bucket === 'inbox' || meta.heldBucket === 'inbox'));
+      if (isPendingUnsettled && pendingReadShown < TOPIC_PENDING_READ_LIMIT) {
+        visibleNow.push(it);
+        pendingReadShown += 1;
       } else {
         foldedReadIdle.push(it);
       }
@@ -1153,8 +1173,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       headerTarget._agyFoldCount = foldedReadIdle.length;
       headerTarget._agyFoldExpanded = foldExpanded;
       headerTarget._agyFoldLabel = (foldExpanded
-        ? (t.collapseReadIdle || '收起已读')
-        : (t.expandReadIdle || '+{n} 条已读')).replace('{n}', String(foldedReadIdle.length));
+        ? (t.collapseReadIdle || '收起已归档')
+        : (t.expandReadIdle || '+{n} 条已归档')).replace('{n}', String(foldedReadIdle.length));
       return;
     }
     out.push(makeReadIdleFoldRow(gPathKey, foldedReadIdle.length, depth, t, foldExpanded));
@@ -1196,23 +1216,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   const EPS_MS = 1000;
 
-  function classifyInboxConversation(conv, inboxPrefs, nowMs = Date.now(), groupCtx = null) {
-    if (!conv || !inboxPrefs || inboxPrefs.enabled === false || conv.isArchived) {
-      return { bucket: 'idle', reason: 'disabled', anchorMs: Number(conv?.updatedAtMs || 0) };
-    }
-    if (getStatusGroup(conv) !== 'idle') {
-      return { bucket: 'active', reason: 'active', anchorMs: Number(conv.updatedAtMs || 0) };
-    }
-    if (groupCtx?.heldDone) {
-      // boundary: a finished member of a still-running Topic group stays in the group instead of moving to Inbox
-      return {
-        bucket: 'active',
-        reason: 'topic_held',
-        isTopicHeld: true,
-        anchorMs: Number(conv.updatedAtMs || 0),
-      };
-    }
-
+  function classifyIdleInboxStatus(conv, inboxPrefs, nowMs, groupIdleAtMs = 0) {
     const id = conv.id;
     const updatedAtMs = Number(conv.updatedAtMs || 0);
     const userInputAtMs = Number(conv.userInputAtMs || 0);
@@ -1280,7 +1284,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       };
     }
 
-    const idleSinceMs = Math.max(updatedAtMs, Number(groupCtx?.groupIdleAtMs || 0));
+    const idleSinceMs = Math.max(updatedAtMs, Number(groupIdleAtMs || 0));
     if (enabledAtMs > 0 && idleSinceMs >= enabledAtMs - EPS_MS) {
       if (nowMs - idleSinceMs <= retireWindowMs) {
         return {
@@ -1302,6 +1306,31 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       anchorMs: updatedAtMs,
       reason: 'historical',
     };
+  }
+
+  function classifyInboxConversation(conv, inboxPrefs, nowMs = Date.now(), groupCtx = null) {
+    if (!conv || !inboxPrefs || inboxPrefs.enabled === false || conv.isArchived) {
+      return { bucket: 'idle', reason: 'disabled', anchorMs: Number(conv?.updatedAtMs || 0) };
+    }
+    if (getStatusGroup(conv) !== 'idle') {
+      return { bucket: 'active', reason: 'active', anchorMs: Number(conv.updatedAtMs || 0) };
+    }
+    if (groupCtx?.heldDone) {
+      // boundary: a finished member of a still-running Topic group stays in the group instead of moving to Inbox,
+      // while preserving its own settle/follow-up/retire triage so read-but-unsettled members stay visible until settled.
+      const heldTriage = classifyIdleInboxStatus(conv, inboxPrefs, nowMs, 0);
+      return {
+        bucket: 'active',
+        reason: 'topic_held',
+        isTopicHeld: true,
+        heldBucket: heldTriage.bucket,
+        isFollowUp: Boolean(heldTriage.isFollowUp),
+        isSettled: Boolean(heldTriage.isSettled),
+        isManualUnread: Boolean(heldTriage.isManualUnread),
+        anchorMs: Number(conv.updatedAtMs || 0),
+      };
+    }
+    return classifyIdleInboxStatus(conv, inboxPrefs, nowMs, groupCtx?.groupIdleAtMs || 0);
   }
 
   function inboxEntryRank(entry) {
@@ -1398,24 +1427,21 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         return;
       }
 
-      let latestItemId = cluster.items[0].id;
-      let latestTs = getSortTimestampMs(cluster.items[0], sortBy);
-      for (let i = 1; i < cluster.items.length; i += 1) {
-        const ts = getSortTimestampMs(cluster.items[i], sortBy);
-        if (ts > latestTs) {
-          latestTs = ts;
-          latestItemId = cluster.items[i].id;
-        }
-      }
-
       const visibleNow = [];
       const foldedRead = [];
+      let pendingReadShown = 0;
       for (const it of cluster.items) {
         const cls = entryById.get(it.id)?.cls;
         const isUnreadItem = Boolean(it.isUnread || it.markedAsUnread || cls?.isManualUnread);
         const isPinnedOrActive = Boolean(cls?.isFollowUp) || Boolean(opts.activeChatId && it.id === opts.activeChatId);
-        if (it.id === latestItemId || isUnreadItem || isPinnedOrActive) visibleNow.push(it);
-        else foldedRead.push(it);
+        if (isUnreadItem || isPinnedOrActive) {
+          visibleNow.push(it);
+        } else if (pendingReadShown < TOPIC_PENDING_READ_LIMIT) {
+          visibleNow.push(it);
+          pendingReadShown += 1;
+        } else {
+          foldedRead.push(it);
+        }
       }
 
       let foldExpanded = Boolean(expandedGroups && expandedGroups.has(gPathKey));
@@ -1436,8 +1462,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         headerItem._agyFoldCount = foldedRead.length;
         headerItem._agyFoldExpanded = foldExpanded;
         headerItem._agyFoldLabel = (foldExpanded
-          ? (t.collapseInboxRead || '收起已读')
-          : (t.expandInboxRead || '+{n} 条已读')
+          ? (t.collapseInboxRead || '收起已归档')
+          : (t.expandInboxRead || '+{n} 条已归档')
         ).replace('{n}', String(foldedRead.length));
       }
     };
@@ -1519,7 +1545,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     const visibleReadKeys = capExpanded ? orderedReadKeys : orderedReadKeys.slice(0, INBOX_READ_TOPICS_LIMIT);
     for (const reqKey of visibleReadKeys) {
-      pushCluster(reqKey, true);
+      pushCluster(reqKey, false);
     }
     if (hasCappedTail) {
       const t = opts.t || {};
@@ -2154,10 +2180,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       envCloud: 'Remote',
       standalone: 'Standalone',
       showMore: 'Show more',
-      expandReadIdle: '+{n} 条已读',
-      collapseReadIdle: '收起已读',
-      expandInboxRead: '+{n} 条已读',
-      collapseInboxRead: '收起已读',
+      expandReadIdle: '+{n} 条已归档',
+      collapseReadIdle: '收起已归档',
+      expandInboxRead: '+{n} 条已归档',
+      collapseInboxRead: '收起已归档',
       expandInboxReadTopics: '+{n} 个已读话题',
       collapseInboxReadTopics: '收起其余话题',
       inboxCompactExpand: '▸ 展开其余 {n} 条',
@@ -2226,12 +2252,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       _revealMatchFn: opts._revealMatchFn,
       _revealOut: opts._revealOut,
     };
-    let pinnedItems = [];
+    let pinnedClusters = [];
     let sectionConvs = scoped;
     const pinnedKeys = sharedOpts.pinnedTopics.filter(Boolean);
     if (pinnedKeys.length > 0 && stickyTopics && !isPureTopicsView) {
       const pinnedSet = new Set(pinnedKeys.map(String));
-      const pinnedClusters = orderByPinnedTopics(
+      pinnedClusters = orderByPinnedTopics(
         stickyClusters.filter(c => pinnedSet.has(String(c.reqKey))),
         pinnedSet,
       );
@@ -2241,26 +2267,35 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           for (const it of cluster.items) pinnedIds.add(it.id);
         }
         sectionConvs = scoped.filter(c => !pinnedIds.has(c.id));
-        pinnedItems = buildPinnedTopicsItems(pinnedClusters, sharedOpts);
       }
     }
     if (!inboxPrefs) {
+      const pinnedItems = pinnedClusters.length > 0 ? buildPinnedTopicsItems(pinnedClusters, sharedOpts) : [];
       return [...pinnedItems, ...emitGenericDims(sectionConvs, dimList, '', 0, sharedOpts)];
     }
 
     const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
     const { inboxEntries, remainingConvs, metaById } = partitionInboxBuckets(sectionConvs, inboxPrefs, nowMs, groupCtxById);
+    for (const cluster of pinnedClusters) {
+      for (const c of cluster.items) {
+        if (!metaById.has(c.id)) {
+          metaById.set(c.id, classifyInboxConversation(c, inboxPrefs, nowMs, groupCtxById.get(c.id) || null));
+        }
+      }
+    }
     if (opts.outMetaById instanceof Map) {
       for (const [k, v] of metaById.entries()) opts.outMetaById.set(k, v);
     }
 
-    const inboxItems = buildInboxSectionItems(inboxEntries, sharedOpts);
+    const optsWithMeta = { ...sharedOpts, inboxMetaById: metaById };
+    const pinnedItems = pinnedClusters.length > 0 ? buildPinnedTopicsItems(pinnedClusters, optsWithMeta) : [];
+    const inboxItems = buildInboxSectionItems(inboxEntries, optsWithMeta);
 
     if (dimList[0] === 'status') {
       return [
         ...pinnedItems,
         ...emitGenericDims(remainingConvs, dimList, '', 0, {
-          ...sharedOpts,
+          ...optsWithMeta,
           _inboxItemsBeforeIdle: inboxItems,
         }),
       ];
@@ -2269,7 +2304,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return [
       ...pinnedItems,
       ...inboxItems,
-      ...emitGenericDims(remainingConvs, dimList, '', 0, sharedOpts),
+      ...emitGenericDims(remainingConvs, dimList, '', 0, optsWithMeta),
     ];
   }
 
@@ -2704,6 +2739,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       planTopicUngroup,
       readLiveE3cState,
       computeLiveUnread,
+      isTopicMemberPending,
       buildInboxSettlePlan,
       getStatusGroup,
       nativeStatusGroupFromGroupId,
@@ -2797,8 +2833,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       envLocal: raw.envLocal || 'This Computer',
       envCloud: raw.envCloud || 'Remote',
       showMore: raw.showMore || 'Show more',
-      expandReadIdle: raw.expandReadIdle || '+{n} 条已读',
-      collapseReadIdle: raw.collapseReadIdle || '收起已读',
+      expandReadIdle: raw.expandReadIdle || '+{n} 条已归档',
+      collapseReadIdle: raw.collapseReadIdle || '收起已归档',
       revealLabel: raw.revealLabel || '定位',
       viewInbox: raw.viewInbox || '收件箱',
       viewTopics: raw.viewTopics || '话题',
@@ -2815,8 +2851,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       inboxCompactToggle: raw.inboxCompactToggle || '精简模式：仅保留最新 1 条',
       inboxCompactExpand: raw.inboxCompactExpand || '▸ 展开其余 {n} 条',
       inboxCompactCollapse: raw.inboxCompactCollapse || '▾ 收起，仅保留最新 1 条',
-      expandInboxRead: raw.expandInboxRead || '+{n} 条已读',
-      collapseInboxRead: raw.collapseInboxRead || '收起已读',
+      expandInboxRead: raw.expandInboxRead || '+{n} 条已归档',
+      collapseInboxRead: raw.collapseInboxRead || '收起已归档',
       expandInboxReadTopics: raw.expandInboxReadTopics || '+{n} 个已读话题',
       collapseInboxReadTopics: raw.collapseInboxReadTopics || '收起其余话题',
       settleAllInbox: raw.settleAllInbox || '一键全部完成（清空收件箱，保留📌待续）',
@@ -3947,7 +3983,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         override: conversationTopicOverride(c.id),
         isUnread: Boolean(c.isUnread || c.markedAsUnread),
         followUp: Boolean(meta?.isFollowUp),
-        inInbox: meta?.bucket === 'inbox',
+        inInbox: meta?.bucket === 'inbox' || meta?.heldBucket === 'inbox',
       });
     }
     return out;
@@ -4363,7 +4399,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       const existingBadge = row.querySelector('.agy-inbox-badge');
       const existingPill = row.querySelector('.agy-topic-pill');
 
-      if (!meta || meta.bucket === 'active') {
+      const effectiveBucket = meta?.isTopicHeld ? meta.heldBucket : meta?.bucket;
+      if (!meta || !effectiveBucket || effectiveBucket === 'active') {
         existingCtrl?.remove();
         existingBadge?.remove();
         if (!topicLabel) {
@@ -4378,13 +4415,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         continue;
       }
 
-      const desiredSig = `${meta.bucket}|${meta.isFollowUp ? 1 : 0}|${state.prefs.language}`;
+      const desiredSig = `${effectiveBucket}|${meta.isFollowUp ? 1 : 0}|${state.prefs.language}`;
       if (actions) {
         if (!existingCtrl || existingCtrl.getAttribute('data-agy-sig') !== desiredSig) {
           existingCtrl?.remove();
           const wrap = el('span', 'agy-inbox-controls');
           wrap.setAttribute('data-agy-sig', desiredSig);
-          if (meta.bucket === 'inbox') {
+          if (effectiveBucket === 'inbox') {
             wrap.appendChild(makeHoverBtn({
               iconPath: ICON_PATHS.push_pin,
               title: meta.isFollowUp ? t.actionUnfollowUp : t.actionFollowUp,
@@ -4413,7 +4450,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       let badgeKind = '';
       let badgeText = '';
       let badgeTitle = '';
-      if (meta.bucket === 'inbox' && meta.isFollowUp) {
+      if (effectiveBucket === 'inbox' && meta.isFollowUp) {
         badgeKind = 'followup';
         badgeText = '📌';
         badgeTitle = t.actionFollowUp;

@@ -103,23 +103,19 @@ test('Moving conversations between topics recomputes stickiness instead of trust
   assert.equal(betaHeader.id.includes('status:in_progress'), true);
   assert.equal(layout.find(x => x.id === 'header-inbox').count, 1);
 
-  // the stranded member is no longer a flat Inbox row: because it is all-read it sits behind a
-  // collapsed read-topic header by default, and expanding that topic places it as ::pos=only
+  // the stranded member is no longer a flat Inbox row: because it is unsettled inside Inbox it
+  // stays expanded under its topic header as ::pos=only until settled or auto-retired
   const strandedGroup = layout.find(x => x.id === 'header-agy-req:inbox/req:TOPIC:alpha');
   assert.equal(strandedGroup._agyKind, 'req-header');
   assert.equal(strandedGroup._agyDepth, 1);
   assert.equal(strandedGroup._agyTopicKey, 'TOPIC:alpha');
-  assert.equal(strandedGroup._agyToggleKey, 'exp:inbox/req:TOPIC:alpha');
-  assert.equal(strandedGroup.isCollapsed, true);
+  assert.equal(strandedGroup._agyToggleKey, 'col:inbox/req:TOPIC:alpha');
+  assert.equal(strandedGroup.isCollapsed, false);
   assert.equal(strandedGroup.count, 1);
   assert.equal(layout.filter(x => x.id === 'header-agy-req:inbox/req:TOPIC:alpha').length, 1, 'a grouped inbox topic header must be emitted exactly once');
   assert.equal(layout.some(x => x.type === 'row' && x.cascadeId === 'r-done' && x.groupId === 'inbox'), false);
 
-  const expandedLayout = buildVirtualItemsForDims(rows, ['status', 'topic'], {
-    inbox, nowMs: now, topicOverrides: { ...base, 'r-run': topic('beta', 'Beta') }, groupIdleAtMs: seeded,
-    collapsedKeys: ['exp:inbox/req:TOPIC:alpha'],
-  });
-  const stranded = expandedLayout.find(x => x.type === 'row' && x.cascadeId === 'r-done');
+  const stranded = layout.find(x => x.type === 'row' && x.cascadeId === 'r-done');
   assert.equal(stranded.groupId, 'agy-nested-d1:inbox/req:TOPIC:alpha::pos=only');
   assert.equal(stranded.isIndented, true);
   assert.equal(layout.some(x => x.type === 'row' && x.cascadeId === 'b-old' && x.groupId === 'status-idle'), false);

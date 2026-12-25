@@ -538,10 +538,7 @@ test('resolveRevealPlan expands collapsed ancestors, Inbox, Plan A read-idle fol
     nowMs: now,
   });
   assert.equal(plan3.found, true);
-  assert.deepEqual(plan3.toggleOps, [
-    { toggleKey: 'col:inbox', action: 'delete' },
-    { toggleKey: 'exp:inbox/req:ISSUE:Q94', action: 'add' },
-  ]);
+  assert.deepEqual(plan3.toggleOps, [{ toggleKey: 'col:inbox', action: 'delete' }]);
   assert.equal(plan3.items[plan3.virtualIndex].cascadeId, 'snoozed-1');
 
   // 4) Paginated cluster #48 in Requirement-only view
@@ -1093,7 +1090,16 @@ test('Topic group stickiness holds finished members, moves all-idle groups atomi
   assert.deepEqual(running.heldDoneIds, ['r-done']);
   assert.equal(classifyInboxConversation(byId('r-done'), inbox, now, null).bucket, 'inbox');
   const held = classifyInboxConversation(byId('r-done'), inbox, now, { heldDone: true });
-  assert.deepEqual(held, { bucket: 'active', reason: 'topic_held', isTopicHeld: true, anchorMs: now - 2 * hr });
+  assert.deepEqual(held, {
+    bucket: 'active',
+    reason: 'topic_held',
+    isTopicHeld: true,
+    heldBucket: 'inbox',
+    isFollowUp: false,
+    isSettled: false,
+    isManualUnread: false,
+    anchorMs: now - 2 * hr,
+  });
   assert.equal(partitionInboxBuckets([byId('r-done')], inbox, now, new Map([['r-done', { heldDone: true }]])).inboxEntries.length, 0);
 
   const emptyAnchors = {};

@@ -157,7 +157,8 @@ test('buildInboxSectionItems groups only when asked, and the default is the flat
     [
       '{"_agyDepth":0,"_agyIconName":"inbox","_agyInboxKind":"inbox","_agyKind":"top-header","_agySettleableIds":["i-read"],"_agyToggleKey":"col:inbox","_agyUnread":0,"_agyUnreadIds":[],"count":2,"id":"header-inbox","isCollapsed":false,"label":"Inbox","type":"header"}',
       '{"cascadeId":"i-follow","groupId":"inbox","id":"i-follow","isIndented":true,"type":"row"}',
-      '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700018000000,"_agyRunning":0,"_agyToggleKey":"exp:inbox/req:TOPIC:beta","_agyTopicKey":"TOPIC:beta","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:inbox/req:TOPIC:beta","isCollapsed":true,"label":"BETA","type":"header"}',
+      '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700018000000,"_agyRunning":0,"_agyToggleKey":"col:inbox/req:TOPIC:beta","_agyTopicKey":"TOPIC:beta","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:inbox/req:TOPIC:beta","isCollapsed":false,"label":"BETA","type":"header"}',
+      '{"cascadeId":"i-read","groupId":"agy-nested-d1:inbox/req:TOPIC:beta::pos=only","id":"i-read","isIndented":true,"type":"row"}',
     ],
   );
 });
@@ -181,12 +182,11 @@ test('Inbox topic groups nest one level, keep standalone rows flat, and never cr
   assert.equal(beta._agyKind, 'req-header');
   assert.equal(beta._agyDepth, 1, 'an inbox topic header has to sit one level below the Inbox header');
   assert.equal(beta._agyTopicKey, 'TOPIC:beta');
-  assert.equal(beta._agyToggleKey, 'exp:inbox/req:TOPIC:beta');
-  assert.equal(beta.isCollapsed, true, 'an all-read inbox topic defaults to collapsed to a single line');
+  assert.equal(beta._agyToggleKey, 'col:inbox/req:TOPIC:beta');
+  assert.equal(beta.isCollapsed, false, 'an unsettled inbox topic stays expanded until settled');
   assert.equal(beta.count, 1);
 
-  const opened = layout(['status', 'topic'], TOPIC_OVERRIDES, ['exp:inbox/req:TOPIC:beta']);
-  const readRow = opened.find(x => x.cascadeId === 'i-read');
+  const readRow = inboxBlock.find(x => x.cascadeId === 'i-read');
   assert.equal(readRow.groupId, 'agy-nested-d1:inbox/req:TOPIC:beta::pos=only');
 
   // the legacy alias behaves like Topic, so the same nesting has to appear for ['status','requirement']
