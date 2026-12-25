@@ -21,6 +21,7 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   inboxFollowUp: Object.freeze({}),
   explicitTopicsOnly: true,
   topicOverrides: Object.freeze({}),
+  pinnedTopics: [],
   groupIdleAtMs: Object.freeze({}),
 });
 
@@ -127,6 +128,20 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     }
   }
 
+  let pinnedTopics = Array.isArray(base.pinnedTopics) ? [...base.pinnedTopics] : [];
+  if (Array.isArray(raw.pinnedTopics)) {
+    const seen = new Set();
+    pinnedTopics = [];
+    for (const item of raw.pinnedTopics) {
+      const key = typeof item === 'string' ? item.trim() : '';
+      if (key && key.length <= 160 && !seen.has(key)) {
+        seen.add(key);
+        pinnedTopics.push(key);
+        if (pinnedTopics.length >= 200) break;
+      }
+    }
+  }
+
   const rawSettled = 'inboxSettled' in raw ? raw.inboxSettled : base.inboxSettled;
   const inboxSettled = sanitizeIdMap(rawSettled, parseSettledEntry, v => v.atMs, 1000);
 
@@ -163,6 +178,7 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     inboxFollowUp,
     explicitTopicsOnly,
     topicOverrides,
+    pinnedTopics,
     groupIdleAtMs,
   };
 }
