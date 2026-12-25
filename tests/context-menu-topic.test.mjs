@@ -102,7 +102,21 @@ test('Moving conversations between topics recomputes stickiness instead of trust
   assert.equal(betaHeader._agyHeldDone, 2);
   assert.equal(betaHeader.id.includes('status:in_progress'), true);
   assert.equal(layout.find(x => x.id === 'header-inbox').count, 1);
-  assert.equal(layout.some(x => x.type === 'row' && x.cascadeId === 'r-done' && x.groupId === 'inbox'), true);
+
+  // the stranded member is no longer a flat Inbox row: it sits in a nested topic group one level down
+  const stranded = layout.find(x => x.type === 'row' && x.cascadeId === 'r-done');
+  assert.equal(stranded.groupId, 'agy-nested-d1:inbox/req:TOPIC:alpha');
+  assert.equal(stranded.isIndented, true);
+  assert.equal(layout.some(x => x.type === 'row' && x.cascadeId === 'r-done' && x.groupId === 'inbox'), false);
+
+  const strandedGroup = layout.find(x => x.id === 'header-agy-req:inbox/req:TOPIC:alpha');
+  assert.equal(strandedGroup._agyKind, 'req-header');
+  assert.equal(strandedGroup._agyDepth, 1);
+  assert.equal(strandedGroup._agyTopicKey, 'TOPIC:alpha');
+  assert.equal(strandedGroup._agyToggleKey, 'col:inbox/req:TOPIC:alpha');
+  assert.equal(strandedGroup.isCollapsed, false);
+  assert.equal(strandedGroup.count, 1);
+  assert.equal(layout.filter(x => x.id === 'header-agy-req:inbox/req:TOPIC:alpha').length, 1, 'a grouped inbox topic header must be emitted exactly once');
   assert.equal(layout.some(x => x.type === 'row' && x.cascadeId === 'b-old' && x.groupId === 'status-idle'), false);
 
   // 5) removing a conversation from its topic makes it standalone, and it is never held

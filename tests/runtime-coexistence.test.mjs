@@ -801,6 +801,8 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
       remove() {},
     });
     const renderedCalls = [];
+    const docListenerBinds = [];
+    const docListenerUnbinds = [];
     const origListFn = props => { renderedCalls.push(props); return { rendered: true, props }; };
     const listFiber = {
       type: origListFn,
@@ -838,6 +840,8 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
       },
       querySelectorAll: () => [],
       dispatchEvent() {},
+      addEventListener: (type, fn, capture) => docListenerBinds.push({ type, fn, capture }),
+      removeEventListener: (type, fn, capture) => docListenerUnbinds.push({ type, fn, capture }),
     };
     const fakeWin = {
       location: { pathname: '/c/r-1' },
@@ -919,6 +923,14 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
 
     fakeWin.__agyProjectSidebarDispose?.();
     assert.equal(listFiber.type, origListFn);
+
+    // the topic-naming pointerdown guard is bound on the capture phase, so dispose has to unbind it
+    // with capture=true as well, or the listener leaks and every later pointerdown runs it again
+    assert.equal(docListenerUnbinds.length, 2, 'each dispose must unbind the naming guard exactly once');
+    for (const unbind of docListenerUnbinds) {
+      assert.deepEqual([unbind.type, typeof unbind.fn, unbind.capture], ['pointerdown', 'function', true]);
+    }
+    assert.deepEqual(docListenerBinds, [], 'this case never enters topic naming, so the guard must never be armed');
   } finally {
     globalThis.window?.__agyProjectSidebarDispose?.();
     globalThis.window = origWindow;
