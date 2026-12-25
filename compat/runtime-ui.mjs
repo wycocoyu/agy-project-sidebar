@@ -607,7 +607,7 @@ export class RuntimeUi {
         try {
           relaunch = await this.maybeRelaunchHost(reason, hint);
         } catch (relaunchError) {
-          relaunch = { scheduled: false, reason: `spawn-failed: ${relaunchError.message}` };
+          relaunch = { scheduled: false, reason: 'spawn-failed', detail: relaunchError?.message || String(relaunchError) };
         }
         try { await this.onMissingDebugPort?.({ reason, hint, relaunch }); } catch { /* relaunch reporting must not stop collection */ }
       }

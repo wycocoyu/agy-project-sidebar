@@ -1287,3 +1287,69 @@ test('RuntimeUi spawns a debug relaunch only when autoRelaunchDebug is on, then 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('RuntimeUi reports a failed relaunch as spawn-failed with the cause kept in detail', async () => {
+  const base = 1_800_000_000_000;
+  const root = mkdtempSync(join(tmpdir(), 'agy-ps-spawn-failed-'));
+  const build = (dataDir, spawnImpl) => {
+    const reports = [];
+    const ui = new RuntimeUi({
+      snapshot: async () => ({ projects: [], conversations: [] }),
+      preferences: { get: async () => ({}) },
+      source: '',
+      profile: dataDir,
+      dataDir,
+      settingsFile: join(dataDir, 'settings.json'),
+      manageScript: '/tmp/agy-ps-manage.py',
+      autoRelaunch: true,
+      discover: async () => { throw new DebugPortError('missing-debug-port', 'DevToolsActivePort is absent'); },
+      spawnImpl,
+      nowFn: () => base,
+      onMissingDebugPort: payload => { reports.push(payload); },
+    });
+    return { ui, reports };
+  };
+
+  try {
+    // the spawn itself throws: maybeRelaunchHost returns the machine-readable token plus the cause
+    const spawnDir = mkdtempSync(join(root, 'spawn-'));
+    const eager = build(spawnDir, () => { throw new Error('spawn-eager-boom'); });
+    await eager.ui.tick();
+    assert.equal(eager.reports.length, 1);
+    assert.equal(eager.reports[0].reason, 'missing-debug-port');
+    assert.equal(eager.reports[0].relaunch.scheduled, false);
+    assert.equal(eager.reports[0].relaunch.reason, 'spawn-failed');
+    assert.equal(eager.reports[0].relaunch.detail, 'spawn-eager-boom');
+    assert.equal(eager.ui.health.relaunch, 'spawn-failed');
+    assert.equal(existsSync(join(spawnDir, 'debug-relaunch-guard.json')), false, 'a failed spawn must not spend the cooldown budget');
+
+    // maybeRelaunchHost itself blows up: tick() must not smear the message into the reason token
+    const throwDir = mkdtempSync(join(root, 'throw-'));
+    const inside = build(throwDir, () => { throw new Error('unused'); });
+    inside.ui.maybeRelaunchHost = async () => { throw new Error('relaunch-inside-boom'); };
+    await inside.ui.tick();
+    assert.equal(inside.reports.length, 1);
+    assert.equal(inside.reports[0].relaunch.scheduled, false);
+    assert.equal(inside.reports[0].relaunch.reason, 'spawn-failed');
+    assert.equal(inside.reports[0].relaunch.detail, 'relaunch-inside-boom');
+    assert.equal(inside.ui.health.relaunch, 'spawn-failed');
+    assert.equal(existsSync(join(throwDir, 'debug-relaunch-guard.json')), false);
+    assert.equal(JSON.parse(readFileSync(join(throwDir, 'integration-state.json'), 'utf8')).relaunch, 'spawn-failed');
+
+    // both relaunch failure paths now answer with the same shape
+    assert.deepEqual(
+      { scheduled: inside.reports[0].relaunch.scheduled, reason: inside.reports[0].relaunch.reason },
+      { scheduled: eager.reports[0].relaunch.scheduled, reason: eager.reports[0].relaunch.reason });
+
+    // a non-Error throw still reports a readable cause instead of crashing the tick
+    const nullishDir = mkdtempSync(join(root, 'nullish-'));
+    const nullish = build(nullishDir, () => { throw new Error('unused'); });
+    nullish.ui.maybeRelaunchHost = async () => { throw 'relaunch-threw-a-string'; };
+    await nullish.ui.tick();
+    assert.equal(nullish.reports[0].relaunch.reason, 'spawn-failed');
+    assert.equal(nullish.reports[0].relaunch.detail, 'relaunch-threw-a-string');
+    assert.equal(nullish.ui.health.relaunch, 'spawn-failed');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
