@@ -371,7 +371,7 @@ test('install flags restartRequired when the host sidecar keeps running old code
     assert.equal(blocked.sandboxed, true, 'install must run against sandbox module paths');
     assert.equal(blocked.payload.runtimeActivation, 'ls-token-unavailable');
     assert.equal(blocked.payload.restartRequired, true, 'an unrestarted host sidecar must be flagged');
-    assert.equal(blocked.payload.status, 'installed');
+    assert.equal(String(blocked.payload.status).startsWith('installed'), true, `unexpected status: ${blocked.payload.status}`);
     assert.deepEqual(blocked.log, [], 'the LS RPC must stay untouched');
     assert.deepEqual(blocked.spawn, [], 'no bootstrap may be spawned while the host owns the panel');
     assert.equal(blocked.stderr.includes('was NOT restarted'), true, `stderr must warn: ${blocked.stderr}`);

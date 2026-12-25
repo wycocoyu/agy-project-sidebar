@@ -320,7 +320,7 @@ def cmd_install(with_launcher: bool = False, popen_fn=subprocess.Popen, discover
     if mode in RESTART_REQUIRED_MODES:
         print(
             f'warning: the already-running host sidecar was NOT restarted (runtimeActivation={mode}); '
-            f'the new plugin code is on disk but inactive until Antigravity is restarted yourself.',
+            f'the new plugin code is on disk but inactive until Antigravity is restarted.',
             file=sys.stderr,
         )
     if not provenance['verified']:
