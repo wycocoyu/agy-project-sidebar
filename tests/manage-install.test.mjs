@@ -189,6 +189,12 @@ def prepare_self_install():
     manage.SOURCE = manage.PLUGIN_DIR
 
 
+def prepare_entry_symlinks():
+    manage.PLUGIN_DIR.mkdir(parents=True, exist_ok=True)
+    (manage.PLUGIN_DIR / 'plugin.json').symlink_to(manage.SOURCE / 'plugin.json')
+    (manage.PLUGIN_DIR / 'skills').symlink_to(manage.SOURCE / 'skills')
+
+
 CASES = {
     'signatures': lambda: {
         'install_discover_default': inspect.signature(manage.cmd_install).parameters['discover_ls_fn'].default is None,
@@ -230,6 +236,7 @@ CASES = {
                                       Ls(['SIDECAR_STATUS_RUNNING', 'SIDECAR_STATUS_RUNNING']), inject=False),
     },
     'self_install': lambda: run_cmd_install('self-install', 2, lambda: (LS_PORT, ''), prepare_self_install),
+    'install_entry_symlinks': lambda: run_cmd_install('install-symlink', None, lambda: (None, None), prepare_entry_symlinks),
     'install_restart_required': lambda: run_cmd_install('install-token', 2, lambda: (LS_PORT, '')),
     'install_ls_unavailable': lambda: run_cmd_install('install-nols', 2, lambda: (None, None)),
     'install_normal': lambda: run_cmd_install('install-normal', None, lambda: (None, None)),
@@ -336,6 +343,21 @@ test('install refuses to copy the plugin onto itself before touching anything', 
     assert.deepEqual(self.log, [], 'a refused install must never talk to the language server');
     assert.deepEqual(self.spawn, [], 'a refused install must never spawn a sidecar');
     assert.equal(self.sandboxed, true, 'the driver must run against sandbox module paths');
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('install still skips destination entries that symlink back into the checkout', () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'agy-ps-link-'));
+  try {
+    const linked = invoke('install_entry_symlinks', sandbox);
+    assert.equal(linked.error, null, `a symlinked destination entry raised: ${linked.error}`);
+    assert.deepEqual(linked.payload.copiedItems, ['assets', 'compat', 'sidecars', 'manage.py'], 'a destination entry that resolves back to the source must be skipped instead of crashing shutil');
+    assert.equal('selfCopySkipped' in linked.payload, false, 'the payload must not carry a field nobody consumes');
+    assert.equal(linked.payload.copied, 4, 'the remaining entries must still install');
+    assert.equal(linked.payload.restartRequired, false);
+    assert.equal(linked.sandboxed, true, 'install must run against sandbox module paths');
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }

@@ -291,12 +291,11 @@ def cmd_install(with_launcher: bool = False, popen_fn=subprocess.Popen, discover
     verify_destination_safe()
     PLUGIN_DIR.mkdir(parents=True, exist_ok=True)
     copied = []
-    skipped_self = []
     for name in RUNTIME_ITEMS:
         src = SOURCE / name
         dst = PLUGIN_DIR / name
         if src.resolve() == dst.resolve():
-            skipped_self.append(name)
+            # a destination entry that resolves back into the checkout makes shutil raise SameFileError
             continue
         if src.is_dir():
             shutil.copytree(src, dst, dirs_exist_ok=True, ignore=IGNORE)
@@ -312,7 +311,6 @@ def cmd_install(with_launcher: bool = False, popen_fn=subprocess.Popen, discover
         'source': provenance,
         'copied': len(copied),
         'copiedItems': copied,
-        'selfCopySkipped': skipped_self,
         'runtimeActivation': mode,
         'restartRequired': mode in RESTART_REQUIRED_MODES,
         'launcher': launcher,

@@ -256,8 +256,17 @@ python3 ./manage.py uninstall
   history; `source.reason` is `not-a-git-checkout` or `missing-origin-main`, and a matching
   warning line goes to stderr
 
-- `copied: 0` with a full `selfCopySkipped` list — you ran the installed copy of the script
-  against itself, so nothing changed; run `manage.py` from your clone instead
+- `runtimeActivation` — how the panel actually picked up this build: `bootstrap-started`,
+  `host-sidecar-restarted`, `host-sidecar-hot` or `host-sidecar`
+
+- `restartRequired: true` — the files are on disk but the running host sidecar was **not** restarted,
+  so the sidebar keeps executing the previous code. `runtimeActivation` names the reason
+  (`ls-token-unavailable`, `ls-unavailable`, `host-sidecar-restart-failed`) and stderr repeats it.
+  Quit and reopen Antigravity to activate the new build
+
+- `copied: 0` no longer describes a harmless self-install. Running `install` from the installed copy
+  raises `RuntimeError` before anything is copied, prints no JSON and exits with code 1, so run
+  `manage.py` from your clone instead
 
 ### Relaunching the host
 

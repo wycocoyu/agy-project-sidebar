@@ -208,7 +208,15 @@ python3 ./manage.py uninstall
 - `status: installed-unverified-source`：这份检出无法与已发布历史比对，`source.reason` 会是
   `not-a-git-checkout` 或 `missing-origin-main`，同时 stderr 多一行告警
 
-- `copied: 0` 且 `selfCopySkipped` 列满：你拿安装副本那份脚本装它自己，什么都没拷，改回仓内目录重跑
+- `runtimeActivation`：这次面板实际是怎么拿到新代码的——`bootstrap-started`、`host-sidecar-restarted`、
+  `host-sidecar-hot` 或 `host-sidecar`
+
+- `restartRequired: true`：文件已落盘，但正在跑的第 2 层侧车没有重启，侧边栏仍执行旧代码。原因看
+  `runtimeActivation` 的取值（`ls-token-unavailable`、`ls-unavailable`、`host-sidecar-restart-failed`），
+  stderr 同步一行告警，真重启 Antigravity 才会生效
+
+- `copied: 0` 不再是一次无害的自装：拿安装副本那份脚本装它自己会在拷贝前抛 `RuntimeError`，不打 JSON，
+  退出码 1，请回仓库检出目录重跑
 
 ### 关于重启宿主
 
