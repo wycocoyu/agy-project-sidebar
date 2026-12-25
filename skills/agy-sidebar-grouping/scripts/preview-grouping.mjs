@@ -6,8 +6,9 @@
  * Uses Sidecar topicOverrides in preferences.json without mutating AGY
  * SQLite, .pbtxt, or last_modified_time (never calls agy-rename).
  */
+import { existsSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { platformPaths } from '../../../compat/platform.mjs';
 import { parseTopicOverrideEntry, PreferencesStore } from '../../../compat/preferences.mjs';
 import { assignRequirements, buildSidebarSnapshot, SidebarCollector } from '../../../sidecars/panel/collector.mjs';
@@ -877,7 +878,12 @@ export async function main(argv = process.argv.slice(2)) {
   return exitCode;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isDirectCliInvocation() {
+  if (!process.argv[1] || !existsSync(process.argv[1])) return false;
+  return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+}
+
+if (isDirectCliInvocation()) {
   main().then(code => {
     process.exitCode = code;
   }).catch(err => {

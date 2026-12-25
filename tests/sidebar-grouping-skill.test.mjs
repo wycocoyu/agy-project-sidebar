@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   applyGrouping,
@@ -296,6 +296,12 @@ test('previewGrouping, applyGrouping, verifyGrouping, and clear write Sidecar ov
     assert.equal(dissolvedWithPin.removedIds.length, 3);
     const afterDissolve = await loadSidebarState({ dbPath, prefsPath, useLs: false });
     assert.deepEqual(afterDissolve.prefs.pinnedTopics, []);
+
+    // 6) Symlink invocation (e.g. ~/.local/bin/agy-topic) triggers CLI main()
+    const symlinkPath = join(dir, 'agy-topic-link');
+    symlinkSync(resolve('skills/agy-sidebar-grouping/scripts/preview-grouping.mjs'), symlinkPath);
+    const helpOut = execFileSync(process.execPath, [symlinkPath, '--help'], { encoding: 'utf8' });
+    assert.match(helpOut, /preview-grouping\.mjs recent/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
