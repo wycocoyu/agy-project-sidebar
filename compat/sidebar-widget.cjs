@@ -1400,7 +1400,16 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     });
 
     if (!isInboxCollapsed && inboxEntries.length > 0) {
-      const visible = sliceWithReveal(inboxEntries, 40, 'inbox:list', e => opts?._revealMatchFn?.(e.conv), opts);
+      const compactEligible = opts.inboxCompactLatest === true && inboxEntries.length > 1;
+      let compactCollapsed = compactEligible && opts.inboxCompactExpanded !== true;
+      if (compactCollapsed && opts?._revealOut && typeof opts._revealMatchFn === 'function'
+        && inboxEntries.slice(1).some(e => opts._revealMatchFn(e.conv))) {
+        // boundary: 定位目标落在被精简隐藏的条目里时本轮按展开渲染，否则 reveal 会被误判成 not-in-list
+        compactCollapsed = false;
+        opts._revealOut.inboxCompactExpand = true;
+      }
+      const bodyEntries = compactCollapsed ? inboxEntries.slice(0, 1) : inboxEntries;
+      const visible = sliceWithReveal(bodyEntries, 40, 'inbox:list', e => opts?._revealMatchFn?.(e.conv), opts);
       if (opts.groupInboxByTopic) {
         out.push(...buildInboxTopicGroupedItems(visible, opts));
       } else {
@@ -1414,13 +1423,32 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           });
         }
       }
-      if (inboxEntries.length > visible.length) {
+      if (bodyEntries.length > visible.length) {
         out.push({
           type: 'show-more',
           id: 'show-more-agy-page:inbox:list',
           groupId: 'agy-page:inbox:list',
           isIndented: false,
-          label: `${t.showMore || 'Show more'} (${inboxEntries.length - visible.length})`,
+          label: `${t.showMore || 'Show more'} (${bodyEntries.length - visible.length})`,
+          _agyIndentPx: 0,
+        });
+      }
+      if (compactCollapsed) {
+        out.push({
+          type: 'show-more',
+          id: 'show-more-agy-inbox-compact:expand',
+          groupId: 'agy-inbox-compact:expand',
+          isIndented: false,
+          label: (t.inboxCompactExpand || '▸ 展开其余 {n} 条').replace('{n}', String(inboxEntries.length - 1)),
+          _agyIndentPx: 0,
+        });
+      } else if (compactEligible) {
+        out.push({
+          type: 'show-more',
+          id: 'show-more-agy-inbox-compact:collapse',
+          groupId: 'agy-inbox-compact:collapse',
+          isIndented: false,
+          label: t.inboxCompactCollapse || '▾ 收起，仅保留最新 1 条',
           _agyIndentPx: 0,
         });
       }
@@ -1900,6 +1928,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       showMore: 'Show more',
       expandReadIdle: '▸ 展开其余 {n} 条已读空闲会话',
       collapseReadIdle: '▾ 收起 {n} 条已读空闲会话',
+      inboxCompactExpand: '▸ 展开其余 {n} 条',
+      inboxCompactCollapse: '▾ 收起，仅保留最新 1 条',
     };
     const scoped = assignRequirements(convs || [], {
       topicOverrides: opts.topicOverrides,
@@ -1956,6 +1986,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       t,
       groupInboxByTopic: dimList.includes('topic'),
       pinnedTopics: Array.isArray(opts.pinnedTopics) ? opts.pinnedTopics : [],
+      inboxCompactLatest: opts.inboxCompactLatest === true || (Boolean(inboxPrefs) && inboxPrefs.inboxCompactLatest === true),
+      inboxCompactExpanded: opts.inboxCompactExpanded === true,
       _revealMatchFn: opts._revealMatchFn,
       _revealOut: opts._revealOut,
     };
@@ -1997,7 +2029,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     });
     const virtualIndex = items.findIndex(it => it?.type === 'row' && (it.cascadeId === targetId || it.id === targetId));
     if (virtualIndex < 0) {
-      return { found: false, reason: 'not-in-list', items };
+      return { found: false, reason: 'not-in-list', inboxCompactExpand: revealOut.inboxCompactExpand === true, items };
     }
     const trail = [];
     let minDepth = Infinity;
@@ -2019,6 +2051,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       toggleOps: revealOut.toggleOps,
       limitPatches: revealOut.limitPatches,
       readIdleKeys: revealOut.readIdleKeys,
+      inboxCompactExpand: revealOut.inboxCompactExpand === true,
       items,
     };
   }
@@ -2265,6 +2298,28 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return { ok: true, count: uniqueIds.length, undo };
   }
 
+  // 以下字面量须声明在 __unitTestOnly 早退之前，否则单测冷调渲染函数会踩 TDZ
+  const ICON_PATHS = {
+    chevron: 'M517.85-480l-184-184L376-706.15L602.15-480L376-253.85L333.85-296l184-184Z',
+    folder: 'M172.31-180Q142-180 121-201t-21-51.31V-707.69Q100-738 121-759t51.31-21H391.92l80,80H787.69Q818-700 839-679t21,51.31v375.38Q860-222 839-201t-51.31,21H172.31Zm0-60H787.69q5.39,0 8.85-3.46t3.46-8.85V-627.69q0-5.39-3.46-8.85T787.69-640H447.38l-80-80H172.31q-5.39,0-8.85,3.46T160-707.69v455.38q0,5.39 3.46,8.85t8.85,3.46Z',
+    sell: 'M856-390 570-104q-12 12-27 18t-30 6q-15 0-30-6t-27-18L103-457q-11-11-17-25.5T80-513v-287q0-33 23.5-56.5T160-880h287q16 0 31 6.5t26 17.5l352 353q12 12 17.5 27t5.5 30q0 15-5.5 29.5T856-390ZM513-160l286-286-353-354H160v286l353 354ZM260-640q25 0 42.5-17.5T320-700q0-25-17.5-42.5T260-760q-25 0-42.5 17.5T200-700q0 25 17.5 42.5T260-640Z',
+    error: 'M480-280q17 0 28.5-11.5T520-320q0-17-11.5-28.5T480-360q-17 0-28.5 11.5T440-320q0 17 11.5 28.5T480-280Zm-40-160h80v-240h-80v240Zm40 360q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Zm0-80q134 0 227-93t93-227q0-134-93-227t-227-93q-134 0-227 93t-93 227q0 134 93 227t227 93Z',
+    schedule: 'M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-83 31.5-155.5t86-127Q252-817 325-848.5T480-880q83 0 155.5 31.5t127 86q54.5 54.5 86 127T880-480q0 82-31.5 155t-86 127.5q-54.5 54.5-127 86T480-80Zm0-80q134 0 227-93t93-227q0-134-93-227t-227-93q-134 0-227 93t-93 227q0 134 93 227t227 93Zm88-152 56-56-104-104v-168h-80v200l128 128Z',
+    check_circle: 'M424-296 706-578l-56-56-226 226-114-114-56 56 170 170Zm56 216q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Zm0-80q134 0 227-93t93-227q0-134-93-227t-227-93q-134 0-227 93t-93 227q0 134 93 227t227 93Z',
+    account_tree: 'M280-120q-33 0-56.5-23.5T200-200q0-23 12-41.5t32-28.5v-420q-20-10-32-28.5T200-760q0-33 23.5-56.5T280-840q33 0 56.5 23.5T360-760q0 23-12 41.5T316-690v210h244q17 0 28.5-11.5T600-520v-170q-20-10-32-28.5T556-760q0-33 23.5-56.5T636-840q33 0 56.5 23.5T716-760q0 23-12 41.5T672-690v170q0 50-35 85t-85 35H316v130q20 10 32 28.5T360-200q0 33-23.5 56.5T280-120Z',
+    computer: 'M160-160q-33 0-56.5-23.5T80-240v-480q0-33 23.5-56.5T160-800h640q33 0 56.5 23.5T880-720v480q0 33-23.5 56.5T800-160H160Zm0-80h640v-480H160v480Z',
+    cloud: 'M260-160q-91 0-155.5-63T40-377q0-78 47-139t123-78q25-92 100-149t170-57q117 0 198.5 81.5T760-520q69 8 114.5 59.5T920-340q0 75-52.5 127.5T740-160H260Zm0-80h480q42 0 71-29t29-71q0-42-29-71t-71-29h-60v-80q0-83-58.5-141.5T480-720q-83 0-141.5 58.5T280-520h-20q-58 0-99 41t-41 99q0 58 41 99t99 41Z',
+    inbox: 'M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h560q33 0 56.5 23.5T840-760v560q0 33-23.5 56.5T760-120H200Zm0-80h560v-120H640q-30 38-71.5 59T480-240q-47 0-88.5-21T320-320H200v120Zm280-120q38 0 69-22t43-58h168v-360H200v360h168q12 36 43 58t69 22ZM200-200h560-560Z',
+    check: 'M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z',
+    done_all: 'M268-240 42-466l57-56 170 170 56 56-57 56Zm226 0L268-466l56-57 170 170 368-368 56 57-424 424Zm0-226-57-56 198-198 57 56-198 198Z',
+    push_pin: 'm640-480 80 80v80H520v240l-40 40-40-40v-240H240v-80l80-80v-280h-40v-80h400v80h-40v280Zm-286 0h252l-46-46v-314H400v314l-46 46Zm126 0Z',
+    more_horiz: 'M240-400q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Zm240 0q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Zm240 0q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Z',
+  };
+
+  const TOPIC_HEADER_MENU_BTN_TESTID = 'agy-topic-header-menu-btn';
+
+  let reactElemType = Symbol.for('react.element');
+
   if (testEnv && testEnv.__unitTestOnly) {
     return {
       parseSessionTitle,
@@ -2323,6 +2378,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       getStatusGroup,
       nativeStatusGroupFromGroupId,
       resolveLiveStatusGroup,
+      toggleInboxCompactExpand,
+      makeHeaderActions,
     };
   }
 
@@ -2340,7 +2397,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const CTX_MOVE_MORE_TESTID = 'conversation-move-topic-more-menu-item';
   const MOVE_TOPIC_POPOVER_ID = 'agy-move-topic-popover';
   const TOPIC_HEADER_MENU_ID = 'agy-topic-header-menu';
-  const TOPIC_HEADER_MENU_BTN_TESTID = 'agy-topic-header-menu-btn';
   const CTX_MENU_ANCHOR_TESTIDS = ['conversation-mark-read-menu-item', 'conversation-rename-menu-item', 'conversation-archive-menu-item', 'conversation-delete-menu-item'];
   const ctxTargetState = { warned: false };
   const topicBridgeState = { warned: false };
@@ -2361,22 +2417,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   const CHECK_MASK_URI = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath fill='black' d='M382-339.38L727.54-684.92q8.92-8.92 20.88-9.12t21.27 9.12T779-663.54t-9.31 21.38l-362.38 363Q396.46-268.31 382-268.31t-25.31-10.85l-167-167q-8.92-8.92-8.81-21.19t9.42-21.58t21.38-9.31t21.38 9.31L382-339.38Z'/%3E%3C/svg%3E")`;
 
-  const ICON_PATHS = {
-    chevron: 'M517.85-480l-184-184L376-706.15L602.15-480L376-253.85L333.85-296l184-184Z',
-    folder: 'M172.31-180Q142-180 121-201t-21-51.31V-707.69Q100-738 121-759t51.31-21H391.92l80,80H787.69Q818-700 839-679t21,51.31v375.38Q860-222 839-201t-51.31,21H172.31Zm0-60H787.69q5.39,0 8.85-3.46t3.46-8.85V-627.69q0-5.39-3.46-8.85T787.69-640H447.38l-80-80H172.31q-5.39,0-8.85,3.46T160-707.69v455.38q0,5.39 3.46,8.85t8.85,3.46Z',
-    sell: 'M856-390 570-104q-12 12-27 18t-30 6q-15 0-30-6t-27-18L103-457q-11-11-17-25.5T80-513v-287q0-33 23.5-56.5T160-880h287q16 0 31 6.5t26 17.5l352 353q12 12 17.5 27t5.5 30q0 15-5.5 29.5T856-390ZM513-160l286-286-353-354H160v286l353 354ZM260-640q25 0 42.5-17.5T320-700q0-25-17.5-42.5T260-760q-25 0-42.5 17.5T200-700q0 25 17.5 42.5T260-640Z',
-    error: 'M480-280q17 0 28.5-11.5T520-320q0-17-11.5-28.5T480-360q-17 0-28.5 11.5T440-320q0 17 11.5 28.5T480-280Zm-40-160h80v-240h-80v240Zm40 360q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Zm0-80q134 0 227-93t93-227q0-134-93-227t-227-93q-134 0-227 93t-93 227q0 134 93 227t227 93Z',
-    schedule: 'M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-83 31.5-155.5t86-127Q252-817 325-848.5T480-880q83 0 155.5 31.5t127 86q54.5 54.5 86 127T880-480q0 82-31.5 155t-86 127.5q-54.5 54.5-127 86T480-80Zm0-80q134 0 227-93t93-227q0-134-93-227t-227-93q-134 0-227 93t-93 227q0 134 93 227t227 93Zm88-152 56-56-104-104v-168h-80v200l128 128Z',
-    check_circle: 'M424-296 706-578l-56-56-226 226-114-114-56 56 170 170Zm56 216q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Zm0-80q134 0 227-93t93-227q0-134-93-227t-227-93q-134 0-227 93t-93 227q0 134 93 227t227 93Z',
-    account_tree: 'M280-120q-33 0-56.5-23.5T200-200q0-23 12-41.5t32-28.5v-420q-20-10-32-28.5T200-760q0-33 23.5-56.5T280-840q33 0 56.5 23.5T360-760q0 23-12 41.5T316-690v210h244q17 0 28.5-11.5T600-520v-170q-20-10-32-28.5T556-760q0-33 23.5-56.5T636-840q33 0 56.5 23.5T716-760q0 23-12 41.5T672-690v170q0 50-35 85t-85 35H316v130q20 10 32 28.5T360-200q0 33-23.5 56.5T280-120Z',
-    computer: 'M160-160q-33 0-56.5-23.5T80-240v-480q0-33 23.5-56.5T160-800h640q33 0 56.5 23.5T880-720v480q0 33-23.5 56.5T800-160H160Zm0-80h640v-480H160v480Z',
-    cloud: 'M260-160q-91 0-155.5-63T40-377q0-78 47-139t123-78q25-92 100-149t170-57q117 0 198.5 81.5T760-520q69 8 114.5 59.5T920-340q0 75-52.5 127.5T740-160H260Zm0-80h480q42 0 71-29t29-71q0-42-29-71t-71-29h-60v-80q0-83-58.5-141.5T480-720q-83 0-141.5 58.5T280-520h-20q-58 0-99 41t-41 99q0 58 41 99t99 41Z',
-    inbox: 'M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h560q33 0 56.5 23.5T840-760v560q0 33-23.5 56.5T760-120H200Zm0-80h560v-120H640q-30 38-71.5 59T480-240q-47 0-88.5-21T320-320H200v120Zm280-120q38 0 69-22t43-58h168v-360H200v360h168q12 36 43 58t69 22ZM200-200h560-560Z',
-    check: 'M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z',
-    done_all: 'M268-240 42-466l57-56 170 170 56 56-57 56Zm226 0L268-466l56-57 170 170 368-368 56 57-424 424Zm0-226-57-56 198-198 57 56-198 198Z',
-    push_pin: 'm640-480 80 80v80H520v240l-40 40-40-40v-240H240v-80l80-80v-280h-40v-80h400v80h-40v280Zm-286 0h252l-46-46v-314H400v314l-46 46Zm126 0Z',
-    more_horiz: 'M240-400q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Zm240 0q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Zm240 0q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Z',
-  };
 
   const MENU_INBOX_TOGGLE_ID = 'agy-menu-inbox-toggle';
   const MENU_INBOX_RETIRE_ID = 'agy-menu-inbox-retire';
@@ -2444,6 +2484,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       markGroupRead: raw.markGroupRead || '本组全部标为已读',
       toastMarkedGroupRead: raw.toastMarkedGroupRead || '已将「{group}」{n} 条会话标为已读',
       markReadUnavailable: raw.markReadUnavailable || '原生已读接口暂不可用',
+      inboxCompactToggle: raw.inboxCompactToggle || '精简模式：仅保留最新 1 条',
+      inboxCompactExpand: raw.inboxCompactExpand || '▸ 展开其余 {n} 条',
+      inboxCompactCollapse: raw.inboxCompactCollapse || '▾ 收起，仅保留最新 1 条',
       settleAllInbox: raw.settleAllInbox || '一键全部完成（清空收件箱，保留📌待续）',
       toastSettledAll: raw.toastSettledAll || '已清空收件箱 {n} 条会话至 Idle',
     };
@@ -2999,11 +3042,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       topicOverrides: {},
       pinnedTopics: [],
       groupIdleAtMs: {},
+      inboxCompactLatest: false,
     },
     detectedNativeDim: 'status',
     tree: { projects: [], conversations: [], stats: { totalProjects: 0, totalConversations: 0, runningCount: 0 } },
     expandedLimits: {},
     expandedReadIdleGroups: new Set(),
+    expandedInboxCompact: false,
     localViewedMs: new Map(),
     inboxMetaById: new Map(),
     topicHeldById: new Map(),
@@ -3040,6 +3085,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       autoRetireHours: Number(prefs.inboxAutoRetireHours || 24),
       settled: prefs.inboxSettled || {},
       followUp: prefs.inboxFollowUp || {},
+      inboxCompactLatest: prefs.inboxCompactLatest === true,
     };
   }
 
@@ -4392,6 +4438,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return '';
   }
 
+  function toggleInboxCompactExpand(state, expanded = !state.expandedInboxCompact) {
+    const next = Boolean(expanded);
+    if (state.expandedInboxCompact === next) return false;
+    state.expandedInboxCompact = next;
+    return true;
+  }
+
   // boundary: 原生 row 是实时信号，SQLite 快照约 1.5s 滞后。blocked/in_progress 一律提升；
   // 原生明确 idle 时只压掉 notFullyIdle 撑起的活跃，显式 blocked（WAITING）保留。
   function resolveLiveStatusGroup(conv, nativeStatus) {
@@ -4548,7 +4601,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return merged;
   }
 
-  let reactElemType = Symbol.for('react.element');
 
   function detectReactElementType(rawItems, customHeaderRenderer) {
     for (const it of rawItems || []) {
@@ -4594,8 +4646,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     );
   }
 
-  function makeHeaderActions(item, bgCls) {
-    const t = getI18n(state.prefs.language);
+  function makeHeaderActions(item, bgCls, deps = null) {
+    const t = deps?.t || getI18n(state.prefs.language);
+    const prefs = deps?.prefs || state.prefs;
     const buttons = [];
     const unreadIds = Array.isArray(item?._agyUnreadIds) ? item._agyUnreadIds : [];
     if (unreadIds.length) {
@@ -4645,6 +4698,32 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         svgReactIcon(ICON_PATHS.check, 14),
       ));
     }
+    if (item?._agyInboxKind === 'inbox' && (Number(item?.count) > 1 || prefs.inboxCompactLatest === true)) {
+      buttons.push(h(
+        'button',
+        {
+          key: 'inbox-compact-toggle',
+          type: 'button',
+          'data-testid': 'agy-inbox-compact-toggle',
+          'data-agy-group-id': item.id,
+          'data-agy-active': prefs.inboxCompactLatest === true ? '1' : '0',
+          title: t.inboxCompactToggle,
+          'aria-label': t.inboxCompactToggle,
+          onPointerDown: ev => ev.stopPropagation(),
+          onMouseDown: ev => ev.stopPropagation(),
+          onClick: ev => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            toggleInboxCompactExpand(state, false);
+            void updatePrefs({ inboxCompactLatest: !(state.prefs.inboxCompactLatest === true) });
+            requestReactRefresh();
+          },
+          className: `agy-group-mark-read-btn agy-inbox-compact-toggle-btn ${bgCls}`,
+        },
+        svgReactIcon(ICON_PATHS.inbox, 14),
+      ));
+    }
+
     const topicKey = item?._agyKind === 'req-header' ? String(item?._agyTopicKey || '') : '';
     if (topicKey && !isPendingTopicKey(topicKey)) {
       buttons.push(h(
@@ -4977,6 +5056,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         outTopicGroups,
         explicitTopicsOnly: state.prefs.explicitTopicsOnly !== false,
         inbox: useInbox ? getInboxPrefsFromState(state.prefs) : undefined,
+        inboxCompactExpanded: state.expandedInboxCompact,
         nowMs: Date.now(),
         outMetaById,
         outScopedById,
@@ -5023,6 +5103,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
       const origTogglePagination = rawProps.onTogglePagination;
       const wrappedTogglePagination = groupId => {
+        if (groupId === 'agy-inbox-compact:expand' || groupId === 'agy-inbox-compact:collapse') {
+          toggleInboxCompactExpand(state, groupId === 'agy-inbox-compact:expand');
+          requestReactRefresh();
+          return;
+        }
         if (typeof groupId === 'string' && groupId.startsWith('agy-fold:')) {
           const pathKey = groupId.slice('agy-fold:'.length);
           if (state.expandedReadIdleGroups.has(pathKey)) state.expandedReadIdleGroups.delete(pathKey);
@@ -5316,6 +5401,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   }
 
   function applyRevealOpsAndRender(plan) {
+    if (plan.inboxCompactExpand === true) toggleInboxCompactExpand(state, true);
     for (const [k, v] of Object.entries(plan.limitPatches || {})) {
       state.expandedLimits[k] = Math.max(state.expandedLimits[k] || 0, v);
     }
@@ -5374,6 +5460,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         topicOverrides: effectiveTopicOverrides(),
         pinnedTopics: state.prefs.pinnedTopics || [],
         inbox: state.prefs.inboxEnabled !== false ? getInboxPrefsFromState(state.prefs) : undefined,
+        inboxCompactExpanded: state.expandedInboxCompact,
         nowMs: Date.now(),
         t,
       });

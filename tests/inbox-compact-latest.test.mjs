@@ -1,0 +1,541 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { buildSidebarSnapshot } from '../sidecars/panel/collector.mjs';
+import {
+  DEFAULT_PREFERENCES,
+  normalizePreferences,
+  PreferencesStore,
+} from '../compat/preferences.mjs';
+
+const require = createRequire(import.meta.url);
+const widgetSrc = readFileSync(new URL('../compat/sidebar-widget.cjs', import.meta.url), 'utf8');
+const createI18n = require('../compat/i18n.cjs');
+const api = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+
+const HR = 3_600_000;
+const T0 = 1_700_000_000_000;
+const NOW = T0 + 10 * HR;
+
+const need = name => {
+  assert.equal(typeof api[name], 'function', `${name} is not on the __unitTestOnly export surface, so the behaviour it owns cannot be asserted`);
+  return api[name];
+};
+
+const countOf = needle => widgetSrc.split(needle).length - 1;
+
+// rows are compared as sorted-key JSON so a renamed or newly invented field on any node shows up as a
+// diff instead of hiding behind a field-by-field whitelist
+const project = items => items.map(it => JSON.stringify(Object.fromEntries(Object.keys(it).sort().map(k => [k, it[k]]))));
+
+const INBOX_PREFS = { enabled: true, enabledAtMs: T0, autoRetireHours: 24, settled: {}, followUp: {} };
+
+const idleConv = (id, hoursAgo, extra = {}) => ({
+  id,
+  title: `1225 | 分析 | ${id}`,
+  statusGroup: 'idle',
+  isUnread: false,
+  updatedAtMs: NOW - hoursAgo * HR,
+  projectKey: 'p1',
+  ...extra,
+});
+
+const THREE = [
+  idleConv('n1', 1, { isUnread: true }),
+  idleConv('n2', 2),
+  idleConv('n3', 3),
+];
+const THREE_OVERRIDES = {
+  n1: { key: 'TOPIC:ALPHA', label: 'ALPHA' },
+  n2: { key: 'TOPIC:BETA', label: 'BETA' },
+};
+
+const inboxEntriesOf = (convs, overrides) => {
+  const scoped = api.assignRequirements(convs, { topicOverrides: overrides, explicitTopicsOnly: true });
+  const groupCtxById = new Map();
+  for (const cluster of api.buildReqClusters(scoped, 'last_updated').clusters) {
+    if (cluster.highestStatus === 'idle') continue;
+    for (const id of cluster.heldDoneIds) groupCtxById.set(id, { heldDone: true });
+  }
+  return api.partitionInboxBuckets(scoped, INBOX_PREFS, NOW, groupCtxById).inboxEntries;
+};
+
+const buildSection = (entries, extra = {}) => api.buildInboxSectionItems(entries, {
+  t: createI18n('zh-CN'),
+  collapsedSet: new Set(),
+  expandedReadIdleGroups: new Set(),
+  expandedLimits: {},
+  ...extra,
+});
+
+const HEADER3 = '{"_agyDepth":0,"_agyIconName":"inbox","_agyInboxKind":"inbox","_agyKind":"top-header","_agySettleableIds":["n1","n2","n3"],"_agyToggleKey":"col:inbox","_agyUnread":1,"_agyUnreadIds":["n1"],"count":3,"id":"header-inbox","isCollapsed":false,"label":"收件箱","type":"header"}';
+const ROW = id => `{"cascadeId":"${id}","groupId":"inbox","id":"${id}","isIndented":true,"type":"row"}`;
+
+// captured from `git archive a822e41` (clean room, no .git) through the same pipeline, not from this branch
+const BASELINE_FLAT = [HEADER3, ROW('n1'), ROW('n2'), ROW('n3')];
+const BASELINE_GROUPED = [
+  HEADER3,
+  '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700032400000,"_agyRunning":0,"_agyToggleKey":"col:inbox/req:TOPIC:alpha","_agyTopicKey":"TOPIC:alpha","_agyTotal":1,"_agyUnread":1,"_agyUnreadIds":["n1"],"count":1,"id":"header-agy-req:inbox/req:TOPIC:alpha","isCollapsed":false,"label":"ALPHA","type":"header"}',
+  '{"cascadeId":"n1","groupId":"agy-nested-d1:inbox/req:TOPIC:alpha::pos=only","id":"n1","isIndented":true,"type":"row"}',
+  '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700028800000,"_agyRunning":0,"_agyToggleKey":"col:inbox/req:TOPIC:beta","_agyTopicKey":"TOPIC:beta","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:inbox/req:TOPIC:beta","isCollapsed":false,"label":"BETA","type":"header"}',
+  '{"cascadeId":"n2","groupId":"agy-nested-d1:inbox/req:TOPIC:beta::pos=only","id":"n2","isIndented":true,"type":"row"}',
+  ROW('n3'),
+];
+
+const EXPAND_ROW = '{"_agyIndentPx":0,"groupId":"agy-inbox-compact:expand","id":"show-more-agy-inbox-compact:expand","isIndented":false,"label":"▸ 展开其余 2 条","type":"show-more"}';
+const COLLAPSE_ROW = '{"_agyIndentPx":0,"groupId":"agy-inbox-compact:collapse","id":"show-more-agy-inbox-compact:collapse","isIndented":false,"label":"▾ 收起，仅保留最新 1 条","type":"show-more"}';
+
+test('inboxCompactLatest is a strict boolean that falls back raw then base then default', () => {
+  assert.equal(DEFAULT_PREFERENCES.inboxCompactLatest, false);
+  assert.equal(normalizePreferences({}).inboxCompactLatest, false);
+  assert.equal(normalizePreferences({ inboxCompactLatest: true }).inboxCompactLatest, true);
+  assert.equal(normalizePreferences({ inboxCompactLatest: false }).inboxCompactLatest, false);
+
+  // only a real boolean counts: 1 / "true" / "yes" / null must not switch the layout on by accident
+  for (const dirty of [1, 0, 'true', 'yes', '', null, undefined, {}, [], NaN]) {
+    assert.equal(normalizePreferences({ inboxCompactLatest: dirty }).inboxCompactLatest, false, `${String(dirty)} must not read as on`);
+  }
+
+  // a persisted boolean outranks a one-off dirty patch: that is the inboxEnabled / explicitTopicsOnly
+  // convention this field was made to match, so it is the design, not a hole (board #102.2)
+  const persistedOn = { ...DEFAULT_PREFERENCES, inboxCompactLatest: true };
+  for (const dirty of [1, 'yes', null, undefined, {}]) {
+    assert.equal(normalizePreferences({ inboxCompactLatest: dirty }, persistedOn).inboxCompactLatest, true, `${String(dirty)} must not clobber a persisted true`);
+  }
+  assert.equal(normalizePreferences({ inboxCompactLatest: false }, persistedOn).inboxCompactLatest, false);
+});
+
+test('PreferencesStore persists inboxCompactLatest and a dirty file on disk reads back as off', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-compact-'));
+  const prefsPath = join(dir, 'preferences.json');
+  try {
+    const store = new PreferencesStore(prefsPath);
+    assert.equal((await store.get()).inboxCompactLatest, false);
+    assert.equal((await store.set({ inboxCompactLatest: true })).inboxCompactLatest, true);
+    assert.equal(JSON.parse(readFileSync(prefsPath, 'utf8')).inboxCompactLatest, true);
+    assert.equal((await store.get()).inboxCompactLatest, true);
+    assert.equal((await store.set({ inboxCompactLatest: false })).inboxCompactLatest, false);
+
+    writeFileSync(prefsPath, JSON.stringify({ inboxCompactLatest: 'yes' }));
+    assert.equal((await store.get()).inboxCompactLatest, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('compact off, false or dirty renders the inbox byte-identical to the a822e41 baseline', () => {
+  const entries = inboxEntriesOf(THREE, THREE_OVERRIDES);
+  assert.deepEqual(entries.map(e => e.conv.id), ['n1', 'n2', 'n3'], 'the inbox must be newest-first for the compact head to mean anything');
+
+  for (const off of [{}, { inboxCompactLatest: false }, { inboxCompactLatest: 'yes' }, { inboxCompactLatest: 1 }, { inboxCompactLatest: null }]) {
+    assert.deepEqual(project(buildSection(entries, off)), BASELINE_FLAT, `inboxCompactLatest:${String(off.inboxCompactLatest)} must not touch the layout`);
+    assert.deepEqual(
+      project(buildSection(entries, { ...off, groupInboxByTopic: true })),
+      BASELINE_GROUPED,
+      'topic grouping must keep the baseline shape too',
+    );
+  }
+});
+
+test('compact on keeps only the newest entry and one expand row naming the hidden count', () => {
+  const entries = inboxEntriesOf(THREE, THREE_OVERRIDES);
+  assert.deepEqual(
+    project(buildSection(entries, { inboxCompactLatest: true })),
+    [HEADER3, ROW('n1'), EXPAND_ROW],
+  );
+
+  // en must render the en copy, and the dictionary already carries the arrow: a second one is a bug
+  const en = buildSection(entries, { t: createI18n('en'), inboxCompactLatest: true });
+  assert.equal(en[en.length - 1].label, '▸ Show 2 more');
+  assert.equal(en[en.length - 1].label.includes('▸ ▸'), false);
+});
+
+test('compact on with a single inbox entry emits no toggle row at all', () => {
+  const entries = inboxEntriesOf([idleConv('solo', 1)], {});
+  const items = buildSection(entries, { inboxCompactLatest: true });
+  assert.equal(items.length, 2, `one entry must not grow a fold row: ${project(items).join(' ')}`);
+  assert.equal(items.every(it => it.type !== 'show-more'), true);
+});
+
+test('compact on keeps the full settleable set and the real header count so settle-all still clears everything', () => {
+  const entries = inboxEntriesOf(THREE, THREE_OVERRIDES);
+  const items = buildSection(entries, { inboxCompactLatest: true });
+  const header = items[0];
+  assert.deepEqual(header._agySettleableIds, ['n1', 'n2', 'n3'], 'a collapsed inbox must not shrink settle-all to the one visible row');
+  assert.deepEqual(header._agyUnreadIds, ['n1']);
+  assert.equal(header.count, 3, 'the header badge keeps the true inbox size, the fold row spells out what is hidden');
+});
+
+test('compact on with a topic-member head keeps the group header and exactly one ::pos=only child', () => {
+  const items = buildSection(inboxEntriesOf(THREE, THREE_OVERRIDES), {
+    inboxCompactLatest: true,
+    groupInboxByTopic: true,
+  });
+  const topicHeaders = items.filter(it => it._agyKind === 'req-header');
+  assert.equal(topicHeaders.length, 1, `only the head entry's topic may be grouped: ${project(items).join(' ')}`);
+  assert.equal(topicHeaders[0]._agyTopicKey, 'TOPIC:alpha');
+  const children = items.filter(it => String(it.groupId || '').startsWith('agy-nested-'));
+  assert.equal(children.length, 1, 'the group must not spill its other members back into the collapsed view');
+  assert.equal(children[0].groupId, 'agy-nested-d1:inbox/req:TOPIC:alpha::pos=only');
+  assert.equal(children[0].cascadeId, 'n1');
+  assert.equal(items[items.length - 1].type, 'show-more');
+  assert.equal(items[items.length - 1].groupId, 'agy-inbox-compact:expand');
+});
+
+test('expanding returns every entry and swaps the fold row for the collapse row', () => {
+  const entries = inboxEntriesOf(THREE, THREE_OVERRIDES);
+  const expanded = buildSection(entries, { inboxCompactLatest: true, inboxCompactExpanded: true });
+  assert.deepEqual(project(expanded), [...BASELINE_FLAT, COLLAPSE_ROW]);
+
+  // a hand-collapsed inbox has no rows to fold, so the compact state must not invent any
+  const collapsedInbox = buildSection(entries, {
+    inboxCompactLatest: true,
+    collapsedSet: new Set(['col:inbox']),
+  });
+  assert.deepEqual(project(collapsedInbox), [
+    '{"_agyDepth":0,"_agyIconName":"inbox","_agyInboxKind":"inbox","_agyKind":"top-header","_agySettleableIds":["n1","n2","n3"],"_agyToggleKey":"col:inbox","_agyUnread":1,"_agyUnreadIds":["n1"],"count":3,"id":"header-inbox","isCollapsed":true,"label":"收件箱","type":"header"}',
+  ]);
+});
+
+test('toggleInboxCompactExpand writes the temporary state and reports whether anything really changed', () => {
+  const toggle = need('toggleInboxCompactExpand');
+
+  const s = { expandedInboxCompact: false };
+  assert.equal(toggle(s, true), true, 'the first expand must report a change or the refresh is skipped');
+  assert.equal(s.expandedInboxCompact, true);
+  assert.equal(toggle(s, true), false, 'expanding an already expanded inbox changes nothing');
+  assert.equal(toggle(s, false), true, 'the collapse row must be able to fold it back');
+  assert.equal(s.expandedInboxCompact, false);
+  assert.equal(toggle(s, false), false, 'and must say so when it is already folded');
+
+  const fresh = { expandedInboxCompact: false };
+  assert.equal(toggle(fresh), true, 'the default argument expands a collapsed inbox');
+  assert.equal(fresh.expandedInboxCompact, true);
+  assert.equal(toggle(fresh), true, 'the default is a flip, so a bare call always reports a change');
+  assert.equal(fresh.expandedInboxCompact, false, 'which is why both click sites pass the target explicitly instead');
+
+  // every read site compares with === true, so a truthy non boolean must not be stored verbatim
+  const dirty = { expandedInboxCompact: undefined };
+  assert.equal(toggle(dirty, 'yes'), true);
+  assert.equal(dirty.expandedInboxCompact, true, 'the stored flag has to stay a real boolean');
+
+  // the second arg defaults to a flip, so an explicit undefined is the same as omitting it
+  const viaUndefined = { expandedInboxCompact: true };
+  assert.equal(toggle(viaUndefined, undefined), true);
+  assert.equal(viaUndefined.expandedInboxCompact, false, 'undefined collapses an expanded inbox, it never means expand');
+
+  const stored = { expandedInboxCompact: 1 };
+  assert.equal(toggle(stored, true), true, 'a stray non boolean is not already expanded for this field');
+  assert.equal(stored.expandedInboxCompact, true, 'and it is normalised on the way through');
+});
+
+test('the two fold rows never coexist, so a repeat click on the same row cannot happen', () => {
+  const entries = inboxEntriesOf(THREE, THREE_OVERRIDES);
+  const foldIds = items => items.filter(it => String(it.groupId || '').startsWith('agy-inbox-compact:')).map(it => it.groupId);
+
+  assert.deepEqual(foldIds(buildSection(entries, { inboxCompactLatest: true })), ['agy-inbox-compact:expand']);
+  assert.deepEqual(foldIds(buildSection(entries, { inboxCompactLatest: true, inboxCompactExpanded: true })), ['agy-inbox-compact:collapse']);
+  assert.deepEqual(foldIds(buildSection(entries, {})), [], 'a compact-off inbox must offer neither row');
+});
+
+test('compact on keeps the show-more pagination honest past forty entries', () => {
+  const many = Array.from({ length: 45 }, (_, i) => idleConv(`m${i}`, (i + 1) * 0.2));
+  const entries = inboxEntriesOf(many, {});
+  assert.equal(entries.length, 45);
+
+  const collapsed = buildSection(entries, { inboxCompactLatest: true });
+  assert.equal(collapsed.filter(it => it.type === 'row').length, 1, 'a collapsed inbox shows one row no matter how big it is');
+  assert.equal(collapsed.some(it => it.groupId === 'agy-inbox-compact:expand'), true);
+  assert.equal(collapsed.find(it => it.type === 'show-more').label, '▸ 展开其余 44 条');
+  assert.equal(collapsed.some(it => String(it.groupId || '').startsWith('agy-page:')), false, 'no page row while 44 of 45 are hidden');
+
+  const expanded = buildSection(entries, { inboxCompactLatest: true, inboxCompactExpanded: true });
+  assert.equal(expanded.filter(it => it.type === 'row').length, 40, 'the first page stays 40 rows after expanding');
+  const tail = expanded.filter(it => it.type === 'show-more').map(it => it.groupId);
+  assert.deepEqual(tail, ['agy-page:inbox:list', 'agy-inbox-compact:collapse'], 'the page row and the collapse row must coexist');
+});
+
+test('resolveRevealPlan reaches a compacted-away entry without ever reporting not-in-list', () => {
+  const entries = inboxEntriesOf(THREE, THREE_OVERRIDES);
+  const head = entries[0];
+  const hidden = entries[2];
+  const shared = {
+    inbox: { ...INBOX_PREFS, inboxCompactLatest: true },
+    nowMs: NOW,
+    topicOverrides: THREE_OVERRIDES,
+    explicitTopicsOnly: true,
+    collapsedKeys: [],
+    groupIdleAtMs: {},
+    inboxCompactExpanded: false,
+  };
+
+  const onHead = api.resolveRevealPlan(THREE, ['status', 'topic'], head.conv.id, shared);
+  assert.equal(onHead.found, true);
+  assert.equal(onHead.inboxCompactExpand, false, 'a visible head entry must not force the inbox open');
+
+  const onHidden = api.resolveRevealPlan(THREE, ['status', 'topic'], hidden.conv.id, shared);
+  assert.equal(onHidden.found, true, `a compacted-away row must still be locatable, got ${onHidden.reason}`);
+  assert.notEqual(onHidden.reason, 'not-in-list');
+  assert.equal(onHidden.inboxCompactExpand, true, 'the reveal patch has to carry the expansion or the next render folds it back');
+
+  const offWhenDisabled = api.resolveRevealPlan(THREE, ['status', 'topic'], hidden.conv.id, {
+    ...shared,
+    inbox: INBOX_PREFS,
+  });
+  assert.equal(offWhenDisabled.found, true);
+  assert.equal(offWhenDisabled.inboxCompactExpand, false, 'a compact-off inbox has nothing to expand');
+});
+
+test('resolveRevealPlan raises the inbox page limit for a compacted entry beyond the first page', () => {
+  const many = Array.from({ length: 45 }, (_, i) => idleConv(`m${i}`, (i + 1) * 0.2));
+  const target = `m${43}`;
+  const plan = api.resolveRevealPlan(many, ['status'], target, {
+    inbox: { ...INBOX_PREFS, inboxCompactLatest: true },
+    nowMs: NOW,
+    topicOverrides: {},
+    explicitTopicsOnly: true,
+    collapsedKeys: [],
+    groupIdleAtMs: {},
+  });
+  assert.equal(plan.found, true, `deep compacted row ${target} must be locatable, got ${plan.reason}`);
+  assert.equal(plan.inboxCompactExpand, true);
+  assert.ok(plan.limitPatches['inbox:list'] >= 44, `the page limit must be raised to reach ${target}, saw ${plan.limitPatches['inbox:list']}`);
+});
+
+test('the compact pref reaches the renderer through the inbox prefs object only when strictly true', () => {
+  const viaInbox = api.buildVirtualItemsForDims(THREE, ['status'], {
+    inbox: { ...INBOX_PREFS, inboxCompactLatest: true },
+    inboxCompactExpanded: true,
+    nowMs: NOW,
+    topicOverrides: {},
+    explicitTopicsOnly: true,
+    collapsedKeys: [],
+    groupIdleAtMs: {},
+    t: {},
+  });
+  assert.equal(viaInbox.some(it => it.groupId === 'agy-inbox-compact:collapse'), true, 'expanded state must still offer the collapse row');
+  assert.equal(viaInbox.filter(it => it.type === 'row' && String(it.groupId) === 'inbox').length, 3);
+
+  for (const dirty of [undefined, false, 'yes', 1]) {
+    const items = api.buildVirtualItemsForDims(THREE, ['status'], {
+      inbox: { ...INBOX_PREFS, inboxCompactLatest: dirty },
+      nowMs: NOW,
+      topicOverrides: {},
+      explicitTopicsOnly: true,
+      collapsedKeys: [],
+      groupIdleAtMs: {},
+      t: {},
+    });
+    assert.equal(items.some(it => String(it.groupId || '').startsWith('agy-inbox-compact:')), false, `inboxCompactLatest:${String(dirty)} must not fold the inbox`);
+  }
+});
+
+test('both dictionaries ship the three compact keys in the same slot with {n} only on expand', () => {
+  const zh = createI18n('zh-CN');
+  const en = createI18n('en');
+  const keys = ['inboxCompactToggle', 'inboxCompactExpand', 'inboxCompactCollapse'];
+  assert.deepEqual(Object.keys(zh).filter(k => k.startsWith('inboxCompact')), keys, 'the zh dictionary must publish all three keys');
+  assert.deepEqual(Object.keys(en).filter(k => k.startsWith('inboxCompact')), keys, 'the en dictionary must publish the same keys in the same order');
+  for (const key of keys) {
+    assert.equal(Object.keys(zh).indexOf(key), Object.keys(en).indexOf(key), `${key} must sit in the same slot in both dictionaries`);
+    assert.equal(typeof zh[key], 'string');
+    assert.equal(typeof en[key], 'string');
+  }
+  assert.equal(zh.inboxCompactExpand.includes('{n}'), true);
+  assert.equal(en.inboxCompactExpand.includes('{n}'), true);
+  assert.equal(zh.inboxCompactToggle.includes('{n}'), false);
+  assert.equal(zh.inboxCompactCollapse.includes('{n}'), false);
+  assert.equal(en.inboxCompactToggle.includes('{n}'), false);
+  assert.equal(en.inboxCompactCollapse.includes('{n}'), false);
+  assert.equal(zh.inboxCompactToggle, '精简模式：仅保留最新 1 条');
+  assert.equal(zh.inboxCompactExpand, '▸ 展开其余 {n} 条');
+  assert.equal(zh.inboxCompactCollapse, '▾ 收起，仅保留最新 1 条');
+  assert.equal(en.inboxCompactExpand, '▸ Show {n} more');
+});
+
+test('the compact toggle button and both fold group ids are wired at their render and click sites', () => {
+  assert.ok(countOf("'agy-inbox-compact-toggle'") >= 1, 'the toggle button needs its testid at the render site');
+  assert.ok(countOf('agy-inbox-compact-toggle-btn') >= 1, 'the toggle needs a class hook or the style cannot be scoped to it');
+  assert.ok(countOf('data-agy-active') >= 3, 'the toggle has to expose which state it is in or the button cannot render as pressed');
+  for (const key of ['inboxCompactToggle', 'inboxCompactExpand', 'inboxCompactCollapse']) {
+    assert.ok(countOf(`t.${key}`) >= 1, `t.${key} must be consumed literally or the dead-copy gate in context-menu-topic drops it`);
+  }
+  assert.ok(countOf("'agy-inbox-compact:expand'") >= 2, 'the expand group id must be emitted and handled');
+  assert.ok(countOf("'agy-inbox-compact:collapse'") >= 2, 'the collapse group id must be emitted and handled');
+
+  // the click and reveal sites are not reachable cold, so this is the one wiring left scanned: both have to
+  // drive the shared toggle, and it must stay the only writer of the temporary state
+  assert.equal(countOf('state.expandedInboxCompact = '), 1, 'every write must route through toggleInboxCompactExpand or the three entry points drift apart');
+  assert.ok(/toggleInboxCompactExpand\(state, groupId === 'agy-inbox-compact:expand'\)/.test(widgetSrc), 'the fold click must drive the shared entry point');
+  assert.ok(/if \(plan\.inboxCompactExpand === true\) toggleInboxCompactExpand\(state, true\)/.test(widgetSrc), 'a reveal onto a hidden row must expand it through the same entry point');
+  assert.equal(widgetSrc.includes('expandedInboxCompact: prefs'), false, 'a temporary state must not leak into the persisted preferences');
+});
+
+test('a not_fully_idle snapshot row leaves the inbox for the active bucket end to end', () => {
+  const rawProjects = [
+    { id: 'p1', name: 'solo', projectResources: { resources: [{ gitFolder: { folderUri: 'file:///tmp/ws/solo' } }] } },
+  ];
+  const mkRow = (id, status, notFullyIdle, hour) => ({
+    conversation_id: id,
+    title: `1225 | 分析 | ${id}`,
+    status,
+    not_fully_idle: notFullyIdle,
+    project_id: 'p1',
+    workspace_uris: '[]',
+    last_modified_time: `2026-11-15 ${String(hour).padStart(2, '0')}:00:00+00:00`,
+  });
+  const snap = buildSidebarSnapshot({
+    rawProjects,
+    rows: [
+      mkRow('parked', 'CASCADE_RUN_STATUS_IDLE', 1, 10),
+      mkRow('finished', 'CASCADE_RUN_STATUS_IDLE', 0, 9),
+    ],
+  });
+  const byId = Object.fromEntries(snap.conversations.map(c => [c.id, c]));
+
+  // the invariant the panel counts on: a row may never claim idle and running at once
+  for (const c of snap.conversations) {
+    assert.equal(c.statusGroup === 'idle' && c.status === 'running', false, `${c.id} is idle in statusGroup but running in status`);
+  }
+  assert.equal(byId.parked.statusGroup, 'in_progress');
+  assert.equal(byId.finished.statusGroup, 'idle');
+
+  // widget side: the parked row must not be handed to the inbox partitioner as an inbox entry
+  const entries = inboxEntriesOf(snap.conversations.map(c => ({ ...c, updatedAtMs: NOW - HR, projectKey: 'p1' })), {});
+  assert.deepEqual(entries.map(e => e.conv.id), ['finished'], 'a conversation parked on a background worker belongs to Running, not to the Inbox');
+});
+
+test('getStatusGroup keeps blocked ahead of every fallback and does not grow a dead notFullyIdle branch', () => {
+  const getStatusGroup = need('getStatusGroup');
+  assert.equal(getStatusGroup({ statusGroup: 'blocked' }), 'blocked');
+  assert.equal(getStatusGroup({ statusGroup: 'blocked', status: 'idle' }), 'blocked');
+  assert.equal(getStatusGroup({ statusGroup: 'in_progress' }), 'in_progress');
+  assert.equal(getStatusGroup({ statusGroup: 'idle' }), 'idle');
+  assert.equal(getStatusGroup({ status: 'running' }), 'in_progress', 'the legacy status field still serves rows with no statusGroup');
+  assert.equal(getStatusGroup({}), 'idle');
+
+  // board #102.3: the collector already promotes not_fully_idle to in_progress at the source, so an
+  // explicit idle here is unreachable. Pinning the absence keeps a dead branch from coming back as fact.
+  assert.equal(getStatusGroup({ statusGroup: 'idle', notFullyIdle: true }), 'idle');
+});
+
+test('nativeStatusGroupFromGroupId reads only the three native status buckets', () => {
+  const fromGroupId = need('nativeStatusGroupFromGroupId');
+  assert.equal(fromGroupId('status-blocked'), 'blocked', 'the live native signal must be able to raise a blocked row ahead of SQLite');
+  assert.equal(fromGroupId('status-in-progress'), 'in_progress');
+  assert.equal(fromGroupId('status-idle'), 'idle');
+  for (const other of ['inbox', 'agy-page:inbox:list', 'agy-nested-d1:inbox/req:TOPIC:alpha::pos=only', 'project-p1', 'status-', '', null, undefined]) {
+    assert.equal(fromGroupId(other), '', `${String(other)} is not a status bucket and must not move the state`);
+  }
+  assert.ok(countOf('nativeStatusGroupFromGroupId(') >= 2, 'the mapper must be consumed by buildLiveConversations, not only declared for the test');
+});
+
+test('resolveLiveStatusGroup demotes a stale SQLite flag but never a background-parked row', () => {
+  const resolveLiveStatusGroup = need('resolveLiveStatusGroup');
+  const parked = { statusGroup: 'in_progress', status: 'running', notFullyIdle: true };
+
+  // 1. the reverse half of the report: SQLite still carries not_fully_idle=1 for a session that has
+  //    already finished, and the fresher native row lists it Idle, so it must not be pinned in Running
+  assert.equal(resolveLiveStatusGroup(parked, 'idle'), 'idle', 'a stale not_fully_idle flag must lose to a live native Idle row');
+
+  // 2. the anti-override boundary: real background work outranks the native bucket
+  assert.equal(resolveLiveStatusGroup({ ...parked, backgroundTaskCount: 1 }, 'idle'), 'in_progress', 'a running background task must not be pressed back to Idle');
+  assert.equal(resolveLiveStatusGroup({ ...parked, hasRunningSubagents: true }, 'idle'), 'in_progress', 'a live subagent must not be pressed back to Idle');
+
+  // 3. a3455fc on its own: with no native row the snapshot promotion stands
+  assert.equal(resolveLiveStatusGroup(parked, undefined), 'in_progress', 'a conversation with no native row keeps the snapshot state');
+  assert.equal(resolveLiveStatusGroup(parked, ''), 'in_progress', 'an unmapped group id is not a status signal');
+
+  // promotions and untouched bases
+  assert.equal(resolveLiveStatusGroup({ statusGroup: 'idle', status: 'idle' }, 'in_progress'), 'in_progress', 'the live native row is fresher than an idle snapshot');
+  assert.equal(resolveLiveStatusGroup({ statusGroup: 'idle', status: 'idle' }, 'blocked'), 'blocked', 'a native Blocked row must win too');
+  assert.equal(resolveLiveStatusGroup({ statusGroup: 'blocked', status: 'idle', notFullyIdle: true }, 'idle'), 'blocked', 'an explicit WAITING row is never pressed down');
+  assert.equal(resolveLiveStatusGroup({ statusGroup: 'idle', status: 'idle' }, 'idle'), 'idle');
+  assert.equal(resolveLiveStatusGroup({}, 'nope'), 'idle', 'an unknown native bucket must not invent an active row');
+});
+
+test('the live path never emits the idle statusGroup with a running status', () => {
+  assert.ok(/status: statusGroup === 'idle' \? 'idle' : 'running'/.test(widgetSrc), 'the fallback row has to keep status in step with the promoted statusGroup');
+  assert.equal(countOf("statusGroup === 'idle' ? c.status : 'running'"), 0, 'the old form kept an idle group with a running status');
+});
+
+const clusterFixture = activeStatus => {
+  const convs = [];
+  const overrides = {};
+  const push = (id, sg, topic) => {
+    convs.push({
+      id,
+      title: `1225 | 分析 | ${id}`,
+      statusGroup: sg,
+      status: sg === 'in_progress' ? 'running' : 'idle',
+      isUnread: false,
+      updatedAtMs: NOW - HR,
+      projectKey: 'p1',
+    });
+    if (topic) overrides[id] = { key: topic, label: topic.slice(6) };
+  };
+  for (let g = 0; g < 3; g++) {
+    for (let i = 0; i < 14; i++) push(`g${g}idle${i}`, 'idle', `TOPIC:T${g}`);
+    push(`g${g}active`, activeStatus, `TOPIC:T${g}`);
+  }
+  push('solo-active', activeStatus);
+  push('solo-idle-a', 'idle');
+  push('solo-idle-b', 'idle');
+  return { convs, overrides };
+};
+
+const bucketCounts = (convs, overrides) => Object.fromEntries(
+  api.buildVirtualItemsForDims(convs, ['status', 'topic'], {
+    nowMs: NOW,
+    topicOverrides: overrides,
+    explicitTopicsOnly: true,
+    collapsedKeys: [],
+    groupIdleAtMs: {},
+    t: {},
+  })
+    .filter(it => it._agyKind === 'top-header')
+    .map(it => [it.id, it.count]),
+);
+
+test('the In Progress header counts the running rows inside a topic group, not the whole group', () => {
+  const { convs, overrides } = clusterFixture('in_progress');
+  const counts = bucketCounts(convs, overrides);
+  assert.equal(counts['header-status-in-progress'], 4, `three groups of 15 with one running row each plus one standalone must read 4, got ${counts['header-status-in-progress']}`);
+  assert.equal(counts['header-status-idle'], 2, 'the group members parked behind a running row must not be re-counted into Idle');
+
+  // the group headers keep their own totals: 15 rows is a true statement about the group, it is only
+  // wrong when it is summed into the top bar
+  const sections = api.buildVirtualItemsForDims(convs, ['status', 'topic'], {
+    nowMs: NOW,
+    topicOverrides: overrides,
+    explicitTopicsOnly: true,
+    collapsedKeys: [],
+    groupIdleAtMs: {},
+    t: {},
+  });
+  const groups = sections.filter(it => it._agyKind === 'req-header');
+  assert.equal(groups.length, 3);
+  for (const g of groups) {
+    assert.equal(g.count, 15, `${g.id} keeps its full membership in its own header`);
+    assert.equal(g._agyRunning, 1);
+    assert.equal(g._agyBlocked, 0);
+  }
+});
+
+test('the Blocked header counts blocked rows the same way the In Progress one does', () => {
+  const { convs, overrides } = clusterFixture('blocked');
+  const counts = bucketCounts(convs, overrides);
+  assert.equal(counts['header-status-blocked'], 4, `got ${counts['header-status-blocked']}`);
+  assert.equal(counts['header-status-in-progress'], undefined, 'a WAITING row must not also be counted as running');
+});
+
+test('an all idle workspace keeps its full Idle count so the fix cannot shrink it', () => {
+  const { convs, overrides } = clusterFixture('idle');
+  const counts = bucketCounts(convs, overrides);
+  assert.equal(counts['header-status-idle'], 48, `the reverse control must stay whole: got ${counts['header-status-idle']}`);
+  assert.equal(counts['header-status-in-progress'], undefined);
+  assert.equal(counts['header-status-blocked'], undefined);
+});
