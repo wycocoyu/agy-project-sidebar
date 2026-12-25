@@ -82,7 +82,7 @@ const BASELINE_GROUPED = [
   '{"cascadeId":"n1","groupId":"agy-nested-d1:inbox/req:TOPIC:alpha::pos=only","id":"n1","isIndented":true,"type":"row"}',
   '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700028800000,"_agyRunning":0,"_agyToggleKey":"col:inbox/req:TOPIC:beta","_agyTopicKey":"TOPIC:beta","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:inbox/req:TOPIC:beta","isCollapsed":false,"label":"BETA","type":"header"}',
   '{"cascadeId":"n2","groupId":"agy-nested-d1:inbox/req:TOPIC:beta::pos=only","id":"n2","isIndented":true,"type":"row"}',
-  '{"height":12,"id":"spacer-agy-inbox-topics-tail","type":"spacer"}',
+  '{"_agyDepth":1,"_agyKind":"ungrouped-header","_agyToggleKey":"col:inbox/ungrouped","_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-ungrouped:inbox","isCollapsed":false,"label":"未分组","type":"header"}',
   ROW('n3'),
 ];
 
@@ -899,15 +899,15 @@ test('Inbox topic groups retain up to 3 read-but-unsettled members alongside unr
   assert.deepEqual(longRunRows.map(it => it.cascadeId), ['u1', 'u2', 'r-old']);
   assert.equal(longRunHdr._agyFoldKey, undefined);
 
-  // Topic 2 (5 unsettled read): stays expanded, shows newest 3 (pc-1..3) and folds 4th/5th behind inline '+2 条已归档'
+  // Topic 2 (5 unsettled read): stays expanded, shows newest 3 (pc-1..3) and folds 4th/5th behind inline '另 2 条 ▸'
   const pcHdr = items.find(it => it.id === 'header-agy-req:inbox/req:TOPIC:pc 和 ov');
   assert.equal(pcHdr.isCollapsed, false);
   assert.equal(pcHdr._agyToggleKey, 'col:inbox/req:TOPIC:pc 和 ov');
-  assert.equal(pcHdr._agyFoldLabel, '+2 条已归档');
+  assert.equal(pcHdr._agyFoldLabel, '另 2 条 ▸');
   const pcRows = items.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:inbox/req:TOPIC:pc 和 ov'));
   assert.deepEqual(pcRows.map(it => it.cascadeId), ['pc-1', 'pc-2', 'pc-3']);
 
-  // Expanding pc member fold reveals all 5 with inline '收起已归档' label
+  // Expanding pc member fold reveals all 5 with inline '收起 ⌄' label
   const expanded = api.buildVirtualItemsForDims(convs, ['status', 'topic'], {
     inbox: INBOX_PREFS,
     nowMs: NOW,
@@ -918,7 +918,7 @@ test('Inbox topic groups retain up to 3 read-but-unsettled members alongside unr
   });
   const pcRowsExp = expanded.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:inbox/req:TOPIC:pc 和 ov'));
   assert.deepEqual(pcRowsExp.map(it => it.cascadeId), ['pc-1', 'pc-2', 'pc-3', 'pc-4', 'pc-5']);
-  assert.equal(expanded.find(it => it.id === 'header-agy-req:inbox/req:TOPIC:pc 和 ov')._agyFoldLabel, '收起已归档');
+  assert.equal(expanded.find(it => it.id === 'header-agy-req:inbox/req:TOPIC:pc 和 ov')._agyFoldLabel, '收起 ⌄');
 
   // resolveRevealPlan penetrates the 4th+ archived member fold to locate pc-5
   const plan = api.resolveRevealPlan(convs, ['status', 'topic'], 'pc-5', {
@@ -975,7 +975,8 @@ test('Proposal A keeps unread standalone above read topics, caps read topics at 
   assert.deepEqual(readHeaders.map(it => it._agyTopicKey), ['TOPIC:t1', 'TOPIC:t2', 'TOPIC:t3'], 'read topics cap at 3 headers');
   const capFold = items.find(it => it.groupId === 'agy-fold:inbox:read-topics');
   assert.ok(capFold && capFold.label === '+2 个已读话题' && capFold._agyIndentPx === 8);
-  assert.ok(idxOf(it => it.id === 'spacer-agy-inbox-topics-tail') < idxOf(it => it.cascadeId === 's-read'), 'read standalone stays right below the capped read-topic block');
+  const ungroupedIdx = idxOf(it => it.id === 'header-agy-ungrouped:inbox');
+  assert.ok(ungroupedIdx >= 0 && ungroupedIdx < idxOf(it => it.cascadeId === 's-read'), 'read standalone sits under an explicit ungrouped header below the capped read-topic block');
 
   // Reveal penetrates read-topics cap + 4th-member overflow fold in one pass
   const plan = api.resolveRevealPlan(convs, ['status', 'topic'], 'r5-4', {

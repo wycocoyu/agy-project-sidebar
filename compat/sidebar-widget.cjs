@@ -1005,6 +1005,25 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     };
   }
 
+  function makeUngroupedHeader(convs, sectionPath, depth, opts) {
+    const t = opts.t || {};
+    const toggleKey = `col:${sectionPath}/ungrouped`;
+    const isCollapsed = resolveHeaderCollapse(convs, toggleKey, false, opts);
+    const unreadIds = collectUnreadIds(convs);
+    return {
+      type: 'header',
+      id: `header-agy-ungrouped:${sectionPath}`,
+      label: t.ungroupedTitle || '未分组',
+      count: convs.length,
+      isCollapsed,
+      _agyKind: 'ungrouped-header',
+      _agyDepth: depth,
+      _agyToggleKey: toggleKey,
+      _agyUnread: unreadIds.length,
+      _agyUnreadIds: unreadIds,
+    };
+  }
+
   function makePageShowMore(pageKey, remaining, depth, t, forceIndent = false) {
     const indented = forceIndent || depth > 0;
     const effectiveDepth = forceIndent ? Math.max(depth, 1) : depth;
@@ -1097,8 +1116,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       groupId: `agy-fold:${gPathKey}`,
       isIndented: true,
       label: (expanded
-        ? (t.collapseReadIdle || '收起已归档')
-        : (t.expandReadIdle || '+{n} 条已归档')).replace('{n}', String(foldedCount)),
+        ? (t.collapseReadIdle || '收起 ⌄')
+        : (t.expandReadIdle || '另 {n} 条 ▸')).replace('{n}', String(foldedCount)),
       // Antigravity's indented show-more wraps with pl-5 (20px) + pl-2.5 (10px) = 30px; +18px aligns flush with d1 child titles (38px + 10px = 48px).
       _agyIndentPx: 18 + Math.max(0, depth - 1) * 14,
     };
@@ -1173,8 +1192,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       headerTarget._agyFoldCount = foldedReadIdle.length;
       headerTarget._agyFoldExpanded = foldExpanded;
       headerTarget._agyFoldLabel = (foldExpanded
-        ? (t.collapseReadIdle || '收起已归档')
-        : (t.expandReadIdle || '+{n} 条已归档')).replace('{n}', String(foldedReadIdle.length));
+        ? (t.collapseReadIdle || '收起 ⌄')
+        : (t.expandReadIdle || '另 {n} 条 ▸')).replace('{n}', String(foldedReadIdle.length));
       return;
     }
     out.push(makeReadIdleFoldRow(gPathKey, foldedReadIdle.length, depth, t, foldExpanded));
@@ -1462,8 +1481,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         headerItem._agyFoldCount = foldedRead.length;
         headerItem._agyFoldExpanded = foldExpanded;
         headerItem._agyFoldLabel = (foldExpanded
-          ? (t.collapseInboxRead || '收起已归档')
-          : (t.expandInboxRead || '+{n} 条已归档')
+          ? (t.collapseInboxRead || '收起 ⌄')
+          : (t.expandInboxRead || '另 {n} 条 ▸')
         ).replace('{n}', String(foldedRead.length));
       }
     };
@@ -1472,6 +1491,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     // the top of Inbox so unread standalone threads are never pushed below read topics.
     const readTopicKeys = [];
     const readTopicSeen = new Set();
+    const readStandaloneConvs = [];
     const readStandaloneOut = [];
 
     for (const seg of segments) {
@@ -1502,6 +1522,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
       for (const e of seg.entries) {
         if (!isInboxClusterEntry(e)) {
+          readStandaloneConvs.push(e.conv);
           readStandaloneOut.push({
             type: 'row',
             id: e.conv.id,
@@ -1564,15 +1585,14 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       });
     }
 
-    // Band 3: Read standalone rows with breathing spacer when topics precede them.
+    // Band 3: Read standalone rows get an explicit collapsible "未分组" subheader when topics precede them.
     if (emittedTopicCount > 0 && readStandaloneOut.length > 0) {
-      out.push({
-        type: 'spacer',
-        id: 'spacer-agy-inbox-topics-tail',
-        height: 12,
-      });
+      const ungroupedHeader = makeUngroupedHeader(readStandaloneConvs, 'inbox', 1, opts);
+      out.push(ungroupedHeader);
+      if (!ungroupedHeader.isCollapsed) out.push(...readStandaloneOut);
+    } else {
+      out.push(...readStandaloneOut);
     }
-    out.push(...readStandaloneOut);
     return out;
   }
 
@@ -1763,18 +1783,22 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         }
       }
       const singleGroupId = depth > 0 ? `agy-nested-d${Math.min(depth, 3)}:${statusPathKey}` : bucket.nativeId;
-      const singleTotal = visible.reduce((n, e) => n + (e.kind === 'single' ? 1 : 0), 0);
+      const singleConvs = visible.filter(e => e.kind === 'single').map(e => e.conv);
+      const singleTotal = singleConvs.length;
       const hasGroupsInVisible = visible.some(e => e.kind === 'group');
       let singleIdx = 0;
+      let ungroupedCollapsed = false;
 
       for (const entry of visible) {
         if (entry.kind === 'single') {
           if (singleIdx === 0 && hasGroupsInVisible) {
-            out.push({
-              type: 'spacer',
-              id: `spacer-agy-${statusPathKey}-tail`,
-              height: 10,
-            });
+            const ungroupedHeader = makeUngroupedHeader(singleConvs, statusPathKey, depth + 1, opts);
+            out.push(ungroupedHeader);
+            ungroupedCollapsed = ungroupedHeader.isCollapsed;
+          }
+          if (ungroupedCollapsed) {
+            singleIdx += 1;
+            continue;
           }
           out.push({
             type: 'row',
@@ -2180,10 +2204,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       envCloud: 'Remote',
       standalone: 'Standalone',
       showMore: 'Show more',
-      expandReadIdle: '+{n} 条已归档',
-      collapseReadIdle: '收起已归档',
-      expandInboxRead: '+{n} 条已归档',
-      collapseInboxRead: '收起已归档',
+      expandReadIdle: '另 {n} 条 ▸',
+      collapseReadIdle: '收起 ⌄',
+      ungroupedTitle: '未分组',
+      expandInboxRead: '另 {n} 条 ▸',
+      collapseInboxRead: '收起 ⌄',
       expandInboxReadTopics: '+{n} 个已读话题',
       collapseInboxReadTopics: '收起其余话题',
       inboxCompactExpand: '▸ 展开其余 {n} 条',
@@ -2647,6 +2672,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       pinnedTopics: [],
       groupIdleAtMs: {},
       inboxCompactLatest: false,
+      compactSingleLine: true,
     },
     detectedNativeDim: 'status',
     tree: { projects: [], conversations: [], stats: { totalProjects: 0, totalConversations: 0, runningCount: 0 } },
@@ -2784,6 +2810,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   const MENU_INBOX_TOGGLE_ID = 'agy-menu-inbox-toggle';
   const MENU_INBOX_RETIRE_ID = 'agy-menu-inbox-retire';
+  const MENU_COMPACT_SINGLE_LINE_ID = 'agy-menu-compact-single-line';
   const INBOX_TOAST_ID = 'agy-inbox-toast';
   const REVEAL_BTN_ID = 'agy-reveal-sidebar-btn';
   const VIEW_TOGGLE_BTN_ID = 'agy-view-toggle-btn';
@@ -2829,12 +2856,14 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       toastFollowUp: raw.toastFollowUp || '已锁定在收件箱',
       menuInboxTriage: raw.menuInboxTriage || '收件箱工作流',
       menuAutoRetire: raw.menuAutoRetire || '自动退场时限',
+      menuCompactSingleLine: raw.menuCompactSingleLine || '单行紧凑模式',
       retire168h: raw.retire168h || '7 天',
       envLocal: raw.envLocal || 'This Computer',
       envCloud: raw.envCloud || 'Remote',
       showMore: raw.showMore || 'Show more',
-      expandReadIdle: raw.expandReadIdle || '+{n} 条已归档',
-      collapseReadIdle: raw.collapseReadIdle || '收起已归档',
+      expandReadIdle: raw.expandReadIdle || '另 {n} 条 ▸',
+      collapseReadIdle: raw.collapseReadIdle || '收起 ⌄',
+      ungroupedTitle: raw.ungroupedTitle || '未分组',
       revealLabel: raw.revealLabel || '定位',
       viewInbox: raw.viewInbox || '收件箱',
       viewTopics: raw.viewTopics || '话题',
@@ -2851,8 +2880,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       inboxCompactToggle: raw.inboxCompactToggle || '精简模式：仅保留最新 1 条',
       inboxCompactExpand: raw.inboxCompactExpand || '▸ 展开其余 {n} 条',
       inboxCompactCollapse: raw.inboxCompactCollapse || '▾ 收起，仅保留最新 1 条',
-      expandInboxRead: raw.expandInboxRead || '+{n} 条已归档',
-      collapseInboxRead: raw.collapseInboxRead || '收起已归档',
+      expandInboxRead: raw.expandInboxRead || '另 {n} 条 ▸',
+      collapseInboxRead: raw.collapseInboxRead || '收起 ⌄',
       expandInboxReadTopics: raw.expandInboxReadTopics || '+{n} 个已读话题',
       collapseInboxReadTopics: raw.collapseInboxReadTopics || '收起其余话题',
       settleAllInbox: raw.settleAllInbox || '一键全部完成（清空收件箱，保留📌待续）',
@@ -2928,13 +2957,14 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   padding-left: 66px;
   box-sizing: border-box;
 }
-[data-sidebar-section-id^="agy-nested-d"] {
+[data-sidebar-section-id^="agy-nested-d2:"],
+[data-sidebar-section-id^="agy-nested-d3:"] {
   position: relative;
 }
-[data-sidebar-section-id^="agy-nested-d1:"]::before { left: 25px; }
 [data-sidebar-section-id^="agy-nested-d2:"]::before { left: 39px; }
 [data-sidebar-section-id^="agy-nested-d3:"]::before { left: 53px; }
-[data-sidebar-section-id^="agy-nested-d"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])::before {
+[data-sidebar-section-id^="agy-nested-d2:"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])::before,
+[data-sidebar-section-id^="agy-nested-d3:"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])::before {
   content: "";
   position: absolute;
   top: 0;
@@ -2944,10 +2974,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   background-color: var(--border, rgba(127,127,127,0.2));
   background-color: color-mix(in srgb, currentColor 20%, transparent);
 }
-[data-sidebar-section-id^="agy-nested-d1:"]::after { left: 25px; }
 [data-sidebar-section-id^="agy-nested-d2:"]::after { left: 39px; }
 [data-sidebar-section-id^="agy-nested-d3:"]::after { left: 53px; }
-[data-sidebar-section-id^="agy-nested-d"]::after {
+[data-sidebar-section-id^="agy-nested-d2:"]::after,
+[data-sidebar-section-id^="agy-nested-d3:"]::after {
   content: "";
   position: absolute;
   top: 0;
@@ -2962,16 +2992,44 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   border-bottom-color: color-mix(in srgb, currentColor 20%, transparent);
   border-bottom-left-radius: 7px;
 }
-[data-sidebar-section-id^="agy-nested-d"][data-sidebar-section-id$="::pos=only"]::after {
+[data-sidebar-section-id^="agy-nested-d2:"][data-sidebar-section-id$="::pos=only"]::after,
+[data-sidebar-section-id^="agy-nested-d3:"][data-sidebar-section-id$="::pos=only"]::after {
   top: 2px;
   height: calc(50% - 2px);
 }
-[data-sidebar-section-id^="agy-nested-d"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])[data-sidebar-section-id$="::pos=first"]::before {
+[data-sidebar-section-id^="agy-nested-d2:"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])[data-sidebar-section-id$="::pos=first"]::before,
+[data-sidebar-section-id^="agy-nested-d3:"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])[data-sidebar-section-id$="::pos=first"]::before {
   top: 2px;
 }
-[data-sidebar-section-id^="agy-nested-d"][data-sidebar-section-id$="::pos=first"]::after {
+[data-sidebar-section-id^="agy-nested-d2:"][data-sidebar-section-id$="::pos=first"]::after,
+[data-sidebar-section-id^="agy-nested-d3:"][data-sidebar-section-id$="::pos=first"]::after {
   top: 2px;
   height: calc(50% - 2px);
+}
+.agy-group-header:has(.agy-native-hdr-btn[data-agy-top-header="col:inbox"]) {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border, rgba(127,127,127,0.14));
+  border-top-color: color-mix(in srgb, currentColor 10%, transparent);
+}
+.agy-ungrouped-header {
+  margin-top: 6px;
+}
+.agy-native-ungrouped-btn {
+  transition: background-color 120ms ease;
+}
+.agy-native-ungrouped-btn .truncate {
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.72;
+}
+.agy-native-ungrouped-btn .agy-req-chev {
+  display: inline-flex;
+  transition: transform 120ms ease;
+  opacity: 0.65;
+}
+.agy-native-ungrouped-btn:not(.is-collapsed) .agy-req-chev {
+  transform: rotate(90deg);
 }
 .agy-native-hdr-btn {
   font-size: 12px;
@@ -3338,7 +3396,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 .agy-inbox-undo-btn:hover {
   filter: brightness(0.95);
 }
-#${MENU_INBOX_TOGGLE_ID}[data-checked="true"]::after {
+#${MENU_INBOX_TOGGLE_ID}[data-checked="true"]::after,
+#${MENU_COMPACT_SINGLE_LINE_ID}[data-checked="true"]::after {
   content: "";
   margin-left: auto;
   width: 14px;
@@ -3349,7 +3408,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   mask: ${CHECK_MASK_URI} center / contain no-repeat;
 }
 #${MENU_INBOX_TOGGLE_ID}:hover,
-#${MENU_INBOX_RETIRE_ID}:hover {
+#${MENU_INBOX_RETIRE_ID}:hover,
+#${MENU_COMPACT_SINGLE_LINE_ID}:hover {
   background: var(--secondary, rgba(10,10,12,0.07));
   color: var(--foreground, #000000);
 }
@@ -4609,6 +4669,23 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     retireItem.style.display = inboxEnabled ? '' : 'none';
     retireItem.firstChild.textContent = t.menuAutoRetire;
     retireItem.lastChild.textContent = formatRetireLabel(retireHours, t);
+
+    const compactSingle = state.prefs.compactSingleLine === true;
+    let compactSingleItem = menuBox.querySelector(`#${MENU_COMPACT_SINGLE_LINE_ID}`);
+    if (!compactSingleItem) {
+      compactSingleItem = el('div', baseItemCls);
+      compactSingleItem.id = MENU_COMPACT_SINGLE_LINE_ID;
+      compactSingleItem.setAttribute('role', 'menuitemcheckbox');
+      compactSingleItem.setAttribute('tabindex', '-1');
+      compactSingleItem.appendChild(el('span', 'truncate', t.menuCompactSingleLine));
+      attachMenuHoverHighlight(compactSingleItem, menuBox);
+      if (retireItem.nextSibling) menuBox.insertBefore(compactSingleItem, retireItem.nextSibling);
+      else menuBox.appendChild(compactSingleItem);
+    }
+    compactSingleItem.firstChild.textContent = t.menuCompactSingleLine;
+    compactSingleItem.setAttribute('aria-checked', compactSingle ? 'true' : 'false');
+    if (compactSingle) compactSingleItem.setAttribute('data-checked', 'true');
+    else compactSingleItem.removeAttribute('data-checked');
   }
 
   async function updatePrefs(patch) {
@@ -5228,9 +5305,53 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     return h('span', { className: `agy-group-header-actions ${bgCls}` }, ...buttons);
   }
 
+  function renderUngroupedHeaderElement(item, bgCls) {
+    const padLeft = 4 + Math.min(Math.max(item._agyDepth ?? 1, 1), 3) * 14;
+    const countEl = item.isCollapsed && (item._agyUnread || 0) > 0
+      ? h(
+          'span',
+          { className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums' },
+          h('span', { className: 'agy-native-unread', title: 'Unread' }),
+          h('span', null, String(item.count ?? '')),
+        )
+      : h(
+          'span',
+          { className: 'agy-header-right-meta ml-2 shrink-0 text-xs text-muted-foreground opacity-60 tabular-nums' },
+          String(item.count ?? ''),
+        );
+    return h(
+      'div',
+      { className: 'relative w-full group/header agy-group-header agy-ungrouped-header' },
+      h(
+        'button',
+        {
+          type: 'button',
+          'data-agy-ungrouped-header': item._agyToggleKey,
+          'aria-expanded': !item.isCollapsed,
+          style: { paddingLeft: `${padLeft}px` },
+          onClick: ev => {
+            ev.stopPropagation();
+            toggleCollapseGroup(item._agyToggleKey);
+          },
+          className: `agy-native-ungrouped-btn ${item.isCollapsed ? 'is-collapsed ' : ''}flex items-center pr-2.5 py-1.5 rounded-lg select-none cursor-pointer w-full border-none outline-none text-left text-muted-foreground hover:bg-muted hover:text-secondary-foreground ${bgCls}`,
+        },
+        h(
+          'span',
+          { className: 'inline-flex items-center gap-1.5 min-w-0 flex-1' },
+          h('span', { className: 'agy-req-chev shrink-0' }, svgReactIcon(ICON_PATHS.chevron, 14)),
+          h('span', { className: 'truncate' }, item.label),
+        ),
+        countEl,
+      ),
+    );
+  }
+
   function renderCustomHeaderElement(item, surface) {
     const isBg = surface === 'background';
     const bgCls = isBg ? 'bg-background' : 'bg-sidebar';
+    if (item._agyKind === 'ungrouped-header') {
+      return renderUngroupedHeaderElement(item, bgCls);
+    }
     const t = getI18n(state.prefs.language);
     const markReadBtn = makeHeaderActions(item, bgCls);
 
@@ -5241,44 +5362,46 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         ? String(t.topicGroupHeld).replace('{n}', String(item._agyHeldDone))
         : '';
       let rightEl = null;
-      if (item._agyRunning > 0) {
-        const countText = item._agyRunning < item._agyTotal
-          ? `${item._agyRunning}/${item._agyTotal}`
-          : String(item._agyTotal);
-        rightEl = h(
-          'span',
-          {
-            className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums',
-            title: heldNote || 'Working',
-          },
-          h(
+      if (item.isCollapsed) {
+        if (item._agyRunning > 0) {
+          const countText = item._agyRunning < item._agyTotal
+            ? `${item._agyRunning}/${item._agyTotal}`
+            : String(item._agyTotal);
+          rightEl = h(
             'span',
-            { className: 'agy-native-spinner', title: 'Working' },
-            h('span', null),
-            h('span', null),
-            h('span', null),
-            h('span', null),
-          ),
-          h('span', null, countText),
-        );
-      } else if (item._agyUnread > 0) {
-        rightEl = h(
-          'span',
-          { className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums' },
-          h('span', { className: 'agy-native-unread', title: 'Unread' }),
-          h('span', null, String(item._agyTotal)),
-        );
-      } else {
-        const ageText = formatRelativeTime(item._agyLatestMs);
-        const idleTip = [ageText, item._agyTotal > 1 ? t.topicGroupIdle : ''].filter(Boolean).join(' · ');
-        rightEl = h(
-          'span',
-          {
-            className: 'agy-header-right-meta ml-2 shrink-0 text-xs text-muted-foreground opacity-65 tabular-nums',
-            title: idleTip,
-          },
-          String(item._agyTotal),
-        );
+            {
+              className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums',
+              title: heldNote || 'Working',
+            },
+            h(
+              'span',
+              { className: 'agy-native-spinner', title: 'Working' },
+              h('span', null),
+              h('span', null),
+              h('span', null),
+              h('span', null),
+            ),
+            h('span', null, countText),
+          );
+        } else if (item._agyUnread > 0) {
+          rightEl = h(
+            'span',
+            { className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums' },
+            h('span', { className: 'agy-native-unread', title: 'Unread' }),
+            h('span', null, String(item._agyTotal)),
+          );
+        } else {
+          const ageText = formatRelativeTime(item._agyLatestMs);
+          const idleTip = [ageText, item._agyTotal > 1 ? t.topicGroupIdle : ''].filter(Boolean).join(' · ');
+          rightEl = h(
+            'span',
+            {
+              className: 'agy-header-right-meta ml-2 shrink-0 text-xs text-muted-foreground opacity-65 tabular-nums',
+              title: idleTip,
+            },
+            String(item._agyTotal),
+          );
+        }
       }
 
       return h(
@@ -5300,6 +5423,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
             type: 'button',
             'data-agy-req-header': item._agyToggleKey,
             'aria-expanded': !item.isCollapsed,
+            title: !item.isCollapsed && heldNote ? heldNote : undefined,
             style: { paddingLeft: `${padLeft}px` },
             onClick: ev => {
               ev.stopPropagation();
@@ -5639,9 +5763,16 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
       const finalItems = [...prefixItems, ...styledItems];
       state.lastRenderedItems = finalItems;
+      const effectiveSubtitleContext = !isHistory && state.prefs.compactSingleLine === true && rawProps?.subtitleContext
+        ? { ...rawProps.subtitleContext, setting: 'off' }
+        : rawProps?.subtitleContext;
+      if (effectiveSubtitleContext !== rawProps?.subtitleContext) {
+        state.lastRawProps = { ...rawProps, subtitleContext: effectiveSubtitleContext };
+      }
 
       return origUMcFn({
         ...rawProps,
+        subtitleContext: effectiveSubtitleContext,
         items: finalItems,
         customHeaderRenderer: wrappedHeaderRenderer,
         onTogglePagination: wrappedTogglePagination,
@@ -5714,7 +5845,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       }
     }
 
-    const inboxMenuEl = targetEl?.closest?.(`#${MENU_INBOX_TOGGLE_ID}, #${MENU_INBOX_RETIRE_ID}`);
+    const inboxMenuEl = targetEl?.closest?.(`#${MENU_INBOX_TOGGLE_ID}, #${MENU_INBOX_RETIRE_ID}, #${MENU_COMPACT_SINGLE_LINE_ID}`);
     if (inboxMenuEl) {
       e.preventDefault();
       e.stopPropagation();
@@ -5727,6 +5858,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
           patch.inboxEnabledAtMs = Date.now();
         }
         void updatePrefs(patch);
+      } else if (inboxMenuEl.id === MENU_COMPACT_SINGLE_LINE_ID) {
+        void updatePrefs({ compactSingleLine: !(state.prefs.compactSingleLine === true) });
       } else {
         const cur = Number(state.prefs.inboxAutoRetireHours || 24);
         const idx = RETIRE_CYCLE.indexOf(cur);
@@ -6224,6 +6357,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     document.getElementById(MENU_OPT_ID)?.remove();
     document.getElementById(MENU_INBOX_TOGGLE_ID)?.remove();
     document.getElementById(MENU_INBOX_RETIRE_ID)?.remove();
+    document.getElementById(MENU_COMPACT_SINGLE_LINE_ID)?.remove();
     for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill, .agy-topic-held')) n.remove();
     for (const n of document.querySelectorAll('[data-agy-req-groupby]')) n.removeAttribute('data-agy-req-groupby');
     for (const n of document.querySelectorAll('[data-agy-checked]')) n.removeAttribute('data-agy-checked');

@@ -104,10 +104,7 @@ const declsOf = body => body.split(';').map(flat).filter(Boolean);
 // the stylesheet splits one visual element over a shared rule and a per-depth rule, the way a browser
 // cascade merges them, so a geometry claim has to read the union and never a single block in isolation
 const declsFor = (pseudo, depth) => {
-  const rules = [
-    ...ruleWith('"agy-nested-d"', r => r.selector.includes(`::${pseudo}`)),
-    ...ruleWith(`"agy-nested-${depth}:"`, r => r.selector.includes(`::${pseudo}`)),
-  ];
+  const rules = ruleWith(`"agy-nested-${depth}:"`, r => r.selector.includes(`::${pseudo}`));
   const out = [];
   for (const rule of rules) out.push(...declsOf(rule.body));
   return out;
@@ -486,7 +483,7 @@ test('one topic cluster is emitted whole in its earliest inbox rank segment', ()
     'row:b1/b1',
     'header:TOPIC:gamma',
     'row:g1/g1',
-    'spacer:spacer-agy-inbox-topics-tail',
+    'header:header-agy-ungrouped:inbox',
     'row:free/free',
   ]);
 
@@ -724,8 +721,11 @@ const SPINE_NOT = [
   ':not([data-sidebar-section-id$="::pos=only"])',
 ];
 
-test('the curved hairline spine is drawn on every depth except the last child of its group', () => {
-  for (const depth of ['d1', 'd2', 'd3']) {
+test('the curved hairline spine is omitted on clean d1 indentation and kept for deep d2/d3 trees', () => {
+  const d1Pseudo = cssRules('"agy-nested-d1:"').filter(r => /::(before|after)/.test(r.selector));
+  assert.equal(d1Pseudo.length, 0, 'd1 two-layer views rely on crisp indentation without vertical tree rails');
+
+  for (const depth of ['d2', 'd3']) {
     const rail = declsFor('before', depth);
     for (const needle of ['content:""', 'position:absolute', 'width:1px', 'top:0', 'bottom:0', 'pointer-events:none']) {
       assert.equal(rail.includes(needle), true, `${depth}::before must declare ${needle} once its rules cascade, or the hairline is not drawn there`);
@@ -734,13 +734,13 @@ test('the curved hairline spine is drawn on every depth except the last child of
     assert.equal(rail.includes('width:1.5px'), false, `${depth}::before still carries the retired 1.5px rail beside the new one`);
   }
 
-  const painters = ruleWith('"agy-nested-d"', r => r.selector.includes('::before') && /content:\s*""/.test(r.body));
-  assert.equal(painters.length, 1, `exactly one rule may paint the spine, seen: ${painters.map(p => p.selector).join(' | ')}`);
+  const painters = ruleWith('"agy-nested-d2:"', r => r.selector.includes('::before') && /content:\s*""/.test(r.body));
+  assert.equal(painters.length, 1, `exactly one rule may paint the deep spine, seen: ${painters.map(p => p.selector).join(' | ')}`);
   for (const needle of SPINE_NOT) {
     assert.ok(painters[0].selector.includes(needle), `${needle} is missing, so the spine of the last row overshoots it as a dead tail: ${painters[0].selector}`);
   }
 
-  const lifts = ruleWith('"agy-nested-d"', r => r.selector.endsWith('::before') && /top:\s*2px/.test(r.body));
+  const lifts = ruleWith('"agy-nested-d2:"', r => r.selector.includes('::before') && /top:\s*2px/.test(r.body));
   assert.notEqual(lifts.length, 0, 'the head row draws its spine flush with the row edge, touching the header above it');
   for (const rule of lifts) {
     assert.ok(rule.selector.includes('[data-sidebar-section-id$="::pos=first"]'), `${rule.selector} lifts a spine that is not the head of its group`);
@@ -750,9 +750,9 @@ test('the curved hairline spine is drawn on every depth except the last child of
   }
 });
 
-test('every nested row ends in a 7px curved elbow that stops at the row centre', () => {
-  const elbows = ruleWith('"agy-nested-d"', r => r.selector.endsWith('::after') && /border-bottom-left-radius/.test(r.body));
-  assert.equal(elbows.length, 1, `one rule must own the elbow, seen: ${elbows.map(r => r.selector).join(' | ')}`);
+test('deep d2/d3 nested rows end in a 7px curved elbow that stops at the row centre', () => {
+  const elbows = ruleWith('"agy-nested-d2:"', r => r.selector.includes('::after') && /border-bottom-left-radius/.test(r.body));
+  assert.equal(elbows.length, 1, `one rule must own the deep elbow, seen: ${elbows.map(r => r.selector).join(' | ')}`);
   const after = declsOf(elbows[0].body);
   for (const needle of ['content:""', 'position:absolute', 'top:0', 'height:50%', 'width:11px', 'box-sizing:border-box', 'background:transparent', 'pointer-events:none', 'border-bottom-left-radius:7px']) {
     assert.equal(after.includes(needle), true, `the elbow must declare ${needle}, seen ${after.join(' ')}`);
@@ -762,7 +762,7 @@ test('every nested row ends in a 7px curved elbow that stops at the row centre',
   assert.equal(after.includes('height:1.5px'), false, 'the retired thick tick must not survive beside the curved elbow');
   assert.equal(after.includes('top:50%'), false, 'an elbow anchored on the centre line overshoots the joint it is meant to draw');
 
-  for (const depth of ['d1', 'd2', 'd3']) {
+  for (const depth of ['d2', 'd3']) {
     const merged = declsFor('after', depth);
     for (const needle of ['border-bottom-left-radius:7px', 'width:11px', 'pointer-events:none', 'height:50%']) {
       assert.equal(merged.includes(needle), true, `${depth}::after loses ${needle} once its rules cascade`);
@@ -772,7 +772,7 @@ test('every nested row ends in a 7px curved elbow that stops at the row centre',
 
   const lifts = {};
   for (const mark of ['::pos=first', '::pos=only']) {
-    const hits = ruleWith('"agy-nested-d"', r => r.selector.endsWith(`${mark}"]::after`) && /height:\s*calc\(50%\s*-\s*\d+px\)/.test(r.body));
+    const hits = ruleWith('"agy-nested-d2:"', r => r.selector.includes(`${mark}"]::after`) && /height:\s*calc\(50%\s*-\s*\d+px\)/.test(r.body));
     assert.equal(hits.length, 1, `no elbow lift rule for ${mark}`);
     assert.ok(declsOf(hits[0].body).includes('top:2px'), `the ${mark} elbow must start 2px below the row edge`);
     lifts[mark] = Number(hits[0].body.match(/height:\s*calc\(50%\s*-\s*(\d+)px\)/)[1]);
@@ -780,25 +780,23 @@ test('every nested row ends in a 7px curved elbow that stops at the row centre',
   assert.deepEqual(lifts, { '::pos=first': 2, '::pos=only': 2 }, 'a head and a single child have to drop their joint by the same offset');
 });
 
-test('the hairline sits under the chevron at 25/39/53 and no retired geometry survives', () => {
+test('deep d2/d3 hairlines sit under the chevron at 39/53 and no retired geometry survives', () => {
   const offsets = {};
-  for (const depth of ['d1', 'd2', 'd3']) {
-    const rules = ruleWith(`"agy-nested-${depth}:"`, r => /::(before|after)/.test(r.selector) && /left:\s*\d+px/.test(r.body));
+  for (const depth of ['d2', 'd3']) {
+    const rules = ruleWith(`"agy-nested-${depth}:"`, r => /::(before|after)/.test(r.selector) && /(?:^|[;\s])left:\s*\d+px/.test(r.body));
     assert.equal(rules.length, 2, `${depth} must place both a spine and an elbow, seen ${rules.map(r => r.selector).join(' | ')}`);
-    const lefts = [...new Set(rules.map(r => Number(r.body.match(/left:\s*(\d+)px/)[1])))];
+    const lefts = [...new Set(rules.map(r => Number(r.body.match(/(?:^|[;\s])left:\s*(\d+)px/)[1])))];
     assert.equal(lefts.length, 1, `${depth} draws its spine and its elbow on different vertical lines: ${lefts.join('/')}`);
     offsets[depth] = lefts[0];
   }
-  assert.deepEqual(offsets, { d1: 25, d2: 39, d3: 53 }, 'the connector has to sit directly under the chevron centre (18/32/46 + 7px)');
-  assert.equal(new Set(Object.values(offsets)).size, 3, 'three depths drawn on one vertical line is the bug the merged rules cannot catch');
+  assert.deepEqual(offsets, { d2: 39, d3: 53 }, 'the deep connector sits directly under the d2/d3 chevron centre (32/46 + 7px)');
 
   const nestedRules = [
-    ...cssRules('"agy-nested-d"'),
     ...cssRules('"agy-nested-d1:"'),
     ...cssRules('"agy-nested-d2:"'),
     ...cssRules('"agy-nested-d3:"'),
   ];
-  assert.ok(nestedRules.length >= 12, `the gate only sees ${nestedRules.length} nested rules, so a stray block is outside its reach`);
+  assert.ok(nestedRules.length >= 9, `the gate only sees ${nestedRules.length} nested rules, so a stray block is outside its reach`);
   for (const rule of nestedRules) {
     for (const decl of declsOf(rule.body)) {
       assert.equal(['left:11px', 'left:13px', 'left:27px', 'left:41px'].includes(decl), false, `${rule.selector} still carries the retired ${decl} offset`);
@@ -1075,12 +1073,12 @@ test('Antigravity 2.43.1 Redux store supplies live summaries and blue-dot unread
     'pinned running topic keeps running + blue-dot + 3 newest read-but-unsettled members visible',
   );
   const superHdr = items.find(it => it.id === 'header-agy-req:pinned-topics/req:TOPIC:super');
-  assert.equal(superHdr._agyFoldLabel, '+3 条已归档', '4th overflow + settled + >24h retired fold into inline archived chip');
+  assert.equal(superHdr._agyFoldLabel, '另 3 条 ▸', '4th overflow + settled + >24h retired fold into inline more chip');
   assert.equal(outMeta.get('c-p1')?.heldBucket, 'inbox', 'pinned topic_held pending member carries heldBucket=inbox for hover settle button');
   assert.equal(outMeta.get('c-settled')?.heldBucket, 'idle', 'settled topic_held member flips to heldBucket=idle');
 
-  // Settling c-p1 immediately moves it into the archived fold and promotes c-p4 into the 3rd pending slot;
-  // settling a second pending item shrinks visible rows and raises the archived chip count to +4.
+  // Settling c-p1 immediately moves it into the fold and promotes c-p4 into the 3rd pending slot;
+  // settling a second pending item shrinks visible rows and raises the more chip count to 4.
   const settledOne = api.buildVirtualItemsForDims(superConvs, ['status', 'topic'], {
     inbox: { ...superInbox, settled: { ...superInbox.settled, 'c-p1': { atMs: NOW - 1_000, updatedMs: NOW - 30_000 } } },
     nowMs: NOW,
@@ -1091,7 +1089,7 @@ test('Antigravity 2.43.1 Redux store supplies live summaries and blue-dot unread
   });
   const afterSettleOne = settledOne.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:pinned-topics/req:TOPIC:super'));
   assert.deepEqual(afterSettleOne.map(it => it.cascadeId), ['c-run', 'c-blue', 'c-p2', 'c-p3', 'c-p4']);
-  assert.equal(settledOne.find(it => it.id === 'header-agy-req:pinned-topics/req:TOPIC:super')._agyFoldLabel, '+3 条已归档');
+  assert.equal(settledOne.find(it => it.id === 'header-agy-req:pinned-topics/req:TOPIC:super')._agyFoldLabel, '另 3 条 ▸');
 
   const settledTwo = api.buildVirtualItemsForDims(superConvs, ['status', 'topic'], {
     inbox: {
@@ -1110,9 +1108,71 @@ test('Antigravity 2.43.1 Redux store supplies live summaries and blue-dot unread
   });
   const afterSettleTwo = settledTwo.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:pinned-topics/req:TOPIC:super'));
   assert.deepEqual(afterSettleTwo.map(it => it.cascadeId), ['c-run', 'c-blue', 'c-p3', 'c-p4']);
-  assert.equal(settledTwo.find(it => it.id === 'header-agy-req:pinned-topics/req:TOPIC:super')._agyFoldLabel, '+4 条已归档');
+  assert.equal(settledTwo.find(it => it.id === 'header-agy-req:pinned-topics/req:TOPIC:super')._agyFoldLabel, '另 4 条 ▸');
 
   // Hover controls seam: syncRowInboxControls derives effectiveBucket from heldBucket for topic_held rows
   const syncBody = fnBody('syncRowInboxControls');
   assert.ok(syncBody.includes('meta?.isTopicHeld ? meta.heldBucket : meta?.bucket'), 'topic_held rows must render settle/followUp hover buttons via heldBucket');
+});
+
+test('Codex fusion declutter gates expanded topic right-meta, adds collapsible ungrouped header on mix, and wires compactSingleLine', () => {
+  const req = reqHeaderRender();
+  assert.ok(req.includes('if (item.isCollapsed)'), 'expanded topic headers suppress redundant right-side 3/20 and total counters');
+  assert.ok(fnBody('renderCustomHeaderElement').includes("item._agyKind === 'ungrouped-header'"), 'ungrouped subheader renders through its own dedicated branch');
+  assert.ok(widgetSrc.includes('MENU_COMPACT_SINGLE_LINE_ID'), 'Display Options exposes the native single-line compact toggle');
+  assert.ok(fnBody('uMcWrapper').includes("setting: 'off'"), 'compactSingleLine delegates cleanly to native subtitleContext off mode');
+
+  // Mixed topics + standalone in both In Progress and Inbox emit collapsible ungrouped headers
+  const mixed = [
+    { id: 'r-t', title: '运行话题', statusGroup: 'in_progress', isUnread: false, updatedAtMs: NOW - 10_000, projectKey: 'p1' },
+    { id: 'r-s', title: '运行独立', statusGroup: 'in_progress', isUnread: false, updatedAtMs: NOW - 20_000, projectKey: 'p1' },
+    { id: 'i-t', title: '收件箱话题', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 30_000, projectKey: 'p1' },
+    { id: 'i-s', title: '收件箱独立', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 40_000, projectKey: 'p1' },
+  ];
+  const ov = {
+    'r-t': { key: 'TOPIC:backend', label: '后端' },
+    'i-t': { key: 'TOPIC:ov', label: 'PC 和 OV' },
+  };
+  const openItems = api.buildVirtualItemsForDims(mixed, ['status', 'topic'], {
+    inbox: INBOX_PREFS,
+    nowMs: NOW,
+    topicOverrides: ov,
+    explicitTopicsOnly: true,
+    t: createI18n('zh-CN'),
+  });
+  assert.ok(openItems.some(it => it.id === 'header-agy-ungrouped:status:in_progress' && it._agyKind === 'ungrouped-header'));
+  assert.ok(openItems.some(it => it.id === 'header-agy-ungrouped:inbox' && it._agyKind === 'ungrouped-header'));
+
+  // Collapsing ungrouped hides standalone rows; resolveRevealPlan penetrates it
+  const collapsedItems = api.buildVirtualItemsForDims(mixed, ['status', 'topic'], {
+    inbox: INBOX_PREFS,
+    nowMs: NOW,
+    topicOverrides: ov,
+    explicitTopicsOnly: true,
+    collapsedKeys: ['col:inbox/ungrouped', 'col:status:in_progress/ungrouped'],
+    t: createI18n('zh-CN'),
+  });
+  assert.equal(collapsedItems.some(it => it.cascadeId === 'i-s'), false);
+  assert.equal(collapsedItems.some(it => it.cascadeId === 'r-s'), false);
+
+  const reveal = api.resolveRevealPlan(mixed, ['status', 'topic'], 'i-s', {
+    inbox: INBOX_PREFS,
+    nowMs: NOW,
+    topicOverrides: ov,
+    explicitTopicsOnly: true,
+    collapsedKeys: ['col:inbox/ungrouped'],
+    t: createI18n('zh-CN'),
+  });
+  assert.equal(reveal.found, true);
+  assert.deepEqual(reveal.toggleOps, [{ toggleKey: 'col:inbox/ungrouped', action: 'delete' }]);
+
+  // Pure standalone inbox (no topics) emits no redundant ungrouped shell
+  const soloInbox = api.buildVirtualItemsForDims([mixed[3]], ['status', 'topic'], {
+    inbox: INBOX_PREFS,
+    nowMs: NOW,
+    topicOverrides: {},
+    explicitTopicsOnly: true,
+    t: createI18n('zh-CN'),
+  });
+  assert.equal(soloInbox.some(it => it._agyKind === 'ungrouped-header'), false);
 });

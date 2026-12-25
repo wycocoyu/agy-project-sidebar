@@ -73,6 +73,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       pinnedTopics: [],
       groupIdleAtMs: {},
       inboxCompactLatest: false,
+      compactSingleLine: true,
     });
 
     const updated = await store.set({
