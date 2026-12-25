@@ -410,6 +410,8 @@ export function verifyGrouping(state, idSelectors) {
 
 /** List all explicit topics currently configured and their member conversations. */
 export function listTopics(state) {
+  const pinnedList = Array.isArray(state.prefs?.pinnedTopics) ? state.prefs.pinnedTopics : [];
+  const pinnedOrder = new Map(pinnedList.map((key, idx) => [key, idx]));
   const byKey = new Map();
   for (const c of state.conversations || []) {
     if (!c.reqKey || c.reqKey === 'INBOX' || c.reqKind === 'inbox') continue;
@@ -418,6 +420,7 @@ export function listTopics(state) {
         reqKey: c.reqKey,
         reqLabel: c.reqLabel || c.reqKey,
         reqKind: c.reqKind,
+        pinned: pinnedOrder.has(c.reqKey),
         count: 0,
         activeCount: 0,
         inboxCount: 0,
@@ -440,7 +443,172 @@ export function listTopics(state) {
       updatedIso: c.updatedIso,
     });
   }
-  return [...byKey.values()].sort((a, b) => (b.activeCount - a.activeCount) || (b.latestUpdatedMs - a.latestUpdatedMs));
+  return [...byKey.values()].sort((a, b) => {
+    const pa = pinnedOrder.has(a.reqKey) ? pinnedOrder.get(a.reqKey) : Number.MAX_SAFE_INTEGER;
+    const pb = pinnedOrder.has(b.reqKey) ? pinnedOrder.get(b.reqKey) : Number.MAX_SAFE_INTEGER;
+    if (pa !== pb) return pa - pb;
+    return (b.activeCount - a.activeCount) || (b.latestUpdatedMs - a.latestUpdatedMs);
+  });
+}
+
+/** List all conversations updated within the last N days across active, inbox, and idle buckets. */
+export function listRecentConversations(state, { days = 7, limit = 200, bucket = '' } = {}) {
+  const safeDays = Number.isFinite(days) && days > 0 ? days : 7;
+  const nowMs = Number.isFinite(state.nowMs) ? state.nowMs : Date.now();
+  const cutoffMs = nowMs - safeDays * 86_400_000;
+  const bucketFilter = String(bucket || '').trim().toLowerCase();
+
+  const items = (state.conversations || [])
+    .filter(c => (c.updatedAtMs || 0) >= cutoffMs)
+    .filter(c => !bucketFilter || String(c.bucket || '').toLowerCase() === bucketFilter)
+    .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))
+    .slice(0, Math.max(1, limit))
+    .map(c => ({
+      id: c.id,
+      shortId: c.id.slice(0, 8),
+      title: c.title,
+      projectKey: c.projectKey,
+      projectName: c.projectName || c.repoName || 'unassigned',
+      statusGroup: c.statusGroup,
+      bucket: c.bucket,
+      isFollowUp: Boolean(c.isFollowUp),
+      reqKey: c.reqKey,
+      reqLabel: c.reqLabel,
+      reqSource: c.reqSource || 'inbox',
+      updatedAtMs: c.updatedAtMs || 0,
+      updatedIso: c.updatedIso,
+    }));
+
+  return {
+    days: safeDays,
+    sinceIso: new Date(cutoffMs).toISOString(),
+    nowIso: new Date(nowMs).toISOString(),
+    total: items.length,
+    items,
+  };
+}
+
+function matchOverrideEntriesByTopic(overrides, topicQuery) {
+  const q = String(topicQuery || '').trim().toLowerCase();
+  if (!q) throw new Error('Provide a topic key or name');
+  const exact = [];
+  const fuzzy = [];
+  for (const [id, entry] of Object.entries(overrides || {})) {
+    const key = String(entry?.key || '').trim();
+    const label = String(entry?.label || '').trim();
+    const keyLow = key.toLowerCase();
+    const labelLow = label.toLowerCase();
+    const stripped = keyLow.replace(/^(?:topic|theme|override):/i, '');
+    if (keyLow === q || stripped === q || labelLow === q) {
+      exact.push([id, entry]);
+    } else if (labelLow.includes(q) || keyLow.includes(q)) {
+      fuzzy.push([id, entry]);
+    }
+  }
+  return exact.length > 0 ? exact : fuzzy;
+}
+
+function resolveUniqueTopicFromOverrides(overrides, topicQuery) {
+  const matched = matchOverrideEntriesByTopic(overrides, topicQuery);
+  if (matched.length === 0) return null;
+  const distinctKeys = [...new Set(matched.map(([, entry]) => entry.key))];
+  if (distinctKeys.length > 1) {
+    throw new Error(`Ambiguous topic "${topicQuery}" matched ${distinctKeys.length} topics: ${distinctKeys.join(', ')}`);
+  }
+  return {
+    key: distinctKeys[0],
+    label: matched[0][1].label || distinctKeys[0],
+    memberIds: matched.map(([id]) => id),
+  };
+}
+
+/** Rename an existing topic across all member overrides (merging if target name already exists). */
+export async function renameTopic(state, topicQuery, newName) {
+  const cleanName = String(newName || '').replace(/\s+/g, ' ').trim();
+  if (!cleanName) throw new Error('Provide a non-empty new topic name');
+  if (cleanName.length > 200) throw new Error(`New topic name exceeds 200 chars (${cleanName.length})`);
+
+  const overrides = state.prefs?.topicOverrides || {};
+  const source = resolveUniqueTopicFromOverrides(overrides, topicQuery);
+  if (!source) {
+    return { ok: false, query: topicQuery, newName: cleanName, updatedCount: 0, merged: false };
+  }
+
+  const targetLow = cleanName.toLowerCase();
+  let targetKey = source.key;
+  let targetLabel = cleanName;
+  let merged = false;
+  for (const entry of Object.values(overrides)) {
+    if (!entry || entry.key === source.key) continue;
+    const entryLabelLow = String(entry.label || '').trim().toLowerCase();
+    const entryStripped = String(entry.key || '').trim().toLowerCase().replace(/^(?:topic|theme|override):/i, '');
+    if (entryLabelLow === targetLow || entryStripped === targetLow) {
+      targetKey = entry.key;
+      targetLabel = entry.label || cleanName;
+      merged = true;
+      break;
+    }
+  }
+
+  const updates = {};
+  for (const id of source.memberIds) {
+    updates[id] = { key: targetKey, label: targetLabel };
+  }
+
+  const store = new PreferencesStore(state.paths.preferences);
+  await store.patchTopicOverrides(updates);
+
+  const prevPinned = Array.isArray(state.prefs?.pinnedTopics) ? state.prefs.pinnedTopics : [];
+  if (merged && prevPinned.includes(source.key)) {
+    const nextPinned = [targetKey, ...prevPinned.filter(k => k !== source.key && k !== targetKey)];
+    await store.set({ pinnedTopics: nextPinned });
+  }
+
+  return {
+    ok: true,
+    oldKey: source.key,
+    oldLabel: source.label,
+    newKey: targetKey,
+    newLabel: targetLabel,
+    merged,
+    updatedCount: source.memberIds.length,
+    memberIds: source.memberIds,
+  };
+}
+
+/** Pin or unpin a topic in Sidecar preferences.json (exact parity with UI header menu). */
+export async function setTopicPinned(state, topicQuery, pinned = true) {
+  const q = String(topicQuery || '').trim();
+  if (!q) throw new Error('Provide a topic key or name to pin/unpin');
+  const overrides = state.prefs?.topicOverrides || {};
+  const resolved = resolveUniqueTopicFromOverrides(overrides, q);
+  const topics = listTopics(state);
+  const liveTopic = !resolved
+    ? topics.find(t => {
+        const k = t.reqKey.toLowerCase();
+        const l = t.reqLabel.toLowerCase();
+        const stripped = k.replace(/^(?:topic|theme|override):/i, '');
+        const ql = q.toLowerCase();
+        return k === ql || stripped === ql || l === ql;
+      })
+    : null;
+  const topicKey = resolved?.key || liveTopic?.reqKey || null;
+  if (!topicKey) {
+    return { ok: false, query: topicQuery, pinned: Boolean(pinned), topicKey: null, pinnedTopics: state.prefs?.pinnedTopics || [] };
+  }
+
+  const prev = Array.isArray(state.prefs?.pinnedTopics) ? state.prefs.pinnedTopics : [];
+  const next = pinned
+    ? [topicKey, ...prev.filter(k => k !== topicKey)]
+    : prev.filter(k => k !== topicKey);
+  const store = new PreferencesStore(state.paths.preferences);
+  const updated = await store.set({ pinnedTopics: next });
+  return {
+    ok: true,
+    topicKey,
+    pinned: Boolean(pinned),
+    pinnedTopics: updated.pinnedTopics || [],
+  };
 }
 
 /** Read all Inbox conversations (active + inbox, optionally idle) plus existing topics. */
@@ -491,23 +659,19 @@ export function readInboxSummary(state, { includeIdle = false, idleLimit = 30 } 
 
 /** Dissolve an entire explicit topic by topic key or display label, restoring all members to standalone. */
 export async function dissolveTopic(state, topicQuery) {
-  const q = String(topicQuery || '').trim().toLowerCase();
-  if (!q) throw new Error('Provide a topic key or name to dissolve');
   const overrides = state.prefs?.topicOverrides || {};
-  const matchedIds = [];
-  for (const [id, entry] of Object.entries(overrides)) {
-    const key = String(entry?.key || '').trim().toLowerCase();
-    const label = String(entry?.label || '').trim().toLowerCase();
-    const stripped = key.replace(/^(?:topic|theme|override):/i, '');
-    if (key === q || stripped === q || label === q || label.includes(q) || key.includes(q)) {
-      matchedIds.push(id);
-    }
-  }
+  const matched = matchOverrideEntriesByTopic(overrides, topicQuery);
+  const matchedIds = matched.map(([id]) => id);
   if (matchedIds.length === 0) {
     return { ok: false, query: topicQuery, removedIds: [], remainingCount: Object.keys(overrides).length };
   }
+  const removedKeys = new Set(matched.map(([, entry]) => entry.key));
   const store = new PreferencesStore(state.paths.preferences);
   const updated = await store.patchTopicOverrides({}, { remove: matchedIds });
+  const prevPinned = Array.isArray(updated.pinnedTopics) ? updated.pinnedTopics : [];
+  if (prevPinned.some(k => removedKeys.has(k))) {
+    await store.set({ pinnedTopics: prevPinned.filter(k => !removedKeys.has(k)) });
+  }
   return {
     ok: true,
     query: topicQuery,
@@ -515,6 +679,12 @@ export async function dissolveTopic(state, topicQuery) {
     remainingCount: Object.keys(updated.topicOverrides || {}).length,
   };
 }
+
+const ASSIGN_COMMANDS = new Set(['check', 'apply', 'create', 'move', 'add']);
+const SHORTHAND_ASSIGN_COMMANDS = new Set(['create', 'move', 'add']);
+const APPLY_COMMANDS = new Set(['apply', 'create', 'move', 'add']);
+const REMOVE_COMMANDS = new Set(['clear', 'remove', 'ungroup']);
+const DISSOLVE_COMMANDS = new Set(['dissolve', 'delete']);
 
 function parseCliArgs(argv) {
   const [command, ...rest] = argv;
@@ -525,7 +695,10 @@ function parseCliArgs(argv) {
     noLs: false,
     matchAll: false,
     includeIdle: false,
+    days: 7,
+    bucket: '',
     limit: 25,
+    limitSet: false,
     dbPath: undefined,
     prefsPath: undefined,
     key: '',
@@ -538,24 +711,29 @@ function parseCliArgs(argv) {
     else if (arg === '--no-ls') opts.noLs = true;
     else if (arg === '--all') { opts.matchAll = true; opts.includeIdle = true; }
     else if (arg === '--include-idle') opts.includeIdle = true;
-    else if (arg === '--limit') opts.limit = Number(rest[++i] || 25);
+    else if (arg === '--days') opts.days = Number(rest[++i] || 7);
+    else if (arg === '--bucket') opts.bucket = String(rest[++i] || '').trim();
+    else if (arg === '--limit') { opts.limit = Number(rest[++i] || 25); opts.limitSet = true; }
     else if (arg === '--db') opts.dbPath = rest[++i];
     else if (arg === '--prefs') opts.prefsPath = rest[++i];
     else if (arg === '--key') opts.key = String(rest[++i] || '').trim();
     else if (arg === '--label') opts.label = String(rest[++i] || '').trim();
     else if (arg === '--topic') opts.topic = String(rest[++i] || '').trim();
     else if (arg === '--pair') specs.push(parseOverrideSpec(rest[++i], opts.label));
-    else if ((command === 'check' || command === 'apply') && arg.includes('=')) {
+    else if (ASSIGN_COMMANDS.has(command) && arg.includes('=')) {
       specs.push(parseOverrideSpec(arg, opts.label));
     } else {
       positional.push(arg);
     }
   }
+  if (SHORTHAND_ASSIGN_COMMANDS.has(command) && !opts.topic && !opts.key && positional.length >= 2) {
+    opts.topic = positional.shift();
+  }
   if (opts.topic) {
     if (!opts.key) opts.key = `TOPIC:${opts.topic}`;
     if (!opts.label) opts.label = opts.topic;
   }
-  if ((command === 'check' || command === 'apply') && positional.length > 0) {
+  if (ASSIGN_COMMANDS.has(command) && positional.length > 0) {
     if (!opts.key) {
       throw new Error('Provide --topic <name> or --key <groupKey> (with optional --label <displayLabel>) or "<id>=<key>|<label>"');
     }
@@ -568,6 +746,14 @@ function parseCliArgs(argv) {
 }
 
 function formatTextReport(command, result) {
+  if (command === 'recent') {
+    const lines = [`[Recent ${result.days}d] total=${result.total} (since ${result.sinceIso.slice(0, 10)})`];
+    for (const r of result.items) {
+      const topicTag = r.reqKey && r.reqKey !== 'INBOX' ? ` [话题: ${r.reqLabel || r.reqKey}]` : '';
+      lines.push(`  ${r.shortId} | ${r.updatedIso.slice(5, 16).replace('T', ' ')} | ${r.bucket.padEnd(6)} | ${r.projectName} | ${r.title}${topicTag}`);
+    }
+    return lines.join('\n');
+  }
   if (command === 'inbox') {
     const lines = [];
     lines.push(`[Inbox Summary] active=${result.counts.active} | inbox=${result.counts.inbox} | idle=${result.counts.idle} | topics=${result.counts.topics}`);
@@ -591,7 +777,8 @@ function formatTextReport(command, result) {
     if (result.topics.length) {
       lines.push(`\n=== 当前显式话题 (${result.topics.length}) ===`);
       for (const tp of result.topics) {
-        lines.push(`  [${tp.reqLabel}] (${tp.reqKey}) — ${tp.count} 条 (active=${tp.activeCount}, inbox=${tp.inboxCount})`);
+        const pinTag = tp.pinned ? ' [置顶]' : '';
+        lines.push(`  [${tp.reqLabel}] (${tp.reqKey})${pinTag} — ${tp.count} 条 (active=${tp.activeCount}, inbox=${tp.inboxCount})`);
       }
     }
     return lines.join('\n');
@@ -600,7 +787,8 @@ function formatTextReport(command, result) {
     if (!result.length) return 'No explicit topics configured.';
     const lines = [];
     for (const tp of result) {
-      lines.push(`[${tp.reqLabel}] (${tp.reqKey}) — ${tp.count} 条`);
+      const pinTag = tp.pinned ? ' [置顶]' : '';
+      lines.push(`[${tp.reqLabel}] (${tp.reqKey})${pinTag} — ${tp.count} 条`);
       for (const m of tp.members) {
         lines.push(`  - ${m.shortId} | ${m.bucket.padEnd(7)} | ${m.projectName} | ${m.title}`);
       }
@@ -627,14 +815,22 @@ export async function main(argv = process.argv.slice(2)) {
   if (!command || command === '--help' || command === '-h') {
     console.log([
       'Usage:',
+      '  preview-grouping.mjs recent [--days 7] [--bucket active|inbox|idle] [--limit 200] [--json]',
       '  preview-grouping.mjs inbox [--include-idle] [--limit 30] [--json]',
       '  preview-grouping.mjs topics [--json]',
       '  preview-grouping.mjs search [terms...] [--all] [--limit 25] [--json]',
       '  preview-grouping.mjs check --topic "<name>" <idOrPrefix>... [--json]',
+      '  preview-grouping.mjs create "<name>" <idOrPrefix>... [--json]',
+      '  preview-grouping.mjs move "<name>" <idOrPrefix>... [--json]',
       '  preview-grouping.mjs apply --topic "<name>" <idOrPrefix>... [--json]',
       '  preview-grouping.mjs apply --key <key> [--label <label>] <idOrPrefix>... [--json]',
+      '  preview-grouping.mjs remove <idOrPrefix>... [--json]',
       '  preview-grouping.mjs clear <idOrPrefix>... [--json]',
+      '  preview-grouping.mjs rename "<oldTopic>" "<newName>" [--json]',
+      '  preview-grouping.mjs pin "<topicKeyOrName>" [--json]',
+      '  preview-grouping.mjs unpin "<topicKeyOrName>" [--json]',
       '  preview-grouping.mjs dissolve "<topicKeyOrName>" [--json]',
+      '  preview-grouping.mjs delete "<topicKeyOrName>" [--json]',
       '  preview-grouping.mjs verify <idOrPrefix>... [--json]',
     ].join('\n'));
     return 0;
@@ -644,7 +840,9 @@ export async function main(argv = process.argv.slice(2)) {
   let result;
   let exitCode = 0;
 
-  if (command === 'inbox') {
+  if (command === 'recent') {
+    result = listRecentConversations(state, { days: opts.days, limit: opts.limitSet ? opts.limit : 200, bucket: opts.bucket });
+  } else if (command === 'inbox') {
     result = readInboxSummary(state, { includeIdle: opts.includeIdle, idleLimit: opts.limit });
   } else if (command === 'topics') {
     result = listTopics(state);
@@ -653,12 +851,19 @@ export async function main(argv = process.argv.slice(2)) {
   } else if (command === 'check') {
     result = previewGrouping(state, specs);
     if (!result.ok) exitCode = 2;
-  } else if (command === 'apply') {
+  } else if (APPLY_COMMANDS.has(command)) {
     result = await applyGrouping(state, specs);
     if (!result.ok) exitCode = 2;
-  } else if (command === 'clear' || command === 'remove' || command === 'ungroup') {
+  } else if (REMOVE_COMMANDS.has(command)) {
     result = await clearGroupingOverrides(state, positional);
-  } else if (command === 'dissolve') {
+  } else if (command === 'rename') {
+    if (positional.length < 2) throw new Error('Usage: rename "<oldTopic>" "<newName>"');
+    result = await renameTopic(state, positional[0], positional.slice(1).join(' '));
+    if (!result.ok) exitCode = 2;
+  } else if (command === 'pin' || command === 'unpin') {
+    result = await setTopicPinned(state, positional.join(' '), command === 'pin');
+    if (!result.ok) exitCode = 2;
+  } else if (DISSOLVE_COMMANDS.has(command)) {
     result = await dissolveTopic(state, positional.join(' '));
     if (!result.ok) exitCode = 2;
   } else if (command === 'verify') {

@@ -1,126 +1,123 @@
 ---
 name: agy-sidebar-grouping
 description: >-
-  Read the full Antigravity sidebar inbox and organize, aggregate, or ungroup
-  conversations into explicit sidebar Topics using agy-project-sidebar Sidecar
-  topicOverrides. Use whenever the user asks to read/review their inbox,
-  group/bundle sessions into a topic, attach a session to a topic, or
-  ungroup/dissolve a topic.
+  Manage Antigravity sidebar Topics via CLI and Sidecar topicOverrides/pinnedTopics:
+  read recent N-day or inbox conversations, create topics, move sessions into a topic,
+  remove sessions from a topic, rename, pin/unpin, or dissolve/delete topics. Use
+  whenever the user asks to 创建分组, 移动会话到分组, 移出分组, 重命名分组, 置顶分组,
+  删除/取消话题, 整理收件箱, or aggregate recent sessions into sidebar Topics.
 ---
 
-# AGY Sidebar Inbox & Explicit Topic Grouping
+# AGY Sidebar Topic & Inbox Grouping CLI
 
-Read all current Antigravity Inbox conversations and explicitly aggregate or
-ungroup related sessions into sidebar **Topics** via Sidecar
-`topicOverrides` (`preferences.json`) without mutating conversation
+Control Antigravity sidebar **Topics** (`话题`) programmatically through Sidecar
+`topicOverrides` and `pinnedTopics` (`preferences.json`) without mutating conversation
 titles, SQLite DB, `.pbtxt` files, or `last_modified_time`.
 
 ## Terminology (UI vs Storage)
 
-- **Topic** is the user-facing dimension name: the `话题 / Topic` row the plugin adds
-  to the native `Group By` menu (native `2.43.1` alone only offers
-  `Project / Status / None`).
+- **Topic (`话题`)**: The user-facing grouping dimension added to Antigravity's native
+  `Group By` menu (`Project / Topics / Status / None`).
 
-- **`topicOverrides`** is the storage key for those topics in the Sidecar
-  `preferences.json`, alongside `groupIdleAtMs`, which anchors the whole-group idle clock.
+- **`topicOverrides`**: Map of `{ conversationId: { key, label } }` stored in Sidecar
+  `preferences.json`. Cross-project topics use `TOPIC:<name>` (legacy issue keys like
+  `COC-4` remain supported).
 
-- `requirementOverrides` is legacy input only: older files are read and normalized into
-  `topicOverrides`, and nothing new is ever written under the old key.
+- **`pinnedTopics`**: Ordered list of pinned topic keys stored in `preferences.json`.
+  Pinned topics sort to the top of their section (and display a `置顶 / Pinned` badge).
 
-- A topic entry is `{ conversationId: { key, label } }`; topic keys use the
-  `TOPIC:<name>` form, and legacy issue keys such as `COC-4` remain supported.
+- **`groupIdleAtMs`**: Whole-group idle anchor timestamp per topic key used for sticky
+  Running status and the 24h inbox retirement clock.
 
-- `groupIdleAtMs` holds one idle-since timestamp per topic key. Entries are not reclaimed
-  when a topic dissolves: they age out through the newest-1000 cap instead, so dissolving
-  and recreating a topic can inherit a stale anchor until the group turns idle again.
+## Explicit Opt-In Boundary
 
-## Explicit Opt-In Boundary (Default Standalone)
+- **Default standalone**: New conversations stay flat in the Inbox (`explicitTopicsOnly: true`).
+  Only create, move, rename, pin, or dissolve topics when the user asks.
 
-- **Default standalone**: every new conversation stays a flat standalone session in the
-  Inbox view (`explicitTopicsOnly: true`). Never auto-create or silently merge topics
-  unless the user explicitly asks to organize, aggregate, or clean up sessions.
+- **Zero DB mutation**: Always operate through `preview-grouping.mjs` (or the `agy-topic`
+  symlink if linked on `PATH`). Never edit AGY SQLite or `.pbtxt` files directly.
 
-- **Zero title / DB mutation**: write only to Sidecar `topicOverrides` via
-  `preview-grouping.mjs` (or `/api/topic-overrides`). Never edit AGY SQLite,
-  `.pbtxt` files, or `last_modified_time`.
+- **Sticky group behavior**: Conversations sharing a topic stay together in `Running`
+  until every member is idle, then move to `Idle` atomically.
 
-- **Cross-project topics by default**: prefer `--topic "<话题名>"` (writes
-  `TOPIC:<name>`), which spans workspaces cleanly without splitting across projects.
+## UI Menu vs CLI Parity
 
-- **Grouping changes section behaviour**: conversations that share a topic are moved
-  between `Running` and `Idle` as one unit, and the 24h inbox retirement clock starts
-  when the whole group turns idle. Say so before bundling sessions the user still
-  expects to see individually.
+Both the sidebar UI (native row right-click / `···` menu + 4-action topic header menu)
+and this CLI read and write the exact same `preferences.json` state (`topicOverrides` +
+`pinnedTopics`):
 
-## Row Menu vs This CLI
+- Use the **UI** for single-session right-click moves or quick header Pin / Complete / Rename / Ungroup.
+- Use this **CLI** for multi-session batch aggregation (e.g., scanning the last 7 days and
+  grouping dozens of sessions across projects in one pass) or agent-driven automation.
 
-Sidebar rows now carry topic actions in their native context menu: `New topic & assign`,
-`Move to topic` (recency-sorted, 8 entries plus `More…`), and `Remove from topic`.
+## CLI Entrypoint
 
-- The menu writes the same `topicOverrides` entries this CLI writes, so the two paths are
-  interchangeable and neither adds storage.
-
-- Aggregating many sessions at once stays CLI-only (`preview-grouping.mjs apply`); the menu
-  never multi-selects.
-
-- Dissolving a topic and renaming a topic are CLI-only (`dissolve`, or re-assign with
-  `apply --topic`), because the menu has no such items.
-
-## Script Path
-
-Installed path (created by `manage.py install`, which copies `plugin.json`, `assets`,
-`compat`, `sidecars` and `skills` into the plugin directory):
+Installed plugin path (populated by `manage.py install`):
 
 ```bash
-~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs
+CLI="$HOME/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs"
 ```
 
-That directory only exists once the plugin is installed. If it is missing, run the script
-from the checkout instead (`<repo>/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs`)
-or install first.
+If `agy-topic` is symlinked into `~/.local/bin/agy-topic`, you can call `agy-topic <subcommand>` directly.
 
-## Workflow
+## Commands Reference
 
-1. **Read the entire Inbox (and current topics)**:
+### 1. Inspect Conversations & Current Topics
 
-   ```bash
-   node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs inbox
-   ```
+```bash
+# List all conversations from the last 7 days (active + inbox + idle)
+node "$CLI" recent --days 7 --limit 200
 
-   Pass `--include-idle --limit 30` to also include recent `Idle` sessions, or `--json`
-   for structured data. To list only existing topics:
+# Read active + inbox summary (pass --include-idle to include idle rows)
+node "$CLI" inbox --include-idle --limit 30
 
-   ```bash
-   node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs topics
-   ```
+# List current explicit topics (pinned first) and their members
+node "$CLI" topics
 
-2. **Search historical sessions by keyword (when aggregating older threads)**:
+# Search conversations by OR keywords (add --all for strict AND)
+node "$CLI" search "OV" "OpenViking" --limit 30
+```
 
-   ```bash
-   node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs search "<keyword>"
-   ```
+### 2. Create Topic / Move Sessions Into Topic
 
-3. **Aggregate sessions into a topic (dry-run then apply)**:
+```bash
+# Preview before writing (checks cross-project splits and validation)
+node "$CLI" check --topic "AGY 长任务机制" <id1> <id2>
 
-   ```bash
-   node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs apply \
-     --topic "AGY侧边栏重构" \
-     <id1> <id2>
-   ```
+# Create a topic or move sessions into an existing topic (shorthand)
+node "$CLI" create "AGY 长任务机制" <id1> <id2>
+node "$CLI" move "AGY 长任务机制" <id3>
 
-   Use `check` instead of `apply` for a dry-run preview first. Issue keys such as
-   `--key "COC-4" --label "..."` remain supported.
+# Canonical apply form (supports --topic or legacy --key / --label)
+node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs apply --topic "AGY 长任务机制" <id1> <id2>
+```
 
-4. **Ungroup specific sessions OR dissolve an entire topic**:
+### 3. Remove Sessions, Rename, Pin / Unpin, Dissolve (Delete Topic)
 
-   - Restore selected sessions back to standalone:
+```bash
+# Remove specific sessions back to standalone (aliases: remove / clear / ungroup)
+node "$CLI" remove <id1> <id2>
 
-     ```bash
-     node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs clear <id1> <id2>
-     ```
+# Rename an existing topic across all members (merges cleanly on name collision)
+node "$CLI" rename "旧话题名" "新话题名"
 
-   - Dissolve an entire topic back to standalone sessions:
+# Pin or unpin a topic to the top of its section
+node "$CLI" pin "AGY 长任务机制"
+node "$CLI" unpin "AGY 长任务机制"
 
-     ```bash
-     node ~/.gemini/config/plugins/agy-project-sidebar/skills/agy-sidebar-grouping/scripts/preview-grouping.mjs dissolve "AGY侧边栏重构"
-     ```
+# Dissolve / delete a topic completely (keeps all conversations intact)
+node "$CLI" dissolve "旧话题名"
+node "$CLI" delete "旧话题名"
+
+# Verify that a set of sessions resolves to one unified topic
+node "$CLI" verify <id1> <id2>
+```
+
+Append `--json` to any command for machine-readable output.
+
+## Recommended Batch Workflow (e.g. Last 7 Days Auto-Aggregation)
+
+1. Run `node "$CLI" recent --days 7 --limit 200 --json` to pull every conversation updated in the last 7 days.
+2. Run `node "$CLI" topics` to inspect existing topics and avoid duplicating names.
+3. Classify matching conversation IDs per topic, dry-run with `check --topic "<name>" <ids...>`, then execute `apply --topic "<name>" <ids...>`.
+4. Confirm final state with `node "$CLI" topics` and report each topic's member count and list.

@@ -8,11 +8,16 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   applyGrouping,
   clearGroupingOverrides,
+  dissolveTopic,
+  listRecentConversations,
+  listTopics,
   loadSidebarState,
   parseOverrideSpec,
   previewGrouping,
   readInboxSummary,
+  renameTopic,
   searchConversations,
+  setTopicPinned,
   summarizeSearchFragmentation,
   validateOverrideEntry,
   validateTitle,
@@ -214,6 +219,83 @@ test('previewGrouping, applyGrouping, verifyGrouping, and clear write Sidecar ov
     assert.equal(dissolved.ok, true);
     assert.equal(dissolved.removedIds.length, 2);
     assert.equal(dissolved.remainingCount, 0);
+
+    // 5) recent --days, create/move, pin/unpin, rename (with pin transfer), and dissolve clearing pin
+    const recentOut = execFileSync(process.execPath, [
+      'skills/agy-sidebar-grouping/scripts/preview-grouping.mjs',
+      'recent', '--days', '2',
+      '--db', dbPath, '--prefs', prefsPath, '--no-ls', '--json',
+    ], { encoding: 'utf8' });
+    const recentNow = listRecentConversations(
+      await loadSidebarState({ dbPath, prefsPath, useLs: false, nowMs: Date.parse('2026-11-16T08:00:00Z') }),
+      { days: 2 },
+    );
+    assert.equal(recentNow.total, 2);
+    assert.deepEqual(recentNow.items.map(i => i.shortId), ['8f158ad9', '5c3cb349']);
+    assert.equal(typeof JSON.parse(recentOut).days, 'number');
+
+    const createdOut = execFileSync(process.execPath, [
+      'skills/agy-sidebar-grouping/scripts/preview-grouping.mjs',
+      'create', '客服', '8f158ad9',
+      '--db', dbPath, '--prefs', prefsPath, '--no-ls', '--json',
+    ], { encoding: 'utf8' });
+    assert.equal(JSON.parse(createdOut).verified.uniqueReqKeys[0], 'TOPIC:客服');
+
+    const movedOut = execFileSync(process.execPath, [
+      'skills/agy-sidebar-grouping/scripts/preview-grouping.mjs',
+      'move', '客服', '5c3cb349',
+      '--db', dbPath, '--prefs', prefsPath, '--no-ls', '--json',
+    ], { encoding: 'utf8' });
+    assert.equal(JSON.parse(movedOut).verified.items.length, 1);
+
+    const createSecond = execFileSync(process.execPath, [
+      'skills/agy-sidebar-grouping/scripts/preview-grouping.mjs',
+      'create', '开源', '89da3169',
+      '--db', dbPath, '--prefs', prefsPath, '--no-ls', '--json',
+    ], { encoding: 'utf8' });
+    assert.equal(JSON.parse(createSecond).ok, true);
+
+    const pinned = await setTopicPinned(
+      await loadSidebarState({ dbPath, prefsPath, useLs: false }),
+      '开源',
+      true,
+    );
+    assert.equal(pinned.ok, true);
+    assert.deepEqual(pinned.pinnedTopics, ['TOPIC:开源']);
+    const topicsAfterPin = listTopics(await loadSidebarState({ dbPath, prefsPath, useLs: false }));
+    assert.equal(topicsAfterPin[0].reqKey, 'TOPIC:开源');
+    assert.equal(topicsAfterPin[0].pinned, true);
+
+    const renamed = await renameTopic(
+      await loadSidebarState({ dbPath, prefsPath, useLs: false }),
+      '开源',
+      '申请开源',
+    );
+    assert.equal(renamed.ok, true);
+    assert.equal(renamed.newLabel, '申请开源');
+    assert.equal(renamed.merged, false);
+
+    // Rename collision merges into target and transfers pin
+    const mergedRename = await renameTopic(
+      await loadSidebarState({ dbPath, prefsPath, useLs: false }),
+      '申请开源',
+      '客服',
+    );
+    assert.equal(mergedRename.ok, true);
+    assert.equal(mergedRename.merged, true);
+    assert.equal(mergedRename.newKey, 'TOPIC:客服');
+    const afterMergeState = await loadSidebarState({ dbPath, prefsPath, useLs: false });
+    assert.deepEqual(afterMergeState.prefs.pinnedTopics, ['TOPIC:客服']);
+
+    const unpinned = await setTopicPinned(afterMergeState, '客服', false);
+    assert.deepEqual(unpinned.pinnedTopics, []);
+
+    await setTopicPinned(await loadSidebarState({ dbPath, prefsPath, useLs: false }), '客服', true);
+    const dissolvedWithPin = await dissolveTopic(await loadSidebarState({ dbPath, prefsPath, useLs: false }), '客服');
+    assert.equal(dissolvedWithPin.ok, true);
+    assert.equal(dissolvedWithPin.removedIds.length, 3);
+    const afterDissolve = await loadSidebarState({ dbPath, prefsPath, useLs: false });
+    assert.deepEqual(afterDissolve.prefs.pinnedTopics, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
