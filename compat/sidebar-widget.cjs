@@ -1456,7 +1456,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     for (const g of clusters) {
       const b = buckets[g.highestStatus] || buckets.idle;
-      b.rawCount += g.items.length;
+      // boundary: 顶栏状态桶只数真正活跃的成员，空闲留组会话留在组头微标与 idle 桶
+      b.rawCount += g.highestStatus === 'blocked'
+        ? g.blockedCount
+        : (g.highestStatus === 'in_progress' ? g.runningCount : g.items.length);
       b.entries.push(g);
     }
 
@@ -2317,6 +2320,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       planTopicRename,
       planTopicUngroup,
       buildInboxSettlePlan,
+      getStatusGroup,
+      nativeStatusGroupFromGroupId,
+      resolveLiveStatusGroup,
     };
   }
 
@@ -4379,6 +4385,24 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return { summaries: bestSummaries, projectsById: mergedProjects };
   }
 
+  function nativeStatusGroupFromGroupId(groupId) {
+    if (groupId === 'status-blocked') return 'blocked';
+    if (groupId === 'status-in-progress') return 'in_progress';
+    if (groupId === 'status-idle') return 'idle';
+    return '';
+  }
+
+  // boundary: 原生 row 是实时信号，SQLite 快照约 1.5s 滞后。blocked/in_progress 一律提升；
+  // 原生明确 idle 时只压掉 notFullyIdle 撑起的活跃，显式 blocked（WAITING）保留。
+  function resolveLiveStatusGroup(conv, nativeStatus) {
+    if (nativeStatus === 'blocked' || nativeStatus === 'in_progress') return nativeStatus;
+    const baseGroup = getStatusGroup(conv);
+    if (nativeStatus === 'idle' && conv.notFullyIdle === true
+      && !Number(conv.backgroundTaskCount || 0) && !conv.hasRunningSubagents
+      && baseGroup === 'in_progress') return 'idle';
+    return baseGroup;
+  }
+
   function buildLiveConversations(uMcFiber, postMainItems, excludedIds, archivedOnly, nativeSettings = {}) {
     const activeChatId = markActiveChatViewed();
     const collectorMap = new Map();
@@ -4388,6 +4412,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     const activeFilters = nativeSettings?.activeFilters || [];
     const visibleRowIds = new Set();
+    const nativeStatusById = new Map();
+    for (const it of postMainItems || []) {
+      if (it?.type !== 'row') continue;
+      const nativeStatus = nativeStatusGroupFromGroupId(it.groupId);
+      const key = it.cascadeId || it.id;
+      if (nativeStatus && key) nativeStatusById.set(key, nativeStatus);
+    }
     let postMainHasCollapseOrShowMore = false;
     for (const it of postMainItems || []) {
       if (it?.type === 'row' && (it.cascadeId || it.id)) {
@@ -4409,9 +4440,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         if (!useExactVisibleFilter && activeFilters.length > 0 && !matchesNativeFilter(c, null, activeFilters, visibleRowIds, nowMs)) {
           continue;
         }
+        const statusGroup = resolveLiveStatusGroup(c, nativeStatusById.get(c.id));
         fallbackList.push({
           ...c,
-          statusGroup: getStatusGroup(c),
+          statusGroup,
+          status: statusGroup === 'idle' ? 'idle' : 'running',
           isUnread: Boolean(c.isUnread) && c.id !== activeChatId,
         });
       }
@@ -4444,7 +4477,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
       const statusGroup = (sum.waitingSteps?.length ?? 0) > 0
         ? 'blocked'
-        : ((sum.notFullyIdle || sum.status === 2 || sum.status === 4) ? 'in_progress' : 'idle');
+        : ((sum.notFullyIdle || Number(sum.backgroundTaskCount || 0) > 0 || sum.hasRunningSubagents
+          || sum.status === 2 || sum.status === 4) ? 'in_progress' : 'idle');
 
       const markedAsUnread = Boolean(sum.annotations?.markedAsUnread);
       let isUnread = false;

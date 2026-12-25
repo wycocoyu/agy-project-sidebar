@@ -130,7 +130,9 @@ test('buildSidebarSnapshot resolves workspace_uris fallback, clusters >=2 themes
   });
 
   assert.equal(snap.stats.totalConversations, 4);
-  assert.equal(snap.stats.runningCount, 1);
+  // c3 is IDLE in SQLite but carries not_fully_idle=1 (its turn is parked on a background subagent,
+  // swarm worker or live goal), so it counts active: c1 RUNNING and c3 IDLE+not_fully_idle are the two.
+  assert.equal(snap.stats.runningCount, 2);
 
   const byId = Object.fromEntries(snap.conversations.map(c => [c.id, c]));
   assert.equal(byId.c1.projectKey, 'p-ark-sub');
@@ -142,11 +144,70 @@ test('buildSidebarSnapshot resolves workspace_uris fallback, clusters >=2 themes
   assert.equal(byId.c2.statusGroup, 'idle');
   assert.equal(byId.c2.reqKey, 'p-ark-sub::THEME:通用runner实现');
   assert.equal(byId.c3.isUnassigned, true);
-  assert.equal(byId.c3.statusGroup, 'idle');
+  assert.equal(byId.c3.statusGroup, 'in_progress');
+  assert.equal(byId.c3.status, 'running');
+  assert.equal(byId.c3.notFullyIdle, true);
   assert.equal(byId.c3.repoName, 'unrelated');
   assert.equal(byId.c3.reqKey, 'INBOX');
   assert.equal(byId['c5-waiting'].statusGroup, 'blocked');
   assert.equal(byId['c4-archived'], undefined);
+});
+
+// The misclassification this whole change is about: SQLite keeps a parked row at
+// CASCADE_RUN_STATUS_IDLE and only sets not_fully_idle=1, so the status column alone cannot tell
+// "finished" from "waiting on a background worker". Priority must stay WAITING > not_fully_idle >
+// idle, and a row that is neither may not drift into running.
+test('buildSidebarSnapshot treats not_fully_idle=1 as active without stealing the WAITING bucket', () => {
+  const rawProjects = [
+    { id: 'p1', name: 'solo', projectResources: { resources: [{ gitFolder: { folderUri: 'file:///tmp/ws/solo' } }] } },
+  ];
+  const rows = [
+    ['idle-clean', 'CASCADE_RUN_STATUS_IDLE', 0],
+    ['idle-sticky', 'CASCADE_RUN_STATUS_IDLE', 1],
+    ['waiting-sticky', 'CASCADE_RUN_STATUS_WAITING', 1],
+    ['waiting-plain', 'CASCADE_RUN_STATUS_WAITING', 0],
+    ['running-plain', 'CASCADE_RUN_STATUS_RUNNING', 0],
+    ['busy-sticky', 'CASCADE_RUN_STATUS_BUSY', 1],
+  ].map(([id, status, notFullyIdle], i) => ({
+    conversation_id: id,
+    title: `1115 | \u8c03\u8bd5 | ${id}`,
+    status,
+    not_fully_idle: notFullyIdle,
+    project_id: 'p1',
+    workspace_uris: '[]',
+    last_modified_time: `2026-11-15 ${String(10 - i).padStart(2, '0')}:00:00+00:00`,
+  }));
+
+  const snap = buildSidebarSnapshot({ rawProjects, rows });
+  const byId = Object.fromEntries(snap.conversations.map(c => [c.id, c]));
+
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(byId).map(([id, c]) => [id, `${c.statusGroup}/${c.status}`])),
+    {
+      'idle-clean': 'idle/idle',
+      'idle-sticky': 'in_progress/running',
+      'waiting-sticky': 'blocked/running',
+      'waiting-plain': 'blocked/idle',
+      'running-plain': 'in_progress/running',
+      'busy-sticky': 'in_progress/running',
+    },
+  );
+
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(byId).map(([id, c]) => [id, c.notFullyIdle])),
+    {
+      'idle-clean': false,
+      'idle-sticky': true,
+      'waiting-sticky': true,
+      'waiting-plain': false,
+      'running-plain': false,
+      'busy-sticky': true,
+    },
+  );
+
+  // stats.runningCount reads status, so a WAITING row with no background work left stays out of it
+  assert.equal(snap.stats.runningCount, 4);
+  assert.equal(snap.stats.totalConversations, 6);
 });
 
 test('buildSidebarSnapshot scopes numeric #N / PR#N per project while keeping MUL/Q global', () => {
