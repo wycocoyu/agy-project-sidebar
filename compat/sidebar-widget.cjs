@@ -1095,9 +1095,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       groupId: `agy-fold:${gPathKey}`,
       isIndented: true,
       label: (expanded
-        ? (t.collapseReadIdle || '▾ 收起 {n} 条已读空闲会话')
-        : (t.expandReadIdle || '▸ 展开其余 {n} 条已读空闲会话')).replace('{n}', String(foldedCount)),
-      _agyIndentPx: depth * 14,
+        ? (t.collapseReadIdle || '收起已读')
+        : (t.expandReadIdle || '+{n} 条已读')).replace('{n}', String(foldedCount)),
+      // Antigravity's indented show-more already wraps with pl-5 (20px) + pl-2.5 (10px), so depth 1 needs 0 extra indent.
+      _agyIndentPx: Math.max(0, depth - 1) * 14,
     };
   }
 
@@ -1420,14 +1421,17 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           groupId: `agy-fold:${gPathKey}`,
           isIndented: true,
           label: (foldExpanded
-            ? (t.collapseInboxRead || '▾ 收起 {n} 条已读会话')
-            : (t.expandInboxRead || '▸ 展开其余 {n} 条已读会话')
+            ? (t.collapseInboxRead || '收起已读')
+            : (t.expandInboxRead || '+{n} 条已读')
           ).replace('{n}', String(foldedRead.length)),
-          _agyIndentPx: 14,
+          _agyIndentPx: 0,
         });
       }
     };
 
+    // Group all topic clusters cleanly at the top of Inbox before standalone rows so topics and
+    // flat chats never interleave; within topics, keep pinned-first and rank-segment order.
+    const standaloneOut = [];
     for (const seg of segments) {
       const segKeys = [];
       for (const [reqKey, rank] of highestInboxRank.entries()) {
@@ -1438,7 +1442,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       }
       for (const e of seg.entries) {
         if (!isInboxClusterEntry(e)) {
-          out.push({
+          standaloneOut.push({
             type: 'row',
             id: e.conv.id,
             cascadeId: e.conv.id,
@@ -1450,6 +1454,14 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         pushCluster(e.conv.reqKey);
       }
     }
+    if (out.length > 0 && standaloneOut.length > 0) {
+      out.push({
+        type: 'spacer',
+        id: 'spacer-agy-inbox-topics-tail',
+        height: 8,
+      });
+    }
+    out.push(...standaloneOut);
     return out;
   }
 
@@ -1577,14 +1589,20 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       b.entries.push(g);
     }
 
+    const sortTopicsFirst = (a, b, cmp) => {
+      const ag = a.kind === 'group' ? 0 : 1;
+      const bg = b.kind === 'group' ? 0 : 1;
+      if (ag !== bg) return ag - bg;
+      return cmp(a, b);
+    };
     for (const bKey of ['blocked', 'in_progress']) {
-      buckets[bKey].entries.sort((a, b) => (b.latestActiveMs || 0) - (a.latestActiveMs || 0));
+      buckets[bKey].entries.sort((a, b) => sortTopicsFirst(a, b, (x, y) => (y.latestActiveMs || 0) - (x.latestActiveMs || 0)));
       buckets[bKey].entries = orderByPinnedTopics(buckets[bKey].entries, opts.pinnedTopics);
     }
-    buckets.idle.entries.sort((a, b) => {
-      if (Boolean(a.isUnread) !== Boolean(b.isUnread)) return a.isUnread ? -1 : 1;
-      return (b.latestMs || 0) - (a.latestMs || 0);
-    });
+    buckets.idle.entries.sort((a, b) => sortTopicsFirst(a, b, (x, y) => {
+      if (Boolean(x.isUnread) !== Boolean(y.isUnread)) return x.isUnread ? -1 : 1;
+      return (y.latestMs || 0) - (x.latestMs || 0);
+    }));
     buckets.idle.entries = orderByPinnedTopics(buckets.idle.entries, opts.pinnedTopics);
 
     const out = [];
@@ -1635,10 +1653,18 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       }
       const singleGroupId = depth > 0 ? `agy-nested-d${Math.min(depth, 3)}:${statusPathKey}` : bucket.nativeId;
       const singleTotal = visible.reduce((n, e) => n + (e.kind === 'single' ? 1 : 0), 0);
+      const hasGroupsInVisible = visible.some(e => e.kind === 'group');
       let singleIdx = 0;
 
       for (const entry of visible) {
         if (entry.kind === 'single') {
+          if (singleIdx === 0 && hasGroupsInVisible) {
+            out.push({
+              type: 'spacer',
+              id: `spacer-agy-${statusPathKey}-tail`,
+              height: 6,
+            });
+          }
           out.push({
             type: 'row',
             id: entry.conv.id,
@@ -2043,8 +2069,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       envCloud: 'Remote',
       standalone: 'Standalone',
       showMore: 'Show more',
-      expandReadIdle: '▸ 展开其余 {n} 条已读空闲会话',
-      collapseReadIdle: '▾ 收起 {n} 条已读空闲会话',
+      expandReadIdle: '+{n} 条已读',
+      collapseReadIdle: '收起已读',
       inboxCompactExpand: '▸ 展开其余 {n} 条',
       inboxCompactCollapse: '▾ 收起，仅保留最新 1 条',
       pinnedTopicsTitle: '置顶话题',
@@ -2680,8 +2706,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       envLocal: raw.envLocal || 'This Computer',
       envCloud: raw.envCloud || 'Remote',
       showMore: raw.showMore || 'Show more',
-      expandReadIdle: raw.expandReadIdle || '▸ 展开其余 {n} 条已读空闲会话',
-      collapseReadIdle: raw.collapseReadIdle || '▾ 收起 {n} 条已读空闲会话',
+      expandReadIdle: raw.expandReadIdle || '+{n} 条已读',
+      collapseReadIdle: raw.collapseReadIdle || '收起已读',
       revealLabel: raw.revealLabel || '定位',
       viewInbox: raw.viewInbox || '收件箱',
       viewTopics: raw.viewTopics || '话题',
@@ -2698,8 +2724,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       inboxCompactToggle: raw.inboxCompactToggle || '精简模式：仅保留最新 1 条',
       inboxCompactExpand: raw.inboxCompactExpand || '▸ 展开其余 {n} 条',
       inboxCompactCollapse: raw.inboxCompactCollapse || '▾ 收起，仅保留最新 1 条',
-      expandInboxRead: raw.expandInboxRead || '▸ 展开其余 {n} 条已读会话',
-      collapseInboxRead: raw.collapseInboxRead || '▾ 收起 {n} 条已读会话',
+      expandInboxRead: raw.expandInboxRead || '+{n} 条已读',
+      collapseInboxRead: raw.collapseInboxRead || '收起已读',
       settleAllInbox: raw.settleAllInbox || '一键全部完成（清空收件箱，保留📌待续）',
       toastSettledAll: raw.toastSettledAll || '已清空收件箱 {n} 条会话至 Idle',
     };
@@ -2787,7 +2813,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   width: 1px;
   pointer-events: none;
   background-color: var(--border, rgba(127,127,127,0.2));
-  background-color: color-mix(in srgb, currentColor 14%, transparent);
+  background-color: color-mix(in srgb, currentColor 20%, transparent);
 }
 [data-sidebar-section-id^="agy-nested-d1:"]::after { left: 11px; }
 [data-sidebar-section-id^="agy-nested-d2:"]::after { left: 25px; }
@@ -2802,9 +2828,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   background: transparent;
   pointer-events: none;
   border-left: 1px solid var(--border, rgba(127,127,127,0.2));
-  border-left-color: color-mix(in srgb, currentColor 14%, transparent);
+  border-left-color: color-mix(in srgb, currentColor 20%, transparent);
   border-bottom: 1px solid var(--border, rgba(127,127,127,0.2));
-  border-bottom-color: color-mix(in srgb, currentColor 14%, transparent);
+  border-bottom-color: color-mix(in srgb, currentColor 20%, transparent);
   border-bottom-left-radius: 7px;
 }
 [data-sidebar-section-id^="agy-nested-d"][data-sidebar-section-id$="::pos=only"]::after {
@@ -2822,7 +2848,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   transition: background-color 120ms ease;
 }
 .agy-native-req-btn .truncate {
-  color: var(--foreground, inherit);
+  color: color-mix(in srgb, var(--foreground, inherit) 82%, transparent);
 }
 .agy-topic-pinned-badge {
   flex-shrink: 0;

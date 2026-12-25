@@ -278,8 +278,9 @@ test('Requirement, Status + Requirement, and Requirement + Status produce distin
   assert.ok(srM770Idx >= 0 && idleSlice[srM770Idx].isCollapsed === true && idleSlice[srM770Idx]._agyUnread === 1);
   assert.ok(sr2814Idx >= 0 && idleSlice[sr2814Idx].isCollapsed === true && idleSlice[sr2814Idx].count === 1);
   assert.ok(srQ180Idx >= 0 && idleSlice[srQ180Idx].isCollapsed === true && idleSlice[srQ180Idx].count === 2);
-  assert.ok(sr3Idx < srUnrPlainIdx && srUnrPlainIdx < srM770Idx && srM770Idx < srNowIdx);
-  assert.ok(srNowIdx < sr2814Idx && sr2814Idx < srQ180Idx);
+  // Topics cluster cleanly at the top of Idle (unread topics first, then read topics), followed by standalone rows
+  assert.ok(sr3Idx < srM770Idx && srM770Idx < sr2814Idx && sr2814Idx < srQ180Idx);
+  assert.ok(srQ180Idx < srUnrPlainIdx && srUnrPlainIdx < srNowIdx);
 
   // 2) Requirement only: NO top status headers; #-free req headers on top + collapsed Standalone (with unread indicator) at bottom
   const itemsR = buildVirtualItemsForDims(sampleConvs, ['requirement']);

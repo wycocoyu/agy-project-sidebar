@@ -156,9 +156,10 @@ test('buildInboxSectionItems groups only when asked, and the default is the flat
     project(nested),
     [
       '{"_agyDepth":0,"_agyIconName":"inbox","_agyInboxKind":"inbox","_agyKind":"top-header","_agySettleableIds":["i-read"],"_agyToggleKey":"col:inbox","_agyUnread":0,"_agyUnreadIds":[],"count":2,"id":"header-inbox","isCollapsed":false,"label":"Inbox","type":"header"}',
-      '{"cascadeId":"i-follow","groupId":"inbox","id":"i-follow","isIndented":true,"type":"row"}',
       '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700018000000,"_agyRunning":0,"_agyToggleKey":"col:inbox/req:TOPIC:beta","_agyTopicKey":"TOPIC:beta","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:inbox/req:TOPIC:beta","isCollapsed":false,"label":"BETA","type":"header"}',
       '{"cascadeId":"i-read","groupId":"agy-nested-d1:inbox/req:TOPIC:beta::pos=only","id":"i-read","isIndented":true,"type":"row"}',
+      '{"height":8,"id":"spacer-agy-inbox-topics-tail","type":"spacer"}',
+      '{"cascadeId":"i-follow","groupId":"inbox","id":"i-follow","isIndented":true,"type":"row"}',
     ],
   );
 });

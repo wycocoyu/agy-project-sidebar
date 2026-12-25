@@ -82,6 +82,7 @@ const BASELINE_GROUPED = [
   '{"cascadeId":"n1","groupId":"agy-nested-d1:inbox/req:TOPIC:alpha::pos=only","id":"n1","isIndented":true,"type":"row"}',
   '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700028800000,"_agyRunning":0,"_agyToggleKey":"col:inbox/req:TOPIC:beta","_agyTopicKey":"TOPIC:beta","_agyTotal":1,"_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy-req:inbox/req:TOPIC:beta","isCollapsed":false,"label":"BETA","type":"header"}',
   '{"cascadeId":"n2","groupId":"agy-nested-d1:inbox/req:TOPIC:beta::pos=only","id":"n2","isIndented":true,"type":"row"}',
+  '{"height":8,"id":"spacer-agy-inbox-topics-tail","type":"spacer"}',
   ROW('n3'),
 ];
 
@@ -891,13 +892,13 @@ test('Inbox topic groups keep unread + latest 1 visible and fold older read memb
   // Topic 1 (2 unread + 1 older read): shows u1, u2 and folds r-old
   const longRunRows = items.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:inbox/req:TOPIC:agy 长任务机制'));
   assert.deepEqual(longRunRows.map(it => it.cascadeId), ['u1', 'u2']);
-  assert.ok(items.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:agy 长任务机制' && it.label === '▸ 展开其余 1 条已读会话'));
+  assert.ok(items.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:agy 长任务机制' && it.label === '+1 条已读'));
 
   // Topic 2 (all 3 read): keeps only latest 1 (pc-new) with ::pos=only and folds pc-old1, pc-old2
   const pcRows = items.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:inbox/req:TOPIC:pc 和 ov'));
   assert.deepEqual(pcRows.map(it => it.cascadeId), ['pc-new']);
   assert.equal(pcRows[0].groupId, 'agy-nested-d1:inbox/req:TOPIC:pc 和 ov::pos=only');
-  assert.ok(items.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:pc 和 ov' && it.label === '▸ 展开其余 2 条已读会话'));
+  assert.ok(items.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:pc 和 ov' && it.label === '+2 条已读'));
 
   // Expanding pc fold reveals all 3 with collapse label
   const expanded = api.buildVirtualItemsForDims(convs, ['status', 'topic'], {
@@ -910,7 +911,7 @@ test('Inbox topic groups keep unread + latest 1 visible and fold older read memb
   });
   const pcRowsExp = expanded.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:inbox/req:TOPIC:pc 和 ov'));
   assert.deepEqual(pcRowsExp.map(it => it.cascadeId), ['pc-new', 'pc-old1', 'pc-old2']);
-  assert.ok(expanded.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:pc 和 ov' && it.label === '▾ 收起 2 条已读会话'));
+  assert.ok(expanded.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:pc 和 ov' && it.label === '收起已读'));
 
   // resolveRevealPlan penetrates the inbox topic fold to locate pc-old2
   const plan = api.resolveRevealPlan(convs, ['status', 'topic'], 'pc-old2', {

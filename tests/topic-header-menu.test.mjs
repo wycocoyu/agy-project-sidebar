@@ -91,7 +91,7 @@ const reqHeaderRender = () => {
 // a pseudo element is only visible if the engine that drops color-mix still has a plain value for the
 // same property, so the fallback has to be written before the mix and never after it. The hairline is
 // painted three ways: the spine as a background fill, the elbow as a left and a bottom border.
-const HAIRLINE_MIX = '14%';
+const HAIRLINE_MIX = '20%';
 const BG_FALLBACK = 'background-color:var(--border';
 const BG_MIX = flat(`background-color: color-mix(in srgb, currentColor ${HAIRLINE_MIX}, transparent)`);
 const SIDE_FALLBACK = flat('border-left: 1px solid var(--border, rgba(127,127,127,0.2))');
@@ -486,6 +486,7 @@ test('one topic cluster is emitted whole in its earliest inbox rank segment', ()
     'row:b1/b1',
     'header:TOPIC:gamma',
     'row:g1/g1',
+    'spacer:spacer-agy-inbox-topics-tail',
     'row:free/free',
   ]);
 
