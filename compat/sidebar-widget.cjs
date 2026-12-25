@@ -2995,6 +2995,19 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   color: var(--primary, #2563eb);
   opacity: 0.88;
 }
+.agy-native-hdr-btn[data-agy-top-header="col:status:in_progress"] .truncate,
+.agy-native-hdr-btn[data-agy-top-header$="/status:in_progress"] .truncate {
+  color: #7c3aed;
+  font-weight: 600;
+  opacity: 0.92;
+}
+.agy-native-hdr-btn[data-agy-top-header="col:status:in_progress"] .agy-native-glyph,
+.agy-native-hdr-btn[data-agy-top-header="col:status:in_progress"] .agy-native-chev,
+.agy-native-hdr-btn[data-agy-top-header$="/status:in_progress"] .agy-native-glyph,
+.agy-native-hdr-btn[data-agy-top-header$="/status:in_progress"] .agy-native-chev {
+  color: #7c3aed;
+  opacity: 0.88;
+}
 .agy-native-req-btn {
   transition: background-color 120ms ease;
 }
