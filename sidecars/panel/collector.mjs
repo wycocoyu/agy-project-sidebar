@@ -488,10 +488,11 @@ export function buildSidebarSnapshot({
     const updatedAtMs = parseTimestampMs(row.last_modified_time);
     const userInputAtMs = parseTimestampMs(row.last_user_input_time);
     const isRunning = row.status === 'CASCADE_RUN_STATUS_RUNNING' || row.status === 'CASCADE_RUN_STATUS_BUSY';
+    // boundary: 主回合挂起等待子 Agent/Swarm/Goal 时 SQLite 仍写 IDLE，靠 not_fully_idle=1 标记活跃（原生归 status-in-progress）
     const notFullyIdle = Boolean(row.not_fully_idle);
     const statusGroup = row.status === 'CASCADE_RUN_STATUS_WAITING'
       ? 'blocked'
-      : (isRunning ? 'in_progress' : 'idle');
+      : ((isRunning || notFullyIdle) ? 'in_progress' : 'idle');
 
     const matchedProj = !projMatch.isUnassigned ? projectsById.get(projMatch.projectKey) : null;
     const repoName = matchedProj?.folderPaths?.[0]
@@ -504,7 +505,7 @@ export function buildSidebarSnapshot({
     items.push({
       id,
       title: String(row.title || 'Untitled').replace(/\s+/g, ' ').trim() || 'Untitled',
-      status: isRunning ? 'running' : 'idle',
+      status: (isRunning || notFullyIdle) ? 'running' : 'idle',
       statusGroup,
       isArchived,
       notFullyIdle,
