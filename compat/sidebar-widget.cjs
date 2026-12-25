@@ -343,6 +343,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   }
 
   const GROUP_BY_ANCHOR_SELECTOR = '[data-testid^="group-by-option-"],[data-testid^="customize-group-by-option-"]';
+  const MENU_OPT_ID = 'agy-group-by-option-topic';
   const GROUP_BY_TESTID_PREFIXES = ['customize-group-by-option-', 'group-by-option-'];
 
   function queryGroupByOption(root, dim) {
@@ -1327,8 +1328,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   }
 
   function buildInboxTopicGroupedItems(visible, opts) {
-    const { clusters } = buildReqClusters(visible.map(e => e.conv), opts.sortBy || 'last_updated');
+    const sortBy = opts.sortBy || 'last_updated';
+    const { clusters } = buildReqClusters(visible.map(e => e.conv), sortBy);
     const clusterByKey = new Map(clusters.map(c => [c.reqKey, c]));
+    const entryById = new Map(visible.map(e => [e.conv.id, e]));
     const pinnedKeys = Array.isArray(opts.pinnedTopics) ? opts.pinnedTopics : [];
     const emitted = new Set();
     const out = [];
@@ -1358,16 +1361,71 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       emitted.add(reqKey);
       const gPathKey = `inbox/req:${reqKey}`;
       const toggleKey = `col:${gPathKey}`;
-      const isCollapsed = isPendingTopicKey(reqKey)
+      const isPending = isPendingTopicKey(reqKey);
+      const isCollapsed = isPending
         ? false
         : resolveHeaderCollapse(cluster.items, toggleKey, false, opts);
       out.push(makeReqClusterHeader(cluster, gPathKey, 1, isCollapsed, toggleKey));
       if (isCollapsed) return;
       const childGroupId = `agy-nested-d1:${gPathKey}`;
-      const nestedTotal = cluster.items.length;
-      cluster.items.forEach((it, idx) => {
-        out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: markNestedGroupPos(childGroupId, idx, nestedTotal) });
+      if (isPending || opts.isHistory || cluster.items.length <= 1) {
+        const nestedTotal = cluster.items.length;
+        cluster.items.forEach((it, idx) => {
+          out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: markNestedGroupPos(childGroupId, idx, nestedTotal) });
+        });
+        return;
+      }
+
+      let latestItemId = cluster.items[0].id;
+      let latestTs = getSortTimestampMs(cluster.items[0], sortBy);
+      for (let i = 1; i < cluster.items.length; i += 1) {
+        const ts = getSortTimestampMs(cluster.items[i], sortBy);
+        if (ts > latestTs) {
+          latestTs = ts;
+          latestItemId = cluster.items[i].id;
+        }
+      }
+
+      const visibleNow = [];
+      const foldedRead = [];
+      for (const it of cluster.items) {
+        const cls = entryById.get(it.id)?.cls;
+        const keepVisible = it.id === latestItemId
+          || Boolean(it.isUnread)
+          || Boolean(cls?.isManualUnread)
+          || Boolean(cls?.isFollowUp)
+          || Boolean(opts.activeChatId && it.id === opts.activeChatId);
+        if (keepVisible) visibleNow.push(it);
+        else foldedRead.push(it);
+      }
+
+      const expandedGroups = opts.expandedReadIdleGroups instanceof Set ? opts.expandedReadIdleGroups : null;
+      let foldExpanded = Boolean(expandedGroups && expandedGroups.has(gPathKey));
+      if (!foldExpanded && foldedRead.length > 0 && opts?._revealOut && foldedRead.some(opts._revealMatchFn)) {
+        opts._revealOut.readIdleKeys.push(gPathKey);
+        if (expandedGroups) expandedGroups.add(gPathKey);
+        foldExpanded = true;
+      }
+
+      const shown = foldExpanded ? [...visibleNow, ...foldedRead] : visibleNow;
+      shown.forEach((it, idx) => {
+        out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: markNestedGroupPos(childGroupId, idx, shown.length) });
       });
+
+      if (foldedRead.length > 0) {
+        const t = opts.t || {};
+        out.push({
+          type: 'show-more',
+          id: `show-more-agy-fold:${gPathKey}`,
+          groupId: `agy-fold:${gPathKey}`,
+          isIndented: true,
+          label: (foldExpanded
+            ? (t.collapseInboxRead || '▾ 收起 {n} 条已读会话')
+            : (t.expandInboxRead || '▸ 展开其余 {n} 条已读会话')
+          ).replace('{n}', String(foldedRead.length)),
+          _agyIndentPx: 14,
+        });
+      }
     };
 
     for (const seg of segments) {
@@ -2490,6 +2548,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       normalizeDims,
       normalizeDimKey,
       readGroupByDimFromTestid,
+      getOptionDimFromRadio,
       queryGroupByOption,
       collectGroupByTriggerWraps,
       getStoredDims,
@@ -2549,7 +2608,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   window.__agyProjectSidebarInstalled = true;
 
   const STYLE_ID = 'agy-project-sidebar-style';
-  const MENU_OPT_ID = 'agy-group-by-option-topic';
   const MANAGED_GROUP_CLASS = 'agy-req-submenu-managed';
   const TOPIC_HEADER_MENU_ID = 'agy-topic-header-menu';
   const CTX_MENU_ANCHOR_TESTIDS = ['conversation-mark-read-menu-item', 'conversation-rename-menu-item', 'conversation-archive-menu-item', 'conversation-delete-menu-item'];
@@ -2640,20 +2698,22 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       inboxCompactToggle: raw.inboxCompactToggle || '精简模式：仅保留最新 1 条',
       inboxCompactExpand: raw.inboxCompactExpand || '▸ 展开其余 {n} 条',
       inboxCompactCollapse: raw.inboxCompactCollapse || '▾ 收起，仅保留最新 1 条',
+      expandInboxRead: raw.expandInboxRead || '▸ 展开其余 {n} 条已读会话',
+      collapseInboxRead: raw.collapseInboxRead || '▾ 收起 {n} 条已读会话',
       settleAllInbox: raw.settleAllInbox || '一键全部完成（清空收件箱，保留📌待续）',
       toastSettledAll: raw.toastSettledAll || '已清空收件箱 {n} 条会话至 Idle',
     };
   };
 
   const CSS = `
-[data-agy-req-groupby="true"] > span.ml-auto {
+[data-agy-req-groupby="true"] span.ml-auto {
   font-size: 0 !important;
   max-width: 155px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-[data-agy-req-groupby="true"] > span.ml-auto::after {
+[data-agy-req-groupby="true"] span.ml-auto::after {
   content: attr(data-agy-req-label);
   font-size: 13px;
 }
@@ -4246,6 +4306,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   function getOptionDimFromRadio(item) {
     if (!item) return null;
     if (item.id === MENU_OPT_ID) return 'topic';
+    // AGY 2.43.1 puts customize-group-by-option-* directly on [role="menuitemradio"]; older builds nest it on a child span.
+    const ownDim = readGroupByDimFromTestid(item.getAttribute?.('data-testid') || '');
+    if (ownDim) return ownDim;
     const span = item.querySelector(GROUP_BY_ANCHOR_SELECTOR);
     return readGroupByDimFromTestid(span?.getAttribute('data-testid') || '');
   }

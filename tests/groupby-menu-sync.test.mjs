@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -468,6 +469,55 @@ test('a legacy empty list on disk behaves exactly like a cleared value in the li
     await h.clickRadio('status');
     assert.deepEqual(h.patches.slice(-1), [{ groupByDimensions: null }],
       'and the first untick from that state has to normalise it to null');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('AGY 2.43.1 direct-testid menuitemradio and wrapped span.ml-auto sync checkmarks, order badges and clicks', async () => {
+  const directRadio = {
+    getAttribute: k => (k === 'data-testid' ? 'customize-group-by-option-status' : null),
+    querySelector: () => null,
+  };
+  assert.equal(api.getOptionDimFromRadio(directRadio), 'status');
+  const legacyRadio = {
+    getAttribute: () => null,
+    querySelector: () => ({ getAttribute: k => (k === 'data-testid' ? 'group-by-option-project' : null) }),
+  };
+  assert.equal(api.getOptionDimFromRadio(legacyRadio), 'project');
+
+  // Verify descendant CSS rule (not direct child >) so AGY 2.43.1 $M inner wrapper span matches
+  const widgetSrc = readFileSync('compat/sidebar-widget.cjs', 'utf8');
+  assert.match(widgetSrc, /\[data-agy-req-groupby="true"\]\s+span\.ml-auto\s*\{/);
+  assert.match(widgetSrc, /\[data-agy-req-groupby="true"\]\s+span\.ml-auto::after\s*\{/);
+  assert.equal(/\[data-agy-req-groupby="true"\]\s*>\s*span\.ml-auto/.test(widgetSrc), false);
+
+  // Full mounted harness using AGY 2.43.1 exact DOM: testid directly on [role="menuitemradio"]
+  const h = await mountHarness({
+    groupByDimensions: ['status', 'topic'],
+    inboxEnabled: true,
+    collapsedGroupKeys: [],
+    topicOverrides: {},
+    groupIdleAtMs: {},
+    language: 'zh-CN',
+  });
+  try {
+    for (const [dim, radio] of Object.entries(h.radios)) {
+      radio.setAttribute('data-testid', `customize-group-by-option-${dim}`);
+      radio.children.length = 0;
+    }
+    h.sync();
+
+    assert.equal(h.radios.status.getAttribute('data-agy-checked'), 'true', 'Status must show checked on 2.43.1 radio');
+    assert.equal(h.radios.status.getAttribute('data-agy-order'), '1', 'Status must show order 1');
+    const topicRadio = h.groupBox.querySelector('#agy-group-by-option-topic');
+    assert.equal(topicRadio.getAttribute('data-agy-checked'), 'true', 'Topic must show checked');
+    assert.equal(topicRadio.getAttribute('data-agy-order'), '2', 'Topic must show order 2');
+
+    const res = await h.clickRadio('status');
+    assert.equal(res.prevented, true);
+    assert.equal(res.stoppedImmediate, true);
+    assert.deepEqual(h.patches.slice(-1), [{ groupByDimensions: ['topic'] }]);
   } finally {
     h.dispose();
   }

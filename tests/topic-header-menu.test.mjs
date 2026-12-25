@@ -211,7 +211,7 @@ const DEEP_OVERRIDES = {
   r3: { key: 'TOPIC:ALPHA', label: 'ALPHA' },
 };
 
-const inboxGrouped = (pinnedTopics, convs = INBOX_CONVS, overrides = INBOX_OVERRIDES) => {
+const inboxGrouped = (pinnedTopics, convs = INBOX_CONVS, overrides = INBOX_OVERRIDES, expandedReadIdleGroups = new Set()) => {
   const scoped = api.assignRequirements(convs, { topicOverrides: overrides, explicitTopicsOnly: true });
   const groupCtxById = new Map();
   for (const cluster of api.buildReqClusters(scoped, 'last_updated').clusters) {
@@ -222,7 +222,7 @@ const inboxGrouped = (pinnedTopics, convs = INBOX_CONVS, overrides = INBOX_OVERR
   return api.buildInboxSectionItems(inboxEntries, {
     t: { inboxTitle: 'Inbox', showMore: 'Show more' },
     collapsedSet: new Set(),
-    expandedReadIdleGroups: new Set(),
+    expandedReadIdleGroups,
     expandedLimits: {},
     groupInboxByTopic: true,
     pinnedTopics,
@@ -817,11 +817,24 @@ test('nested child rows are marked first, mid, last and only on top of the depth
   assert.deepEqual(items.filter(it => it.cascadeId === 'free').map(it => it.groupId), ['inbox'], 'a flat inbox row is not a nested child and carries no marker');
   assertMarkersLegal(items);
 
-  const trio = inboxGrouped([], TRIO_CONVS, TRIO_OVERRIDES);
+  const trioCollapsed = inboxGrouped([], TRIO_CONVS, TRIO_OVERRIDES);
+  assert.deepEqual(
+    rowsOfGroup(trioCollapsed, ALPHA_NESTED).map(it => it.cascadeId),
+    ['a1', 'a2'],
+    'an older read member inside an inbox topic folds by default, keeping unread/follow-up/latest visible',
+  );
+  assert.deepEqual(posMarksOf(trioCollapsed, ALPHA_NESTED), ['::pos=first', '::pos=last']);
+  assert.ok(
+    trioCollapsed.some(it => it.type === 'show-more' && it.groupId === 'agy-fold:inbox/req:TOPIC:alpha'),
+    'the folded older read member exposes a clickable inbox topic fold row',
+  );
+  assertMarkersLegal(trioCollapsed);
+
+  const trio = inboxGrouped([], TRIO_CONVS, TRIO_OVERRIDES, new Set(['inbox/req:TOPIC:alpha']));
   assert.deepEqual(
     rowsOfGroup(trio, ALPHA_NESTED).map(it => it.cascadeId),
-    ['a1', 'a3', 'a2'],
-    'a three member cluster must stay in one rank segment',
+    ['a1', 'a2', 'a3'],
+    'expanding the inbox topic fold reveals all three members in one rank segment',
   );
   assert.deepEqual(
     posMarksOf(trio, ALPHA_NESTED),
