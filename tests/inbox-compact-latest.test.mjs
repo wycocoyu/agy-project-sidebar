@@ -256,7 +256,7 @@ const headerButtons = element => {
 
 const ACTION_T = {
   markGroupRead: '全部标为已读',
-  settleAllInbox: '全部归档',
+  settleReadInbox: '收起已读',
   inboxCompactToggle: '精简模式：仅保留最新 1 条',
   topicMenuMore: '话题操作',
 };
@@ -416,8 +416,10 @@ test('the inbox header button mirrors the compact switch and disappears when the
   assert.equal(on.className.includes('agy-inbox-compact-toggle-btn'), true, 'the stylesheet needs this hook to press the button');
   assert.equal(on.className.includes('bg-sidebar'), true, 'the button must inherit the surface class or it floats on one of the two surfaces');
   assert.equal(typeof on.onClick, 'function');
-  const settleable = actionsFor(header, true).find(p => p['data-testid'] === 'agy-inbox-settle-all');
-  assert.ok(settleable, 'settle-all must stay next to the toggle');
+  const actions = actionsFor(header, true);
+  const settleable = actions.find(p => p['data-testid'] === 'agy-inbox-settle-read');
+  assert.equal(settleable.title, '收起已读 · 2');
+  assert.ok(!actions.some(p => p['data-testid'] === 'agy-inbox-settle-all'));
   assert.ok(iconPathOf(on), 'the toggle must render a glyph, an empty path draws a blank button');
   assert.notEqual(iconPathOf(on), iconPathOf(settleable), 'the toggle needs its own glyph or the two buttons are indistinguishable');
 });
@@ -591,11 +593,10 @@ test('the compact toggle button and both fold group ids are wired at their click
   assert.ok(countOf("'agy-inbox-compact:expand'") >= 2, 'the expand group id must be emitted and handled');
   assert.ok(countOf("'agy-inbox-compact:collapse'") >= 2, 'the collapse group id must be emitted and handled');
 
-  // the click and reveal sites are not reachable cold, so this is the one wiring left scanned: both have to
-  // drive the shared toggle, and it must stay the only writer of the temporary state
-  assert.equal(countOf('state.expandedInboxCompact = '), 1, 'every write must route through toggleInboxCompactExpand or the three entry points drift apart');
-  assert.ok(/toggleInboxCompactExpand\(state, groupId === 'agy-inbox-compact:expand'\)/.test(widgetSrc), 'the fold click must drive the shared entry point');
-  assert.ok(/if \(plan\.inboxCompactExpand === true\) toggleInboxCompactExpand\(state, true\)/.test(widgetSrc), 'a reveal onto a hidden row must expand it through the same entry point');
+  // Explicit clicks own the expansion preference. Location previews are a render-only overlay.
+  assert.equal(countOf('state.expandedInboxCompact = '), 1);
+  assert.ok(/toggleInboxCompactExpand\(state, groupId === 'agy-inbox-compact:expand'\)/.test(widgetSrc));
+  assert.ok(widgetSrc.includes('layout.inboxCompactExpanded ||= plan.inboxCompactExpand'));
   assert.equal(widgetSrc.includes('expandedInboxCompact: prefs'), false, 'a temporary state must not leak into the persisted preferences');
 });
 

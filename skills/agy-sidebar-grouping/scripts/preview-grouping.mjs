@@ -83,6 +83,7 @@ export function toInboxModel(prefs = {}) {
   return {
     enabled: prefs.inboxEnabled !== false,
     enabledAtMs: Number(prefs.inboxEnabledAtMs || 0),
+    unreadSinceMs: prefs.inboxUnreadSinceMs,
     autoRetireHours: Number(prefs.inboxAutoRetireHours ?? 24),
     settled: prefs.inboxSettled || {},
     followUp: prefs.inboxFollowUp || {},

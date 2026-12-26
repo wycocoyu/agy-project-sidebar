@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { platformPaths } from '../../compat/platform.mjs';
 import { PreferencesStore } from '../../compat/preferences.mjs';
 import { RuntimeUi, makeRendererSource } from '../../compat/runtime-ui.mjs';
+import { createMermaidEngine } from '../../compat/mermaid-engine.mjs';
 import { SidebarCollector } from './collector.mjs';
 import { loadSidecarSdk } from './sdk.mjs';
 import { auxPanelHtml } from './panel-page.mjs';
@@ -83,17 +84,16 @@ if (!claimOwnership()) {
 
 const collector = new SidebarCollector(paths);
 const preferences = new PreferencesStore(paths.preferences);
-const initialPrefs = await preferences.get();
-if (initialPrefs.inboxEnabled !== false && !initialPrefs.inboxEnabledAtMs) {
-  await preferences.set({ inboxEnabledAtMs: Date.now() });
-}
+await preferences.initializeInbox();
 const i18nSource = readFileSync(join(COMPAT, 'i18n.cjs'), 'utf8');
 const widgetSource = readFileSync(join(COMPAT, 'sidebar-widget.cjs'), 'utf8');
+const mermaidEngine = createMermaidEngine();
 
 const integration = new RuntimeUi({
   snapshot: input => collector.snapshot(input),
   preferences,
   source: makeRendererSource(i18nSource, widgetSource, token, startedAt),
+  renderMermaid: input => mermaidEngine.render(input?.source),
   profile: paths.profile,
   dataDir: paths.data,
   owner: token,

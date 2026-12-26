@@ -104,8 +104,8 @@ Antigravity.
 - **Group-Level Sticky Status**: a topic group crosses between `Running` and `Idle` as one
   unit instead of session by session.
 
-- **Inbox Actions on Top of Native Inbox**: `Follow-up` pin, `Settle all`, compact mode, and
-  24h / 7d auto-retire, layered over native `sidebar-inbox-mode` rather than replacing it.
+- **Inbox** supports follow-ups, settling read items and a compact view of the latest conversation.
+  Unread results stay until you read or settle them.
 
 - **Bundled `agy-sidebar-grouping` Skill**: ships a plugin skill
   (`skills/agy-sidebar-grouping`) with a read-only preview CLI so Antigravity agents can
@@ -134,8 +134,8 @@ sections on their own.
 - A new conversation that joins an already-idle group lifts the entire group back into
   `Running`.
 
-- The retirement clock anchors on the moment the group as a whole turned idle, reusing the
-  existing auto-retire mechanism.
+- Hover over the topic name for waiting, running and unread counts, plus the most recently
+  updated conversation and its relative timestamp. The summary uses local data.
 
 - Stickiness has no toggle. Standalone conversations without a topic do not get it.
 
@@ -187,18 +187,23 @@ entries sit inside the native menu.
 
 - If the Sidecar write bridge is missing, the action is refused with a `Topic write unavailable` toast
 
-## Inbox Actions on Top of Native
+## Inbox actions
 
-Native `2.43.1` already ships `sidebar-inbox-mode` and section drag-to-reorder, so the
-plugin does not rebuild an Inbox. It adds these actions to the native list:
+- **Settle read** is the shortcut on the Inbox header. Right-click the header for action counts, including items hidden in compact mode. **Settle all (including unread)** also moves eligible unread conversations to Idle.
 
-- **`Follow-up` pin**: keep a conversation pinned in Inbox, protected from `Settle all`.
+- Both actions keep follow-ups and due reminders. Use **Undo** to restore the conversations you just moved. To clear unread indicators, choose **Mark group as read**.
 
-- **`Settle all`**: settle a whole group in one click, with undo, leaving follow-up-protected entries alone.
-
-- **Auto-retire (`24h` / `7d`)**: an entry retires automatically after it settled; for a topic group the clock starts when the whole group turns idle.
+- **Auto-retire read items** defaults to 24 hours after the last update. The sidebar menu also offers 12, 48 and 168 hours. Reading an older result makes it eligible immediately. Upgrades preserve unread items in Inbox and leave previously retired results in history.
 
 ## Session priority and reminders
+
+- Press `Option + Shift + J` on macOS or `Alt + Shift + J` on Windows and Linux to visit waiting requests, due reminders and unread results in order. Each root conversation appears once per cycle. The shortcut pauses in text fields, menus and dialogs.
+
+- Choose **Next item needing me** in the sidebar menu to record a letter with at least two modifier keys. Press Backspace to disable the shortcut or Esc to cancel.
+
+- Locating a conversation temporarily expands its section and topic. Leaving restores the previous folds and scroll position, keeping any groups you adjusted manually.
+
+- When AGY identifies the request, the row shows **Approval needed** or **Reply needed**. Hover for the question and elapsed time when available. Unknown requests show **Blocked**.
 
 - In Status and Status + Topics, the sections below pinned items follow a fixed order. Blocked comes first, then In Progress, Inbox, Remind later and Idle. Reading a result or receiving a reminder keeps Inbox in place. Click the unread count at the top to open an unread conversation.
 

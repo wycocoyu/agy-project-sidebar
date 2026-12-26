@@ -1,0 +1,216 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Mermaid renderer visual & interaction check</title>
+<style>
+  :root {
+    color-scheme: light;
+    --background: #ffffff;
+    --card: #ffffff;
+    --secondary: #f3f3f3;
+    --foreground: #262626;
+    --muted-foreground: #6b6b6b;
+    --border: #dcdcdc;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --background: #171717;
+    --card: #1f1f1f;
+    --secondary: #2a2a2a;
+    --foreground: #ececec;
+    --muted-foreground: #a3a3a3;
+    --border: #3a3a3a;
+  }
+  body {
+    margin: 0 auto;
+    max-width: 960px;
+    padding: 24px 28px 60px;
+    font-family: var(--font-sans);
+    background: var(--background);
+    color: var(--foreground);
+  }
+  .code-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; margin: 12px 0; }
+  .code-head { font-size: 12px; color: var(--muted-foreground); margin-bottom: 6px; }
+  pre { margin: 0; font-size: 12px; overflow: auto; }
+  output { display: inline-block; margin-bottom: 12px; font-weight: 600; }
+</style>
+<output id="status">Running</output>
+<div data-testid="conversation-view" data-cascade-id="a">
+  <div data-testid="autoscroll-viewport">
+    <div data-testid="agent-response">
+      <h3>图 1 · LayerFS 9 节点</h3>
+      <div class="code-card" id="card-1">
+        <div class="code-head"><span>mermaid</span></div>
+        <pre><code class="language-mermaid">flowchart TD
+    A["本地 SQLite Store"] --> B["初始文件系统 V1"]
+    B --> C["Codex 工作区"]
+    B --> D["AGY 工作区"]
+    B --> E["Pi 工作区"]
+    C --> F["快照 A"]
+    D --> G["快照 B"]
+    E --> H["快照 C"]
+    F --> I["选择、合并或回退"]
+    G --> I
+    H --> I</code></pre>
+      </div>
+
+      <h3>图 2 · 双工作区 11 节点与胶囊边标签</h3>
+      <pre id="pre-2"><code class="language-mermaid">flowchart TB
+    A["个人工作区总控 Agent"]
+    A --> B["Harness 项目"]
+    A --> C["memex 知识项目"]
+    A --> D["开源研究项目"]
+    B <-->|"按需问答"| C
+    C <-->|"按需问答"| D
+    B --> E["项目独立记忆"]
+    C --> F["项目独立记忆"]
+    D --> G["项目独立记忆"]
+    E --> H["个人云端文件存储"]
+    F --> H
+    G --> H
+    I["HT 工作区总控 Agent"] --> J["公司内部项目群"]
+    J --> K["公司独立存储与记忆"]</code></pre>
+
+      <h3>跳过校验 · 宿主原生已渲染 SVG 不重复替换</h3>
+      <div id="native-wrap">
+        <svg class="mermaid" width="40" height="20"></svg>
+        <pre><code class="language-mermaid">flowchart LR
+    X["Native"] --> Y["Skip"]</code></pre>
+      </div>
+    </div>
+  </div>
+</div>
+<div data-testid="conversation-view" data-cascade-id="b">
+  <div data-testid="autoscroll-viewport"></div>
+</div>
+<script type="module">
+  import { createMermaidRenderer } from '../compat/mermaid-renderer.mjs';
+
+  const find = sel => document.querySelector(sel);
+  const el = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
+  const svgDomIcon = (pathD, size = 14) => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', pathD);
+    svg.append(p);
+    return svg;
+  };
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const check = (ok, msg) => { if (!ok) throw new Error(msg); };
+
+  const copy = {
+    options: '图表选项',
+    showSource: '查看源码',
+    showDiagram: '显示图表',
+    copyCode: '复制代码',
+    copyImage: '复制图片',
+    downloadPng: '下载 PNG',
+    expand: '放大查看',
+    copied: '已复制',
+    close: '关闭',
+    zoomIn: '放大',
+    zoomOut: '缩小',
+    zoomReset: '重置缩放',
+  };
+
+  let copiedText = '';
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: async text => { copiedText = text; },
+      write: async () => {},
+    },
+  });
+
+  const renderMermaid = async source => {
+    const res = await fetch('/api/render-mermaid', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source }),
+    });
+    return res.json();
+  };
+
+  let chatId = 'a';
+  const renderer = createMermaidRenderer({
+    currentChatId: () => chatId,
+    el,
+    svgDomIcon,
+    renderMermaid,
+    debounceMs: 0,
+  });
+
+  window.__testMermaid = {
+    setTheme: mode => { document.documentElement.dataset.theme = mode; },
+    sync: enabled => renderer.sync(copy, enabled),
+  };
+
+  try {
+    renderer.sync(copy, true);
+    for (let i = 0; i < 60 && document.querySelectorAll('.agy-mermaid-block svg.agy-mm-svg').length < 2; i += 1) {
+      await wait(50);
+    }
+    const blocks = [...document.querySelectorAll('.agy-mermaid-block')];
+    check(blocks.length === 2, `expected 2 rendered blocks, got ${blocks.length}`);
+    check(find('#card-1').hidden === true, 'original code card hidden');
+    check(find('#pre-2').hidden === true, 'original bare pre hidden');
+    check(find('#native-wrap pre').hidden === false, 'native mermaid block must be skipped');
+
+    const svg1 = blocks[0].querySelector('svg.agy-mm-svg');
+    const svg2 = blocks[1].querySelector('svg.agy-mm-svg');
+    check(svg1.getBoundingClientRect().width > 200 && svg1.getBoundingClientRect().height > 200, 'svg1 rendered non-zero size');
+    check(svg2.getBoundingClientRect().width > 200 && svg2.getBoundingClientRect().height > 200, 'svg2 rendered non-zero size');
+    check(svg1.querySelectorAll('.nodes rect[rx="16"]').length === 9, 'svg1 has 9 rx=16 nodes');
+    check(svg2.querySelectorAll('.edgeLabels rect[rx="13"]').length === 2, 'svg2 has 2 pill edge labels');
+    check(svg2.querySelectorAll('.agy-chevron').length >= 10, 'svg2 uses open V chevrons');
+
+    // Test ... menu -> Show source -> Show diagram
+    blocks[0].querySelector('[data-action="options"]').click();
+    check(blocks[0].querySelector('.agy-mermaid-menu').hidden === false, 'options menu opens');
+    blocks[0].querySelector('[data-action="show-source"]').click();
+    check(blocks[0].hidden === true && find('#card-1').hidden === false, 'show source reveals code card');
+    document.querySelector('[data-action="show-diagram"]').click();
+    check(blocks[0].hidden === false && find('#card-1').hidden === true, 'show diagram restores svg');
+
+    // Test copy code
+    blocks[0].querySelector('[data-action="options"]').click();
+    blocks[0].querySelector('[data-action="copy-code"]').click();
+    await wait(20);
+    check(copiedText.includes('本地 SQLite Store'), 'copy code copies raw mermaid');
+
+    // Test expand lightbox & zoom
+    blocks[1].querySelector('[data-action="expand"]').click();
+    const lb = find('#agy-mermaid-lightbox');
+    check(Boolean(lb), 'lightbox opens');
+    lb.querySelector('[data-action="zoom-in"]').click();
+    check(lb.querySelector('[data-action="zoom-reset"]').textContent === '120%', 'zoom in updates readout');
+    lb.querySelector('[data-action="close"]').click();
+    check(!find('#agy-mermaid-lightbox'), 'lightbox closes');
+
+    // Test disable toggle restores code blocks and re-enable renders again
+    renderer.sync(copy, false);
+    check(document.querySelectorAll('.agy-mermaid-block').length === 0 && !find('#card-1').hidden, 'disable restores raw blocks');
+    renderer.sync(copy, true);
+    for (let i = 0; i < 60 && document.querySelectorAll('.agy-mermaid-block svg.agy-mm-svg').length < 2; i += 1) {
+      await wait(50);
+    }
+    check(document.querySelectorAll('.agy-mermaid-block').length === 2, 're-enable restores diagrams');
+
+    // Keep diagrams visible for visual screenshot inspection; expose switch/dispose hook
+    window.__testCleanupCheck = () => {
+      chatId = 'b';
+      renderer.sync(copy, true);
+      check(document.querySelectorAll('.agy-mermaid-block').length === 0, 'session switch clears cards');
+      renderer.dispose();
+      check(!document.getElementById('agy-mermaid-renderer-style'), 'dispose removes style');
+      return 'CLEANUP_PASS';
+    };
+
+    find('#status').textContent = 'PASS';
+  } catch (err) {
+    find('#status').textContent = `FAIL: ${err.message}`;
+    throw err;
+  }
+</script>

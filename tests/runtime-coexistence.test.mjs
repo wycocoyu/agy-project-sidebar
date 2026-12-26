@@ -65,6 +65,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       showArchived: false,
       inboxEnabled: true,
       inboxEnabledAtMs: 0,
+      inboxUnreadSinceMs: 0,
       inboxAutoRetireHours: 24,
       inboxSettled: {},
       inboxFollowUp: {},
@@ -76,7 +77,16 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       groupIdleAtMs: {},
       inboxCompactLatest: false,
       compactSingleLine: true,
+      attentionShortcut: 'Alt+Shift+J',
+      mermaidRenderEnabled: true,
     });
+    await store.set({ mermaidRenderEnabled: false });
+    await store.set({ attentionShortcut: 'Ctrl+Shift+Y' });
+    assert.equal((await store.get()).mermaidRenderEnabled, false);
+    await store.set({ mermaidRenderEnabled: true });
+    assert.equal((await store.get()).attentionShortcut, 'Ctrl+Shift+Y');
+    assert.equal((await store.set({ attentionShortcut: 'J' })).attentionShortcut, 'Ctrl+Shift+Y');
+    assert.equal((await store.set({ attentionShortcut: '' })).attentionShortcut, '');
 
     const updated = await store.set({
       language: 'en',
@@ -116,6 +126,35 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
     assert.equal(invalid.groupByDimensions, null);
     assert.deepEqual(invalid.collapsedGroupKeys, []);
     assert.equal(invalid.inboxAutoRetireHours, 48);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('upgrading preserves existing unread items past the read deadline without backfilling older history', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-unread-'));
+  try {
+    const file = join(dir, 'preferences.json');
+    const store = new PreferencesStore(file);
+    const now = 1_800_000_000_000;
+    const hr = 3600000;
+    await store.set({ inboxEnabledAtMs: now - 72 * hr });
+    await store.initializeInbox(now);
+    await new PreferencesStore(file).initializeInbox(now + 48 * hr);
+    const prefs = await store.get();
+    assert.equal(prefs.inboxUnreadSinceMs, now - 24 * hr);
+    const { buildVirtualItemsForDims } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+    const chats = [
+      { id: 'older', updatedAtMs: now - 25 * hr, isUnread: true },
+      { id: 'pending', updatedAtMs: now - 23 * hr, isUnread: true },
+      { id: 'manual', updatedAtMs: now - 90 * hr, markedAsUnread: true },
+      { id: 'read', updatedAtMs: now - 23 * hr },
+    ];
+    const inbox = { enabledAtMs: prefs.inboxEnabledAtMs, unreadSinceMs: prefs.inboxUnreadSinceMs };
+    const render = () => buildVirtualItemsForDims(chats, ['status'], { inbox, nowMs: now + 48 * hr });
+    assert.deepEqual(render().find(i => i.id === 'header-inbox')._agyUnreadIds.sort(), ['manual', 'pending']);
+    chats[1].isUnread = false;
+    assert.deepEqual(render().find(i => i.id === 'header-inbox')._agySettleableIds, ['manual']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -958,6 +997,8 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     const attentionHost = makeFakeNode('div');
     const viewport = { clientHeight: 400, scrollHeight: 1000, scrollTop: 600 };
     const windowEvents = new Map();
+    const prefWrites = [];
+    const topicOverrides = {};
     let focused = false;
     listDomEl.getBoundingClientRect = () => ({ width: 360 });
     listDomEl.scrollHeight = listDomEl.clientHeight = 400;
@@ -1004,9 +1045,9 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
         getTree: async () => ({
           projects: [{ id: 'p1', name: 'Alpha' }],
           conversations: convs,
-          preferences: { groupByDimensions: ['status', 'requirement'], inboxEnabled: false, collapsedGroupKeys: [] },
+          preferences: { groupByDimensions: ['status', 'requirement'], inboxEnabled: false, collapsedGroupKeys: [], topicOverrides },
         }),
-        setPreferences: async p => p,
+        setPreferences: async p => { prefWrites.push(p); return p; },
       },
     };
     fakeWin.window = fakeWin;
@@ -1070,19 +1111,50 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
       getAttribute: () => id,
       querySelector: selector => selector === 'a[href]' ? { ...makeFakeNode('a'), closest: () => wrap, click: () => opened.push(id) } : null,
     })) : [];
+    listDomEl.scrollTop = 49;
     waiting.click();
     await new Promise(resolve => setImmediate(resolve));
     unread.click();
     await new Promise(resolve => setImmediate(resolve));
-    listDomEl.querySelectorAll = oldQuery;
     assert.deepEqual(opened, ['u-1', 'u-3']);
     const revealed = listFiber.type(listFiber.memoizedProps).props;
     const revealedHistory = revealed.items.find(x => x.id === 'header-status-idle');
     assert.equal(revealedHistory.isCollapsed, false);
+    const go = id => {
+      fakeWin.location.pathname = '/c/' + id;
+      windowEvents.get('popstate')();
+    };
+    go('u-3');
+    go('r-1');
+    assert.equal(listDomEl.scrollTop, 49);
+    const afterLeave = listFiber.type(listFiber.memoizedProps).props;
+    assert.equal(afterLeave.items.find(x => x.id === 'header-status-idle').isCollapsed, true);
+    assert.deepEqual(prefWrites, [], 'navigating never saves temporary fold keys');
+    const shortcut = windowEvents.get('keydown');
+    const key = { altKey: true, shiftKey: true, code: 'KeyJ', preventDefault() {}, stopPropagation() {} };
+    shortcut({ ...key, target: { isContentEditable: true }, preventDefault: assert.fail });
+    shortcut(key);
+    await new Promise(resolve => setImmediate(resolve));
+    go('u-1');
+    shortcut(key);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(opened, ['u-1', 'u-3', 'u-1', 'u-3']);
+    go('u-3');
     revealed.customHeaderRenderer(revealedHistory).props.children[0].props.onClick({ stopPropagation() {} });
+    go('r-1');
+    assert.equal(listFiber.type(listFiber.memoizedProps).props.items.find(x => x.id === 'header-status-idle').isCollapsed, true);
+    assert.deepEqual(prefWrites, []);
+    listDomEl.querySelectorAll = oldQuery;
     assert.equal(waiting.textContent, '1 条等你');
     assert.equal(busy.items.find(x => x.id === 'header-status-blocked').label, '待处理');
     assert.equal(busy.items.find(x => x.id === 'header-status-in-progress').label, '处理中');
+    for (const c of convs.slice(0, 3)) topicOverrides[c.id] = { key: 'TOPIC:examples', label: 'Examples' };
+    const grouped = listFiber.type(listFiber.memoizedProps).props;
+    const topic = grouped.items.find(x => x._agyKind === 'req-header');
+    const tip = grouped.customHeaderRenderer(topic).props.children[0].props.title;
+    assert.match(tip, /1 条待处理 · 1 条处理中 · 2 条未读/);
+    assert.match(tip, /最近更新 .*COC-4 one/);
+    for (const c of convs) delete topicOverrides[c.id];
     convs[0].statusGroup = convs[1].statusGroup = 'idle';
     listFiber.type(listFiber.memoizedProps);
     sync();
@@ -1118,7 +1190,10 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(customOut.props.subtitleContext.setting, 'off');
     const row = makeFakeNode('div');
     const title = makeFakeNode('span');
-    const link = makeFakeNode('a');
+    const link = Object.defineProperty(makeFakeNode('a'), 'title', {
+      get() { return this.getAttribute('title'); },
+      set(value) { this.setAttribute('title', value); },
+    });
     const original = '1225 | 分析 | 回执 | 二次检查';
     title.textContent = original;
     title.firstChild = { data: original };
@@ -1191,10 +1266,21 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(waiting.hidden, false);
     assert.equal(waiting.textContent, '1 条等你');
     assert.equal(unread.textContent, '1 条未读');
+    assert.match(waiting.title, /待处理/);
+    const question = { case: 'askQuestion', value: { questions: [{ question: '选蓝色还是绿色？' }] } };
+    const step = { requestedInteraction: { interaction: question }, metadata: { createdAt: { seconds: Date.now() / 1000 - 120 } } };
+    summary.waitingSteps = [{ step }];
+    row.setAttribute('data-cascade-id', 'r-1');
+    listDomEl.querySelectorAll = sel => sel.includes('conversation-row-sidebar') ? [row] : [];
+    refresh();
+    assert.match(waiting.title, /等你回答 · 选蓝色还是绿色？ · 已等 2 分钟/);
+    assert.match(link.title, /等你回答 · 选蓝色还是绿色？ · 已等 2 分钟/);
     summary.waitingSteps = [];
     summary.status = 2;
     refresh();
     assert.equal(waiting.hidden, true);
+    assert.equal(link.title, null);
+    listDomEl.querySelectorAll = oldQuery;
 
     const order = () => listFiber.type(listFiber.memoizedProps).props.items
       .filter(x => x.type === 'row').map(x => x.cascadeId);
@@ -1206,7 +1292,8 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.deepEqual(order(), running, 'streaming updates must not reorder running rows');
     const child = parentConversationId => ({ status: 1, trajectoryMetadata: { parentConversationId, subagentSpec: { role: 'review' } } });
     summaries.child = child('r-1');
-    summaries.nested = { ...child('child'), waitingSteps: [{}] };
+    const permission = { requestedInteraction: { interaction: { case: 'permission', value: {} } } };
+    summaries.nested = { ...child('child'), waitingSteps: [{ step: permission }] };
     summaries.dead = { ...child('other'), waitingSteps: [{}], killed: true };
     summaries.orphan = { ...child('absent'), waitingSteps: [{}] };
     summaries.hidden = { ...child('other'), waitingSteps: [{}], annotations: { archived: true } };
@@ -1230,6 +1317,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     sync();
     assert.equal(waiting.textContent, '1 条等你');
     assert.equal(elevated.find(x => x.id === 'header-status-blocked').count, 1);
+    assert.match(waiting.title, /等你审批 · review/);
     assert.ok(order().indexOf('r-1') < order().indexOf('other'));
     assert.deepEqual(order().slice().sort(), running.slice().sort());
     summaries.nested.waitingSteps = [];
@@ -1240,6 +1328,14 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(unread.textContent, '1 条未读');
     assert.equal(listFiber.type(listFiber.memoizedProps).props.items.some(x => x.id === 'header-status-blocked'), false);
     context.next = null;
+    const viewToggle = topbarHostEl.children.find(c => c.attrs['data-testid'] === 'agy-view-toggle-button');
+    const click = { preventDefault() {}, stopPropagation() {} };
+    viewToggle.click(click);
+    viewToggle.click(click);
+    const enabled = prefWrites.at(-1);
+    assert.equal(enabled.inboxEnabled, true);
+    assert.equal(enabled.inboxEnabledAtMs, Date.now());
+    assert.equal(enabled.inboxUnreadSinceMs, Date.now());
     t.mock.timers.reset();
 
     // 2) History surface ('background') is detected cleanly

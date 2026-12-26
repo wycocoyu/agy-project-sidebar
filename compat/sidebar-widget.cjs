@@ -1,4 +1,4 @@
-module.exports = function mountProjectSidebarWidget(testEnv, createSessionGallery) {
+module.exports = function mountProjectSidebarWidget(testEnv, createSessionGallery, createMermaidRenderer) {
   const TECH_ID_RE = /^(?:GPT|UTF|SHA|ISO|HTTP|HTTPS|CVE|NODE|PR|V\d+)-\d+$/i;
   const SESSION_NAME_RE = /^(\d{4})\s*\|\s*([^|]+?)\s*\|\s*(.+)$/;
   const PREFIX_ISSUE_RE = /^(#[1-9]\d*|Issue\s*#?\s*[1-9]\d*|PR\s*#?\s*[1-9]\d*|[Qq]\d+|[A-Za-z][A-Za-z0-9]{1,9}-\d+)\b[\s|:：\-]*(.*)$/i;
@@ -932,17 +932,21 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
 
   function sidebarAttention(convs, metaById) {
     const waiting = [];
+    const due = [];
     const unread = [];
     for (const c of convs) {
       const status = getStatusGroup(c);
       if (status === 'blocked') waiting.push(c);
-      if (status !== 'idle' || !(c.isUnread || c.markedAsUnread)) continue;
+      if (status !== 'idle') continue;
       const meta = metaById.get(c.id);
+      if (meta?.reminderDue) due.push(c.id);
+      if (!(c.isUnread || c.markedAsUnread)) continue;
       if (meta?.bucket !== 'idle' && meta?.bucket !== 'later' && !meta?.isSettled) unread.push(c);
     }
-    if (!waiting.length && !unread.length) return null;
+    if (!waiting.length && !unread.length && !due.length) return null;
+    due.sort((a, b) => metaById.get(a).anchorMs - metaById.get(b).anchorMs);
     const newestFirst = items => items.sort((a, b) => getSortTimestampMs(b) - getSortTimestampMs(a)).map(c => c.id);
-    return { waiting: newestFirst(waiting), unread: newestFirst(unread) };
+    return { waiting: newestFirst(waiting), due, unread: newestFirst(unread) };
   }
 
   function dueReminderProps(convs, opts) {
@@ -1439,7 +1443,10 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
 
     const idleSinceMs = Math.max(updatedAtMs, Number(groupIdleAtMs || 0));
     if (enabledAtMs > 0 && idleSinceMs >= enabledAtMs - EPS_MS) {
-      if (nowMs - idleSinceMs <= retireWindowMs) {
+      const inWindow = conv.isUnread
+        ? idleSinceMs >= (inboxPrefs.unreadSinceMs || 0)
+        : nowMs - idleSinceMs <= retireWindowMs;
+      if (inWindow) {
         return {
           bucket: 'inbox',
           anchorMs: idleSinceMs,
@@ -2433,7 +2440,7 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
       stickyClusters = clusters;
       for (const cluster of stickyClusters) {
         const allIdle = cluster.highestStatus === 'idle';
-        topicGroups.push({ topicKey: cluster.reqKey, allIdle, total: cluster.items.length });
+        topicGroups.push({ topicKey: cluster.reqKey, allIdle, cluster });
         for (const id of cluster.heldDoneIds) {
           topicHeldById.set(id, cluster.reqKey);
           groupCtxById.set(id, { heldDone: true });
@@ -2868,6 +2875,7 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
       inboxEnabled: true,
       inboxEnabledAtMs: 0,
       inboxAutoRetireHours: 24,
+      attentionShortcut: 'Alt+Shift+J',
       inboxSettled: {},
       inboxFollowUp: {},
       inboxReminders: {},
@@ -2878,6 +2886,7 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
       groupIdleAtMs: {},
       inboxCompactLatest: false,
       compactSingleLine: true,
+      mermaidRenderEnabled: true,
     },
     detectedNativeDim: 'status',
     tree: { projects: [], conversations: [], stats: { totalProjects: 0, totalConversations: 0, runningCount: 0 } },
@@ -2888,6 +2897,7 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
     pendingViews: new Set(),
     inboxMetaById: new Map(),
     topicHeldById: new Map(),
+    topicSummaries: new Map(),
     contextConvId: null,
     topicNaming: null,
     topicRenaming: null,
@@ -2901,11 +2911,11 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
     toastTimer: null,
     flashTimer: null,
     revealSeq: 0,
+    reveal: null,
     refreshTick: 0,
     prefsSeq: 0,
     triggerRefresh: null,
     lastRawProps: null,
-    lastMainHdr: null,
     lastPrefixItems: [],
     lastLiveConvs: [],
     attention: null,
@@ -3027,7 +3037,9 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
 
   const MENU_INBOX_TOGGLE_ID = 'agy-menu-inbox-toggle';
   const MENU_INBOX_RETIRE_ID = 'agy-menu-inbox-retire';
+  const MENU_SHORTCUT_ID = 'agy-menu-next-attention';
   const MENU_COMPACT_SINGLE_LINE_ID = 'agy-menu-compact-single-line';
+  const MENU_MERMAID_RENDER_ID = 'agy-menu-mermaid-render';
   const INBOX_TOAST_ID = 'agy-inbox-toast';
   const REVEAL_BTN_ID = 'agy-reveal-sidebar-btn';
   const ATTENTION_BTN_ID = 'agy-sidebar-attention';
@@ -3087,8 +3099,23 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
       toastSettled: raw.toastSettled || '已移至历史会话',
       toastFollowUp: raw.toastFollowUp || '已锁定在收件箱',
       menuInboxTriage: raw.menuInboxTriage || '收件箱工作流',
-      menuAutoRetire: raw.menuAutoRetire || '自动退场时限',
+      menuAutoRetire: raw.menuAutoRetire || '已读自动收起',
       menuCompactSingleLine: raw.menuCompactSingleLine || '单行紧凑模式',
+      menuMermaidRender: raw.menuMermaidRender || 'Mermaid 图表渲染',
+      mermaid: raw.mermaid || {
+        options: '图表选项',
+        showSource: '查看源码',
+        showDiagram: '显示图表',
+        copyCode: '复制代码',
+        copyImage: '复制图片',
+        downloadPng: '下载 PNG',
+        expand: '放大查看',
+        copied: '已复制',
+        close: '关闭',
+        zoomIn: '放大',
+        zoomOut: '缩小',
+        zoomReset: '重置缩放',
+      },
       expandTopicPreview: raw.expandTopicPreview || 'Expand topic · {n} chats',
       unreadInTopic: raw.unreadInTopic || 'Includes unread chats',
       retire168h: raw.retire168h || '7 天',
@@ -3119,7 +3146,9 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
       collapseInboxRead: raw.collapseInboxRead || '收起 ⌄',
       expandInboxReadTopics: raw.expandInboxReadTopics || '+{n} 个已读话题',
       collapseInboxReadTopics: raw.collapseInboxReadTopics || '收起其余话题',
-      settleAllInbox: raw.settleAllInbox || '一键全部完成（清空收件箱，保留📌待续）',
+      settleAllInbox: raw.settleAllInbox || '全部完成（含未读）',
+      settleReadInbox: raw.settleReadInbox || '收起已读',
+      inboxActions: raw.inboxActions || '右键查看收件箱操作，批量完成会保留待续和到期提醒',
       toastSettledAll: raw.toastSettledAll || '已将收件箱中 {n} 条会话移至历史会话',
     };
   };
@@ -3712,7 +3741,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   background: var(--secondary, rgba(10,10,12,0.08));
   color: #2563eb;
 }
-.agy-group-settle-all-btn:hover {
+.agy-group-settle-read-btn:hover {
   color: #16a34a;
 }
 .agy-group-topic-pin-btn[data-pinned="true"] {
@@ -3927,7 +3956,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   filter: brightness(0.95);
 }
 #${MENU_INBOX_TOGGLE_ID}[data-checked="true"]::after,
-#${MENU_COMPACT_SINGLE_LINE_ID}[data-checked="true"]::after {
+#${MENU_COMPACT_SINGLE_LINE_ID}[data-checked="true"]::after,
+#${MENU_MERMAID_RENDER_ID}[data-checked="true"]::after {
   content: "";
   margin-left: auto;
   width: 14px;
@@ -3939,7 +3969,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 }
 #${MENU_INBOX_TOGGLE_ID}:hover,
 #${MENU_INBOX_RETIRE_ID}:hover,
-#${MENU_COMPACT_SINGLE_LINE_ID}:hover {
+#${MENU_SHORTCUT_ID}:hover,
+#${MENU_COMPACT_SINGLE_LINE_ID}:hover,
+#${MENU_MERMAID_RENDER_ID}:hover {
   background: var(--secondary, rgba(10,10,12,0.07));
   color: var(--foreground, #000000);
 }
@@ -4033,6 +4065,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     return {
       enabled: prefs.inboxEnabled !== false,
       enabledAtMs: Number(prefs.inboxEnabledAtMs || 0),
+      unreadSinceMs: prefs.inboxUnreadSinceMs,
       autoRetireHours: Number(prefs.inboxAutoRetireHours || 24),
       settled: prefs.inboxSettled || {},
       followUp: prefs.inboxFollowUp || {},
@@ -4225,8 +4258,18 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     void applyInboxDelta(plan.delta);
   }
 
-  function settleAllInboxConversations(ids = []) {
-    const plan = buildInboxSettlePlan(ids);
+  function inboxReadIds(item) {
+    const unread = new Set(item._agyUnreadIds);
+    return item._agySettleableIds.filter(id => !unread.has(id));
+  }
+
+  function settleInboxItems(ids, readOnly) {
+    const eligible = ids.filter(id => {
+      const meta = state.inboxMetaById.get(id);
+      const conv = state.convById.get(id);
+      return meta?.bucket === 'inbox' && !meta.isFollowUp && (!readOnly || !(conv.isUnread || conv.markedAsUnread));
+    });
+    const plan = buildInboxSettlePlan(eligible);
     if (!plan) return;
     closeMoveTopicPopover();
     const t = getI18n(state.prefs.language);
@@ -4646,18 +4689,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
   function openTopicHeaderMenu(anchorEl, topicKey, topicLabel, toggleKey, point) {
     if (!anchorEl || !topicKey || isPendingTopicKey(topicKey)) return;
-    closeTopicHeaderMenu();
     const t = getI18n(state.prefs.language);
-    const pop = el('div', '');
-    pop.id = TOPIC_HEADER_MENU_ID;
-    pop.setAttribute('aria-label', topicLabel);
-    pop.dataset.toggleKey = toggleKey;
-    pop.setAttribute('role', 'menu');
-    pop.setAttribute('data-agy-topic-key', topicKey);
-    const stopEv = ev => ev.stopPropagation();
-    pop.addEventListener('pointerdown', stopEv);
-    pop.addEventListener('mousedown', stopEv);
-
     const run = action => {
       closeTopicHeaderMenu();
       if (action.id === 'pin') pinTopicGroup(topicKey);
@@ -4670,7 +4702,41 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     };
 
     const members = collectTopicMembers(topicKey);
-    for (const action of buildTopicHeaderMenuActions({ t, pinned: isTopicPinned(topicKey), members })) {
+    const actions = buildTopicHeaderMenuActions({ t, pinned: isTopicPinned(topicKey), members });
+    openHeaderMenu(anchorEl, topicLabel, toggleKey, point, actions, run, topicKey);
+  }
+
+  function openInboxMenu(ev, item, t) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const actions = [
+      { testid: 'agy-inbox-read', label: t.settleReadInbox, ids: inboxReadIds(item),
+        run: ids => settleInboxItems(ids, true) },
+      { testid: 'agy-inbox-mark-read', label: t.markGroupRead, ids: item._agyUnreadIds,
+        run: ids => handleMarkGroupAsRead(ids, item.label) },
+      { testid: 'agy-inbox-settle-all', label: t.settleAllInbox, ids: item._agySettleableIds,
+        run: ids => settleInboxItems(ids, false) },
+    ].filter(action => action.ids.length);
+    if (!actions.length) return;
+    openHeaderMenu(ev.currentTarget, item.label, item._agyToggleKey, ev, actions, action => {
+      closeTopicHeaderMenu();
+      action.run(action.ids);
+    });
+  }
+
+  function openHeaderMenu(anchorEl, label, toggleKey, point, actions, run, topicKey) {
+    closeTopicHeaderMenu();
+    const pop = el('div', '');
+    pop.id = TOPIC_HEADER_MENU_ID;
+    pop.setAttribute('aria-label', label);
+    pop.dataset.toggleKey = toggleKey;
+    pop.setAttribute('role', 'menu');
+    if (topicKey) pop.setAttribute('data-agy-topic-key', topicKey);
+    const stopEv = ev => ev.stopPropagation();
+    pop.addEventListener('pointerdown', stopEv);
+    pop.addEventListener('mousedown', stopEv);
+
+    for (const action of actions) {
       if (action.separator) {
         pop.appendChild(el('div', 'agy-inbox-pop-sep'));
         continue;
@@ -5145,13 +5211,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     }
   }
 
-  function syncRowCaption(row, compact, preview, t) {
+  function syncRowCaption(row, compact, preview, t, waiting) {
     const title = row.querySelector('span.truncate.text-left');
     const link = row.querySelector('a[href]');
     const button = row.querySelector('[data-agy-action="expand-topic"]');
-    const raw = compact && title?.textContent;
-    const match = raw && raw.match(SESSION_NAME_RE);
-    if (!raw || !link || (!preview && !match)) {
+    const raw = title?.textContent;
+    const match = compact && raw && raw.match(SESSION_NAME_RE);
+    if (!raw || !link || (!preview && !match && !waiting)) {
       title?.removeAttribute('data-agy-preview');
       if (link?.hasAttribute('data-agy-tooltip')) {
         link.removeAttribute('title');
@@ -5168,7 +5234,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       }));
     }
     if (!link.title || link.hasAttribute('data-agy-tooltip')) {
-      link.title = raw;
+      const detail = waiting ? waitTooltip(waiting.wait, t) : preview && topicSummary(preview.topicKey, t);
+      link.title = detail ? raw + '\n' + detail : raw;
       link.setAttribute('data-agy-tooltip', '');
     }
     if (!preview) {
@@ -5257,7 +5324,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       if (task.statusGroup === 'idle') done.append(line);
       else {
         const waiting = task.statusGroup === 'blocked';
-        line.append(el('span', waiting ? 'agy-waiting' : '', waiting ? t.statusBlocked : t.statusInProgress));
+        line.append(el('span', waiting ? 'agy-waiting' : '', waiting ? waitLabel(task.wait, t) : t.statusInProgress));
+        if (waiting) line.title = waitTooltip(task.wait, t);
         pop.append(line);
       }
       line.append(task.title || t.subtasks);
@@ -5334,6 +5402,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const listEl = document.querySelector('[data-testid="conversation-list-sidebar"]');
     const i18n = getI18n(state.prefs.language);
     if (enabled) syncReminders();
+    syncRevealRoute();
     syncAttentionButton(listEl, i18n);
     syncReading();
     syncTopicHeldBadges(listEl, i18n);
@@ -5353,17 +5422,17 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     for (const row of rows) {
       const id = row.getAttribute('data-cascade-id');
       const meta = enabled ? state.inboxMetaById.get(id) : null;
-      syncRowCaption(row, compact, meta?.preview, i18n);
-      syncSubtasks(row, grouped && state.convById.get(id), t);
+      const conv = grouped && state.convById.get(id);
+      const waiting = conv && !conv.isArchived && getStatusGroup(conv) === 'blocked';
+      syncRowCaption(row, compact, meta?.preview, i18n, waiting && conv);
+      syncSubtasks(row, conv, t);
       const status = row.querySelector('.agy-row-status');
       if (status) {
-        const conv = grouped && state.convById.get(id);
         const unseen = conv?.isUnread && state.pendingViews.has(id)
           && !row.querySelector('[aria-label="Unread"], [aria-label="未读"], [data-testid*="unread"]');
         status.toggleAttribute('data-agy-unseen', Boolean(unseen));
         if (conv && !conv.isArchived && isActiveConv(conv)) {
-          const waiting = getStatusGroup(conv) === 'blocked';
-          status.setAttribute('data-agy-state-label', waiting ? t.statusBlocked : t.statusInProgress);
+          status.setAttribute('data-agy-state-label', waiting ? waitLabel(conv.wait, t) : t.statusInProgress);
           status.toggleAttribute('data-agy-waiting', waiting);
         } else if (meta?.bucket === 'later' || meta?.reminderDue) {
           status.removeAttribute('data-agy-waiting');
@@ -5653,27 +5722,68 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     compactSingleItem.setAttribute('aria-checked', compactSingle ? 'true' : 'false');
     if (compactSingle) compactSingleItem.setAttribute('data-checked', 'true');
     else compactSingleItem.removeAttribute('data-checked');
+
+    let shortcut = menuBox.querySelector('#' + MENU_SHORTCUT_ID);
+    if (!shortcut) {
+      shortcut = el('button', baseItemCls);
+      shortcut.type = 'button';
+      shortcut.id = MENU_SHORTCUT_ID;
+      shortcut.setAttribute('role', 'menuitem');
+      shortcut.append(el('span', 'truncate'), el('span', 'ml-auto pl-2 text-muted-foreground'));
+      attachMenuHoverHighlight(shortcut, menuBox);
+      compactSingleItem.after(shortcut);
+    }
+    const keys = state.prefs.attentionShortcut || t.shortcutOff;
+    if (shortcut.firstChild.textContent !== t.nextAttention) shortcut.firstChild.textContent = t.nextAttention;
+    if (shortcut.lastChild.textContent !== keys) shortcut.lastChild.textContent = keys;
+    shortcut.title = t.shortcutHint;
+
+    const mermaidEnabled = state.prefs.mermaidRenderEnabled !== false;
+    let mermaidItem = menuBox.querySelector(`#${MENU_MERMAID_RENDER_ID}`);
+    if (!mermaidItem) {
+      mermaidItem = el('div', baseItemCls);
+      mermaidItem.id = MENU_MERMAID_RENDER_ID;
+      mermaidItem.setAttribute('role', 'menuitemcheckbox');
+      mermaidItem.setAttribute('tabindex', '-1');
+      mermaidItem.appendChild(el('span', 'truncate', t.menuMermaidRender));
+      attachMenuHoverHighlight(mermaidItem, menuBox);
+      shortcut.after(mermaidItem);
+    }
+    if (mermaidItem.firstChild.textContent !== t.menuMermaidRender) mermaidItem.firstChild.textContent = t.menuMermaidRender;
+    mermaidItem.setAttribute('aria-checked', mermaidEnabled ? 'true' : 'false');
+    if (mermaidEnabled) mermaidItem.setAttribute('data-checked', 'true');
+    else mermaidItem.removeAttribute('data-checked');
   }
 
   async function updatePrefs(patch) {
+    if (patch.inboxEnabled && !state.prefs.inboxUnreadSinceMs) {
+      const now = Date.now();
+      const enabled = state.prefs.inboxEnabledAtMs || now;
+      patch = { ...patch, inboxEnabledAtMs: enabled,
+        inboxUnreadSinceMs: Math.max(enabled, now - state.prefs.inboxAutoRetireHours * 3600000) };
+    }
     state.prefsSeq += 1;
     const seq = state.prefsSeq;
     state.prefs = { ...state.prefs, ...patch };
     syncOfficialMenus();
     requestReactRefresh();
-    requestAnimationFrame(() => syncRowInboxControls());
+    requestAnimationFrame(() => { syncRowInboxControls(); syncMermaid(); });
     try {
       const saved = await window.__agyProjectSidebarHost?.setPreferences?.(patch);
       if (state.prefsSeq === seq && saved && typeof saved === 'object' && !saved.offline) {
         state.prefs = { ...state.prefs, ...saved };
         syncOfficialMenus();
         requestReactRefresh();
-        requestAnimationFrame(() => syncRowInboxControls());
+        requestAnimationFrame(() => { syncRowInboxControls(); syncMermaid(); });
       }
     } catch { /* ignore optimistic fallback */ }
   }
 
   function setTopicExpanded(topicKey, expanded) {
+    if (state.reveal) {
+      state.reveal.toggleOps = state.reveal.toggleOps.filter(op =>
+        op.toggleKey !== 'col:topic:' + topicKey && op.toggleKey !== 'exp:topic:' + topicKey);
+    }
     const keys = new Set(state.prefs.collapsedGroupKeys);
     keys.delete(`${expanded ? 'col' : 'exp'}:topic:${topicKey}`);
     keys.add(`${expanded ? 'exp' : 'col'}:topic:${topicKey}`);
@@ -5681,6 +5791,12 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   }
 
   function toggleCollapseGroup(toggleKey) {
+    const reveal = state.reveal;
+    if (reveal?.toggleOps.some(op => op.toggleKey === toggleKey)) {
+      reveal.toggleOps = reveal.toggleOps.filter(op => op.toggleKey !== toggleKey);
+      requestReactRefresh();
+      return;
+    }
     const set = new Set(state.prefs.collapsedGroupKeys || []);
     if (set.has(toggleKey)) set.delete(toggleKey);
     else set.add(toggleKey);
@@ -5690,6 +5806,10 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   function toggleReadIdleFold(pathKey) {
     if (!pathKey) return;
     const key = topicFoldKey(pathKey);
+    if (state.reveal?.readIdleKeys.delete(key)) {
+      requestReactRefresh();
+      return;
+    }
     if (state.expandedReadIdleGroups.has(key)) state.expandedReadIdleGroups.delete(key);
     else state.expandedReadIdleGroups.add(key);
     requestReactRefresh();
@@ -5966,6 +6086,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
   function toggleInboxCompactExpand(state, expanded = !state.expandedInboxCompact) {
     const next = Boolean(expanded);
+    if (state.reveal) state.reveal.inboxCompactExpand = false;
     if (state.expandedInboxCompact === next) return false;
     state.expandedInboxCompact = next;
     return true;
@@ -5980,6 +6101,35 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       && !Number(conv.backgroundTaskCount || 0) && !conv.hasRunningSubagents
       && baseGroup === 'in_progress') return 'idle';
     return baseGroup;
+  }
+
+  function waitingDetails(sum) {
+    const step = sum.waitingSteps?.[0]?.step;
+    if (!step) return null;
+    const interaction = step.requestedInteraction?.interaction ?? step.step;
+    const kind = interaction?.case;
+    const question = kind === 'askQuestion' ? interaction.value?.questions?.[0]?.question
+      : kind === 'elicitation' ? interaction.value?.message : '';
+    const approval = ['permission', 'filePermission', 'approvalInteraction'].includes(kind);
+    const answer = kind === 'askQuestion' || kind === 'elicitation';
+    return {
+      reason: approval ? 'approval' : answer ? 'answer' : null,
+      question: question?.trim().slice(0, 160),
+      since: protoTsMs(step.metadata?.viewableAt) || protoTsMs(step.metadata?.createdAt),
+    };
+  }
+
+  function waitLabel(wait, t) {
+    if (wait?.reason === 'approval') return t.waitApproval;
+    if (wait?.reason === 'answer') return t.waitAnswer;
+    return t.statusBlocked;
+  }
+
+  function waitTooltip(wait, t) {
+    const minutes = wait?.since ? Math.max(0, Math.floor((Date.now() - wait.since) / 60000)) : 0;
+    const duration = minutes >= 60 ? t.waitHours.replace('{n}', Math.floor(minutes / 60))
+      : minutes ? t.waitMinutes.replace('{n}', minutes) : '';
+    return [waitLabel(wait, t), wait?.source, wait?.question, duration].filter(Boolean).join(' · ');
   }
 
   function summaryStatus(sum, pending) {
@@ -5998,6 +6148,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       }
       tasks.sort((a, b) => rank[a.statusGroup] - rank[b.statusGroup]);
       root.subtasks = tasks;
+      if (root.statusGroup !== 'blocked' && tasks[0].statusGroup === 'blocked') {
+        root.wait = { ...tasks[0].wait, source: tasks[0].title };
+      }
       if (rank[tasks[0].statusGroup] < rank[root.statusGroup]) {
         root.statusGroup = tasks[0].statusGroup;
         root.status = 'running';
@@ -6081,6 +6234,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
           children.get(parent).push({
             id, title: String(ann.title || sum.summary || meta.subagentSpec.role || '').trim(),
             statusGroup: summaryStatus(sum, pendingWorking?.[id]),
+            wait: waitingDetails(sum),
           });
         }
         continue;
@@ -6121,6 +6275,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         status: statusGroup === 'idle' ? 'idle' : 'running',
         stepCount: sum.stepCount,
         statusGroup,
+        wait: waitingDetails(sum),
         isUnread,
         markedAsUnread,
         isArchived,
@@ -6213,7 +6368,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const prefs = deps?.prefs || state.prefs;
     const buttons = [];
     const unreadIds = Array.isArray(item?._agyUnreadIds) ? item._agyUnreadIds : [];
-    if (unreadIds.length) {
+    const inbox = item?._agyInboxKind === 'inbox';
+    if (!inbox && unreadIds.length) {
       buttons.push(h(
         'button',
         {
@@ -6235,27 +6391,26 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         svgReactIcon(ICON_PATHS.done_all, 14),
       ));
     }
-    const settleableIds = item?._agyInboxKind === 'inbox' && Array.isArray(item?._agySettleableIds)
-      ? item._agySettleableIds
-      : [];
-    if (settleableIds.length) {
+    const readIds = inbox ? inboxReadIds(item) : [];
+    if (readIds.length) {
+      const label = t.settleReadInbox + ' · ' + readIds.length;
       buttons.push(h(
         'button',
         {
-          key: 'settle-all',
+          key: 'settle-read',
           type: 'button',
-          'data-testid': 'agy-inbox-settle-all',
+          'data-testid': 'agy-inbox-settle-read',
           'data-agy-group-id': item.id,
-          title: t.settleAllInbox,
-          'aria-label': t.settleAllInbox,
+          title: label,
+          'aria-label': label,
           onPointerDown: ev => ev.stopPropagation(),
           onMouseDown: ev => ev.stopPropagation(),
           onClick: ev => {
             ev.preventDefault();
             ev.stopPropagation();
-            settleAllInboxConversations(settleableIds);
+            settleInboxItems(readIds, true);
           },
-          className: `agy-group-mark-read-btn agy-group-settle-all-btn ${bgCls}`,
+          className: `agy-group-mark-read-btn agy-group-settle-read-btn ${bgCls}`,
         },
         svgReactIcon(ICON_PATHS.check, 14),
       ));
@@ -6363,6 +6518,17 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     return null;
   }
 
+  function topicSummary(key, t) {
+    const cluster = state.topicSummaries.get(key);
+    if (!cluster) return '';
+    const latest = latestConversation(cluster.items);
+    return [
+      t.topicBlocked.replace('{n}', cluster.blockedCount),
+      t.topicRunning.replace('{n}', cluster.runningCount),
+      t.topicUnread.replace('{n}', cluster.unreadIds.length),
+    ].join(' · ') + '\n' + [t.topicLatest, formatRelativeTime(latest.updatedAtMs, t), latest.title].filter(Boolean).join(' · ');
+  }
+
   function makeTopicStats(item, t, heldNote) {
     const key = item._agyTopicKey;
     if (!key || isPendingTopicKey(key)) return null;
@@ -6430,7 +6596,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
             type: 'button',
             'data-agy-req-header': item._agyToggleKey,
             'aria-expanded': !item.isCollapsed,
-            title: !item.isCollapsed && heldNote ? heldNote : undefined,
+            title: !isBg && !isPendingTopicKey(item._agyTopicKey)
+              ? topicSummary(item._agyTopicKey, t) || heldNote : heldNote,
             style: { paddingLeft: `${padLeft}px` },
             onClick: ev => {
               ev.stopPropagation();
@@ -6560,13 +6727,16 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     );
     return h(
       'div',
-      { className: 'relative w-full group/header agy-group-header' },
+      {
+        className: 'relative w-full group/header agy-group-header',
+        onContextMenu: item._agyInboxKind === 'inbox' ? ev => openInboxMenu(ev, item, t) : undefined,
+      },
       h(
         'button',
         {
           type: 'button',
           'data-agy-top-header': item._agyToggleKey,
-          title: dueIds && activity?.props.children,
+          title: item._agyInboxKind === 'inbox' ? t.inboxActions : dueIds && activity?.props.children,
           'data-project-card': true,
           'data-testid': 'project-header',
           'data-project-label': item.label,
@@ -6703,7 +6873,6 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       const isHistory = rawProps.surface === 'background' || rawProps.variant === 'history';
       const { prefixItems, mainHdr, postMainItems } = splitPrefixAndMainItems(rawProps.items, isHistory);
       state.lastPrefixItems = prefixItems;
-      state.lastMainHdr = mainHdr;
 
       const excludedIds = new Set();
       for (const it of prefixItems) {
@@ -6738,7 +6907,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
       const t = getI18n(state.prefs.language);
       const dims = getEffectiveDims();
-      const collapsedSet = new Set(state.prefs.collapsedGroupKeys || []);
+      const expansion = sidebarExpansion(isHistory ? null : state.reveal);
       const outMetaById = new Map();
       const outScopedById = new Map();
       const outTopicHeldById = new Map();
@@ -6750,9 +6919,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       };
       const virtualItems = buildVirtualItemsForDims(liveConvs, dims, {
         renamingToggleKey: state.topicRenaming?.toggleKey,
-        collapsedSet,
-        expandedReadIdleGroups: state.expandedReadIdleGroups,
-        expandedLimits: state.expandedLimits,
+        ...expansion,
         activeChatId: currentChatId(),
         isHistory,
         ...sidebarLayout,
@@ -6763,7 +6930,6 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         outTopicGroups,
         explicitTopicsOnly: state.prefs.explicitTopicsOnly !== false,
         inbox: sidebarLayout.useInbox ? getInboxPrefsFromState(state.prefs) : undefined,
-        inboxCompactExpanded: state.expandedInboxCompact,
         nowMs: Date.now(),
         outMetaById,
         outScopedById,
@@ -6778,6 +6944,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         state.inboxMetaById = outMetaById;
         state.scopedById = outScopedById;
         state.topicHeldById = outTopicHeldById;
+        state.topicSummaries = new Map(outTopicGroups.map(({ topicKey, cluster }) => [topicKey, cluster]));
         if (outTopicGroups.length > 0) {
           requestAnimationFrame(() => {
             const nextAnchors = reconcileGroupIdleAtMs(outTopicGroups, state.prefs.groupIdleAtMs, Date.now());
@@ -6788,7 +6955,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         state.topicHeldById = new Map();
       }
 
-      if (mainHdr?.isCollapsed) {
+      if (mainHdr?.isCollapsed && (isHistory || !state.reveal)) {
         state.lastRenderedItems = prefixItems;
         if (!isHistory) lastSidebarItems = [];
         return origUMcFn({ ...rawProps, items: prefixItems });
@@ -6845,7 +7012,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         }
         if (typeof groupId === 'string' && groupId.startsWith('agy-page:')) {
           const pathKey = groupId.slice('agy-page:'.length);
-          state.expandedLimits[pathKey] = (state.expandedLimits[pathKey] || 40) + 60;
+          state.expandedLimits[pathKey] = (expansion.expandedLimits[pathKey] || 40) + 60;
+          if (state.reveal) delete state.reveal.limitPatches[pathKey];
           requestReactRefresh();
           return;
         }
@@ -6944,21 +7112,21 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       }
     }
 
-    const inboxMenuEl = targetEl?.closest?.(`#${MENU_INBOX_TOGGLE_ID}, #${MENU_INBOX_RETIRE_ID}, #${MENU_COMPACT_SINGLE_LINE_ID}`);
+    const inboxMenuEl = targetEl?.closest?.(`#${MENU_INBOX_TOGGLE_ID}, #${MENU_INBOX_RETIRE_ID}, #${MENU_COMPACT_SINGLE_LINE_ID}, #${MENU_SHORTCUT_ID}, #${MENU_MERMAID_RENDER_ID}`);
     if (inboxMenuEl) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
       if (e.type !== 'click') return;
-      if (inboxMenuEl.id === MENU_INBOX_TOGGLE_ID) {
-        const nextEnabled = state.prefs.inboxEnabled === false;
-        const patch = { inboxEnabled: nextEnabled };
-        if (nextEnabled && !state.prefs.inboxEnabledAtMs) {
-          patch.inboxEnabledAtMs = Date.now();
-        }
-        void updatePrefs(patch);
+      if (inboxMenuEl.id === MENU_SHORTCUT_ID) {
+        closeOpenOverlayMenus();
+        requestAnimationFrame(() => requestAnimationFrame(openShortcutPicker));
+      } else if (inboxMenuEl.id === MENU_INBOX_TOGGLE_ID) {
+        void updatePrefs({ inboxEnabled: state.prefs.inboxEnabled === false });
       } else if (inboxMenuEl.id === MENU_COMPACT_SINGLE_LINE_ID) {
         void updatePrefs({ compactSingleLine: !(state.prefs.compactSingleLine === true) });
+      } else if (inboxMenuEl.id === MENU_MERMAID_RENDER_ID) {
+        void updatePrefs({ mermaidRenderEnabled: state.prefs.mermaidRenderEnabled === false });
       } else {
         const cur = Number(state.prefs.inboxAutoRetireHours || 24);
         const idx = RETIRE_CYCLE.indexOf(cur);
@@ -7182,24 +7350,54 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     return true;
   }
 
-  function applyRevealOpsAndRender(plan) {
-    if (plan.inboxCompactExpand === true) toggleInboxCompactExpand(state, true);
-    for (const [k, v] of Object.entries(plan.limitPatches || {})) {
-      state.expandedLimits[k] = Math.max(state.expandedLimits[k] || 0, v);
+  function sidebarExpansion(plan) {
+    const layout = {
+      collapsedSet: new Set(state.prefs.collapsedGroupKeys),
+      expandedReadIdleGroups: state.expandedReadIdleGroups,
+      expandedLimits: state.expandedLimits,
+      inboxCompactExpanded: state.expandedInboxCompact,
+    };
+    if (plan) {
+      for (const op of plan.toggleOps) layout.collapsedSet[op.action](op.toggleKey);
+      layout.expandedReadIdleGroups = new Set([...layout.expandedReadIdleGroups, ...plan.readIdleKeys]);
+      layout.expandedLimits = { ...layout.expandedLimits, ...plan.limitPatches };
+      layout.inboxCompactExpanded ||= plan.inboxCompactExpand;
     }
-    for (const key of plan.readIdleKeys || []) {
-      state.expandedReadIdleGroups.add(topicFoldKey(key));
-    }
-    if (plan.toggleOps?.length) {
-      const nextSet = new Set(state.prefs.collapsedGroupKeys || []);
-      for (const op of plan.toggleOps) {
-        if (op.action === 'add') nextSet.add(op.toggleKey);
-        else nextSet.delete(op.toggleKey);
-      }
-      void updatePrefs({ collapsedGroupKeys: [...nextSet] });
-      return;
-    }
+    return layout;
+  }
+
+  function beginReveal(id, plan = {}) {
+    const list = document.querySelector('[data-testid="conversation-list-sidebar"]');
+    state.reveal = {
+      id, from: currentChatId(),
+      top: state.reveal?.top ?? findSidebarScroller(list).scrollTop,
+      toggleOps: plan.toggleOps || [],
+      limitPatches: plan.limitPatches || {},
+      readIdleKeys: new Set(plan.readIdleKeys?.map(topicFoldKey)),
+      inboxCompactExpand: plan.inboxCompactExpand === true,
+    };
     requestReactRefresh();
+  }
+
+  function endReveal() {
+    const { top } = state.reveal;
+    state.reveal = null;
+    const seq = ++state.revealSeq;
+    clearRevealFlash();
+    requestReactRefresh();
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (state.revealSeq !== seq) return;
+      const list = document.querySelector('[data-testid="conversation-list-sidebar"]');
+      if (list) findSidebarScroller(list).scrollTop = top;
+    }));
+  }
+
+  function syncRevealRoute() {
+    const reveal = state.reveal;
+    if (!reveal) return;
+    const id = currentChatId();
+    if (id === reveal.id) reveal.from = id;
+    else if (id !== reveal.from) endReveal();
   }
 
   function revealActiveConversation() {
@@ -7223,24 +7421,20 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       await waitNextFrame();
     }
 
+    if (seq !== state.revealSeq) return { ok: false, reason: 'superseded' };
     const pinnedIdx = state.lastPrefixItems.findIndex(it => it?.type === 'row' && (it.cascadeId === targetId || it.id === targetId));
     if (pinnedIdx >= 0) {
+      beginReveal(targetId);
       const scrolled = await scrollToListIndexAndFlash(pinnedIdx, state.lastRenderedItems, seq, target);
-      if (!kind) showSidebarToast(t.revealPinned);
+      if (!scrolled && seq === state.revealSeq) endReveal();
+      if (scrolled && !kind) showSidebarToast(t.revealPinned);
       return { ok: scrolled, location: 'pinned', index: pinnedIdx };
     }
 
     if (shouldRenderCustomGrouping()) {
-      if (state.lastMainHdr?.isCollapsed && state.lastRawProps?.onToggleSectionHeader) {
-        state.lastRawProps.onToggleSectionHeader(state.lastMainHdr.collapseId || state.lastMainHdr.id);
-        await waitNextFrame();
-        await waitNextFrame();
-      }
       const dims = getEffectiveDims();
       const buildOpts = () => ({
-        collapsedSet: new Set(state.prefs.collapsedGroupKeys || []),
-        expandedReadIdleGroups: state.expandedReadIdleGroups,
-        expandedLimits: state.expandedLimits,
+        ...sidebarExpansion(),
         ...state.sidebarLayout,
         activeChatId: currentChatId(),
         isHistory: false,
@@ -7249,7 +7443,6 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         pinnedTopics: state.prefs.pinnedTopics || [],
         topicPinnedIds: state.prefs.topicPinnedIds || [],
         inbox: state.sidebarLayout.useInbox ? getInboxPrefsFromState(state.prefs) : undefined,
-        inboxCompactExpanded: state.expandedInboxCompact,
         nowMs: Date.now(),
         t,
       });
@@ -7258,6 +7451,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       if (!plan.found) {
         await pollTree(true);
         await waitNextFrame();
+        if (seq !== state.revealSeq) return { ok: false, reason: 'superseded' };
         plan = resolveRevealPlan(state.lastLiveConvs, dims, targetId, buildOpts());
       }
       if (!plan.found) {
@@ -7265,11 +7459,12 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         return { ok: false, reason: 'not-found' };
       }
 
-      applyRevealOpsAndRender(plan);
+      beginReveal(targetId, plan);
       const finalIdx = state.lastPrefixItems.length + plan.virtualIndex;
       const scrolled = await scrollToListIndexAndFlash(finalIdx, [...state.lastPrefixItems, ...plan.items], seq, target);
       const msg = plan.trail.length ? `${t.revealLocated}${plan.trail.join(' › ')}` : `${t.revealLocated}OK`;
-      if (!kind) showSidebarToast(msg);
+      if (!scrolled && seq === state.revealSeq) endReveal();
+      if (scrolled && !kind) showSidebarToast(msg);
       return { ok: scrolled, location: 'custom', index: finalIdx, trail: plan.trail };
     }
 
@@ -7298,11 +7493,66 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     void revealConversation(ids[next], kind);
   }
 
+  function shortcutFor(event) {
+    if (!/^Key[A-Z]$/.test(event.code)) return '';
+    const modifiers = [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Meta'].filter(Boolean);
+    return modifiers.length >= 2 ? [...modifiers, event.code.slice(-1)].join('+') : '';
+  }
+
+  function openShortcutPicker() {
+    if (disposed) return;
+    const t = getI18n(state.prefs.language);
+    const dialog = el('dialog', 'agy-reminder');
+    dialog.id = 'agy-shortcut-picker';
+    dialog.setAttribute('aria-label', t.nextAttention);
+    dialog.append(el('strong', '', t.nextAttention), el('p', '', t.shortcutHint));
+    const close = el('button', '', t.reminderClose);
+    close.onclick = () => dialog.close();
+    dialog.append(close);
+    dialog.addEventListener('keydown', event => {
+      const shortcut = shortcutFor(event);
+      if (!shortcut && event.key !== 'Backspace') return;
+      event.preventDefault();
+      event.stopPropagation();
+      void updatePrefs({ attentionShortcut: shortcut });
+      dialog.close();
+    });
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  let lastShortcutTarget;
+  const visited = new Set();
+  function onAttentionShortcut(event) {
+    const attention = state.attention;
+    if (!attention || !state.prefs.attentionShortcut || event.defaultPrevented || event.isComposing || event.repeat
+      || shortcutFor(event) !== state.prefs.attentionShortcut
+      || event.target?.isContentEditable || event.target?.closest?.('input,textarea,select,[role=textbox],dialog,[role=menu]')
+      || document.querySelector('dialog[open], [role=dialog][aria-modal=true], [role=menu]')) return;
+    const queue = new Map();
+    for (const kind of ['waiting', 'due', 'unread']) {
+      for (const id of attention[kind]) if (!queue.has(id)) queue.set(id, kind);
+    }
+    const current = currentChatId();
+    if (current !== lastShortcutTarget) visited.clear();
+    visited.add(current);
+    let next = [...queue.keys()].find(id => !visited.has(id));
+    if (!next) {
+      visited.clear();
+      next = [...queue.keys()].find(id => id !== current) || current;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    lastShortcutTarget = next;
+    void revealConversation(next, queue.get(next));
+  }
+
   function syncAttentionButton(list, t) {
     const host = list?.closest('.bg-sidebar')?.firstElementChild;
     const attention = state.attention;
     let group = document.getElementById(ATTENTION_BTN_ID);
-    if (!host || !attention) {
+    if (!host || !attention || (!attention.waiting.length && !attention.unread.length)) {
       group?.remove();
       return;
     }
@@ -7323,10 +7573,12 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       button.hidden = !count;
       if (!count) continue;
       const label = (kind === 'waiting' ? t.attentionWaiting : t.attentionUnread).replace('{n}', count);
+      button.title = kind === 'waiting'
+        ? label + ' · ' + waitTooltip(state.convById.get(attention.waiting[0])?.wait, t)
+        : label;
       if (button.textContent === label) continue;
       button.setAttribute('data-count', count);
       button.setAttribute('aria-label', label);
-      button.title = label;
       button.textContent = label;
     }
     group.setAttribute('data-dual', String(Boolean(attention.waiting.length && attention.unread.length)));
@@ -7454,6 +7706,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   };
 
   let gallery;
+  let mermaidRenderer;
   let disposed = false;
   function syncGallery() {
     if (disposed) return;
@@ -7468,6 +7721,18 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     gallery.sync(anchor, t.gallery);
   }
 
+  function syncMermaid() {
+    if (disposed || typeof createMermaidRenderer !== 'function') return;
+    mermaidRenderer ??= createMermaidRenderer({
+      currentChatId,
+      el,
+      svgDomIcon,
+      renderMermaid: source => window.__agyProjectSidebarHost?.renderMermaid?.({ source }),
+    });
+    const t = getI18n(state.prefs.language);
+    mermaidRenderer.sync(t.mermaid, state.prefs.mermaidRenderEnabled !== false);
+  }
+
   const scheduleSync = () => {
     if (syncScheduled) return;
     syncScheduled = true;
@@ -7480,10 +7745,12 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       runSyncStep('syncViewToggleButton', syncViewToggleButton);
       runSyncStep('syncRevealButton', syncRevealButton);
       runSyncStep('sessionGallery', syncGallery);
+      runSyncStep('mermaidRenderer', syncMermaid);
     });
   };
 
   const onRouteChange = () => {
+    syncRevealRoute();
     cancelReading();
     requestReactRefresh();
     requestAnimationFrame(() => {
@@ -7492,6 +7759,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       syncViewToggleButton();
       syncRevealButton();
       syncGallery();
+      syncMermaid();
     });
   };
 
@@ -7501,6 +7769,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   window.addEventListener('pointerover', onTopicHover, true);
   window.addEventListener('pointerout', onTopicHover, true);
   window.addEventListener('popstate', onRouteChange);
+  window.addEventListener('keydown', onAttentionShortcut, true);
   window.addEventListener('focus', syncReading);
   window.addEventListener('blur', onWindowBlur);
   window.addEventListener('visibilitychange', syncReading);
@@ -7516,6 +7785,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   syncViewToggleButton();
   syncRevealButton();
   runSyncStep('sessionGallery', syncGallery);
+  runSyncStep('mermaidRenderer', syncMermaid);
   void pollTree(true);
 
   window.__agyProjectSidebarDispose = () => {
@@ -7528,6 +7798,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     closeTopicHeaderMenu();
     mo.disconnect();
     gallery?.dispose();
+    mermaidRenderer?.dispose();
     disposed = true;
     window.CSS?.highlights?.delete(PREFIX_HIGHLIGHT);
     syncSidebarLanguage(null);
@@ -7547,6 +7818,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     window.removeEventListener('pointerout', onTopicHover, true);
     for (const row of document.querySelectorAll('[data-agy-tree-hover]')) row.removeAttribute('data-agy-tree-hover');
     window.removeEventListener('popstate', onRouteChange);
+    window.removeEventListener('keydown', onAttentionShortcut, true);
     window.removeEventListener('focus', syncReading);
     window.removeEventListener('blur', onWindowBlur);
     stopRowMotion();
@@ -7570,6 +7842,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     document.getElementById(MENU_INBOX_TOGGLE_ID)?.remove();
     document.getElementById(MENU_INBOX_RETIRE_ID)?.remove();
     document.getElementById(MENU_COMPACT_SINGLE_LINE_ID)?.remove();
+    document.getElementById(MENU_SHORTCUT_ID)?.remove();
+    document.getElementById('agy-shortcut-picker')?.remove();
+    document.getElementById(MENU_MERMAID_RENDER_ID)?.remove();
     for (const row of document.querySelectorAll('[data-testid="conversation-row-sidebar"]')) syncRowCaption(row, false);
     for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill, .agy-topic-held, .agy-topic-row-pin, .agy-task-button')) n.remove();
     for (const n of document.querySelectorAll('[data-agy-req-groupby]')) n.removeAttribute('data-agy-req-groupby');
