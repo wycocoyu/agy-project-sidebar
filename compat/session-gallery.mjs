@@ -261,6 +261,8 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }) {
     trigger.setAttribute('aria-expanded', String(open));
     if (open && !active()) return e.preventDefault();
     if (open) {
+      filter = 'all';
+      grid.scrollTop = 0;
       void loadHistory();
       render();
     } else {
@@ -302,7 +304,6 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }) {
       viewport = next;
       session = id;
       t = text;
-      filter = 'all';
       trigger.className = anchor.className;
       trigger.title = t.title;
       panel.setAttribute('aria-label', t.title);

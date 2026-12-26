@@ -51,6 +51,7 @@
     panel.querySelector('figure button').click();
     check(opened && !panel.matches(':popover-open'), 'native preview');
     toggle.click();
+    check(tiles() === 2 && panel.querySelector('[data-filter=all]').getAttribute('aria-pressed') === 'true', 'reopen resets source filter');
     panel.querySelector('[data-filter=agent]').click();
     const older = find('[data-testid=load-older-messages-button]');
     older.onclick = () => older.replaceWith(find('[data-testid=agent-response]').cloneNode(true));
