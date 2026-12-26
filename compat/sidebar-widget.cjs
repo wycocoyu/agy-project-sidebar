@@ -936,10 +936,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       const meta = metaById.get(c.id);
       if (meta?.bucket !== 'idle' && !meta?.isSettled) unread.push(c);
     }
-    const targets = waiting.length ? waiting : unread;
-    if (!targets.length) return null;
-    targets.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-    return { kind: waiting.length ? 'waiting' : 'unread', ids: targets.map(c => c.id) };
+    if (!waiting.length && !unread.length) return null;
+    const newestFirst = items => items.sort((a, b) => b.updatedAtMs - a.updatedAtMs).map(c => c.id);
+    return { waiting: newestFirst(waiting), unread: newestFirst(unread) };
   }
 
   function collectUnreadIds(convs) {
@@ -2845,6 +2844,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     expandedReadIdleGroups: new Set(),
     expandedInboxCompact: false,
     localViewedMs: new Map(),
+    pendingViews: new Set(),
     inboxMetaById: new Map(),
     topicHeldById: new Map(),
     contextConvId: null,
@@ -3410,19 +3410,24 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
+  gap: 4px;
+}
+#agy-sidebar-attention button:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 0 9px;
+  padding: 0 8px;
   height: 24px;
   border: none;
   border-radius: 12px;
-  background: transparent;
   font-size: 12px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  color: var(--muted-foreground, #71717a);
   cursor: pointer;
 }
-#agy-sidebar-attention::after {
+#agy-sidebar-attention[data-dual="false"] button::after {
   content: '';
   width: 5px;
   height: 5px;
@@ -3430,42 +3435,73 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   border-right: 1.5px solid;
   transform: rotate(45deg);
 }
-#agy-sidebar-attention[data-kind="unread"]::before {
+#agy-sidebar-attention [data-kind="unread"] {
+  color: var(--secondary-foreground);
+  background: transparent;
+}
+#agy-sidebar-attention [data-kind="unread"]::before,
+.agy-row-status[data-agy-unseen]::before {
   content: '';
   width: 6px;
   height: 6px;
   background: #3b82f6;
   border-radius: 50%;
 }
-#agy-sidebar-attention[data-kind="waiting"] {
+#agy-sidebar-attention [data-kind="waiting"] {
   background: light-dark(#f8e9cf, #493723);
 }
-#agy-sidebar-attention:hover {
+#agy-sidebar-attention button:hover {
   background: color-mix(in srgb, currentColor 13%, transparent);
 }
-@container agy-titlebar (max-width: 330px) {
-  #agy-sidebar-attention {
+@container agy-titlebar (max-width: 420px) {
+  #agy-sidebar-attention[data-dual="true"] button:not([hidden]) {
     min-width: 26px;
-    padding: 0 3px;
-    justify-content: center;
+    padding: 0;
     font-size: 0;
     gap: 0;
   }
-  #agy-sidebar-attention[data-kind="unread"] {
+  #agy-sidebar-attention[data-dual="true"] button::after {
+    content: attr(data-count);
+    font-size: 11px;
+  }
+  #agy-sidebar-attention[data-dual="true"] [data-kind="unread"] {
     color: light-dark(#1d63b5, #93c5fd);
     background: color-mix(in srgb, currentColor 12%, transparent);
   }
-  #agy-sidebar-attention[data-kind="unread"]::before {
+  #agy-sidebar-attention[data-dual="true"] [data-kind="unread"]::before {
     display: none;
   }
-  #agy-sidebar-attention::after {
+}
+@container agy-titlebar (max-width: 330px) {
+  #agy-sidebar-attention[data-dual="false"] button:not([hidden]) {
+    min-width: 26px;
+    padding: 0;
+    font-size: 0;
+    gap: 0;
+  }
+  #agy-sidebar-attention[data-dual="false"] button::after {
     content: attr(data-count);
     width: auto;
     height: auto;
     border: none;
     transform: none;
     font-size: 11px;
-    font-variant-numeric: tabular-nums;
+  }
+  #agy-sidebar-attention[data-dual="false"] [data-kind="unread"] {
+    color: light-dark(#1d63b5, #93c5fd);
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+  #agy-sidebar-attention[data-dual="false"] [data-kind="unread"]::before {
+    display: none;
+  }
+}
+@container agy-titlebar (max-width: 296px) {
+  #agy-sidebar-attention[data-dual="true"] {
+    flex-direction: column;
+    gap: 2px;
+  }
+  #agy-sidebar-attention[data-dual="true"] button:not([hidden]) {
+    height: 18px;
   }
 }
 .agy-row-status[data-agy-state-label]::after {
@@ -3474,7 +3510,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   white-space: nowrap;
   color: var(--muted-foreground, #71717a);
 }
-#agy-sidebar-attention[data-kind="waiting"],
+#agy-sidebar-attention [data-kind="waiting"],
 .agy-waiting,
 .agy-row-status[data-agy-waiting]::after {
   color: light-dark(#995006, #f9bf70);
@@ -4947,6 +4983,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const listEl = document.querySelector('[data-testid="conversation-list-sidebar"]');
     const i18n = getI18n(state.prefs.language);
     syncAttentionButton(listEl, i18n);
+    syncReading();
     syncTopicHeldBadges(listEl, i18n);
     syncTopicPinnedRowBadges(listEl, i18n);
     if (!listEl) return;
@@ -4965,6 +5002,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       const status = row.querySelector('.agy-row-status');
       if (status) {
         const conv = grouped && state.convById.get(id);
+        const unseen = conv?.isUnread && state.pendingViews.has(id)
+          && !row.querySelector('[aria-label="Unread"], [aria-label="未读"], [data-testid*="unread"]');
+        status.toggleAttribute('data-agy-unseen', Boolean(unseen));
         if (conv && !conv.isArchived && isActiveConv(conv)) {
           const waiting = getStatusGroup(conv) === 'blocked';
           status.setAttribute('data-agy-state-label', waiting ? t.statusBlocked : t.statusInProgress);
@@ -5055,10 +5095,61 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     }
   }
 
-  function markActiveChatViewed() {
+  // AGY can advance its own view timestamp while a conversation is open in a background window.
+  function retainUnseenResults(convs, openId) {
+    for (const c of convs) {
+      const pending = state.pendingViews.has(c.id);
+      if (!pending && c.id !== openId) continue;
+      if (c.isArchived || isActiveConv(c) || c.markedAsUnread || state.localViewedMs.get(c.id) >= c.updatedAtMs) {
+        state.pendingViews.delete(c.id);
+        continue;
+      }
+      const previous = state.convById.get(c.id);
+      const finished = previous && (isActiveConv(previous) || c.stepCount > previous.stepCount);
+      if (pending || c.isUnread || previous?.isUnread || finished) {
+        state.pendingViews.add(c.id);
+        c.isUnread = true;
+      }
+    }
+  }
+
+  const CHAT_VIEWPORT = '[data-testid="conversation-view"] [data-testid="autoscroll-viewport"]';
+  const READ_DELAY_MS = 800;
+  let reading = null;
+
+  function cancelReading() {
+    if (!reading) return;
+    clearTimeout(reading.timer);
+    reading = null;
+  }
+
+  function visibleResult() {
     const id = currentChatId();
-    if (id) state.localViewedMs.set(id, Date.now());
-    return id;
+    if (!state.pendingViews.has(id) || document.visibilityState !== 'visible' || !document.hasFocus()) return null;
+    const viewport = document.querySelector(CHAT_VIEWPORT);
+    if (!viewport?.clientHeight || viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 24) return null;
+    return state.convById.get(id);
+  }
+
+  function syncReading() {
+    const result = visibleResult();
+    if (reading && result && reading.id === result.id && reading.updatedAtMs === result.updatedAtMs) return;
+    cancelReading();
+    if (!result) return;
+    const { id, updatedAtMs } = result;
+    const timer = setTimeout(() => {
+      reading = null;
+      const current = visibleResult();
+      if (current?.id !== id || current.updatedAtMs !== updatedAtMs) return;
+      state.pendingViews.delete(id);
+      state.localViewedMs.set(id, Math.max(Date.now(), updatedAtMs));
+      requestReactRefresh();
+    }, READ_DELAY_MS);
+    reading = { id, updatedAtMs, timer };
+  }
+
+  function onChatScroll(event) {
+    if (event.target.matches?.(CHAT_VIEWPORT)) syncReading();
   }
 
   function requestReactRefresh() {
@@ -5374,8 +5465,6 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   }
 
   function computeLiveUnread(sum, {
-    id,
-    activeChatId = null,
     updatedAtMs = 0,
     pendingAnn = null,
     localLastViewedSec = 0,
@@ -5388,11 +5477,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const markedAsUnread = Boolean(ann.markedAsUnread);
     if (ann.archived || sum.notFullyIdle) return { isUnread: false, markedAsUnread };
     if (markedAsUnread) return { isUnread: true, markedAsUnread: true };
-    if (activeChatId && id === activeChatId) return { isUnread: false, markedAsUnread: false };
-    const modSec = Number(sum.lastModifiedTime?.seconds || 0);
-    const annViewSec = protoTsMs(ann.lastUserViewTime) / 1000;
-    const viewSec = Math.max(annViewSec, Number(localLastViewedSec || 0), Number(localViewedMs || 0) / 1000);
-    const isUnread = modSec > 0 ? modSec > viewSec : (updatedAtMs > 0 && updatedAtMs > viewSec * 1000);
+    const viewedAtMs = Math.max(protoTsMs(ann.lastUserViewTime), localLastViewedSec * 1000, localViewedMs);
+    const isUnread = (protoTsMs(sum.lastModifiedTime) || updatedAtMs) > viewedAtMs;
     return { isUnread, markedAsUnread: false };
   }
 
@@ -5524,7 +5610,6 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   }
 
   function buildLiveConversations(uMcFiber, nativeItems, archivedOnly, nativeSettings = {}) {
-    const activeChatId = markActiveChatViewed();
     const collectorMap = new Map();
     for (const c of state.tree.conversations || []) {
       collectorMap.set(c.id, c);
@@ -5570,7 +5655,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
           ...c,
           statusGroup,
           status: statusGroup === 'idle' ? 'idle' : 'running',
-          isUnread: Boolean(c.isUnread) && c.id !== activeChatId,
+          isUnread: Boolean(c.isUnread) && !(state.localViewedMs.get(c.id) >= c.updatedAtMs),
         });
       }
       return fallbackList;
@@ -5620,8 +5705,6 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         : (hasRunningWork ? 'in_progress' : 'idle');
 
       const { isUnread, markedAsUnread } = computeLiveUnread(sum, {
-        id,
-        activeChatId,
         updatedAtMs,
         pendingAnn,
         localLastViewedSec: Number(localLastViewedTimes?.[id] || 0),
@@ -5644,6 +5727,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         id,
         title,
         status: statusGroup === 'idle' ? 'idle' : 'running',
+        stepCount: sum.stepCount,
         statusGroup,
         isUnread,
         markedAsUnread,
@@ -5676,7 +5760,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
           merged.push({
             ...base,
             statusGroup: getStatusGroup(base),
-            isUnread: Boolean(base.isUnread) && base.id !== activeChatId,
+            isUnread: Boolean(base.isUnread) && !(state.localViewedMs.get(base.id) >= base.updatedAtMs),
             markedAsUnread: Boolean(base.markedAsUnread),
           });
         }
@@ -6159,8 +6243,11 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       const archivedOnly = nativeSettings.archivedOnly || /\(Archived\)/i.test(mainHdr?.title || '') || Boolean(state.prefs.showArchived);
       const allConvs = buildLiveConversations(patchedFiber, rawProps.items, archivedOnly, nativeSettings);
       const liveConvs = excludedIds.size ? allConvs.filter(c => !excludedIds.has(c.id)) : allConvs;
-      state.lastLiveConvs = liveConvs;
-      state.convById = new Map(allConvs.map(c => [c.id, c]));
+      if (!isHistory) {
+        if (!archivedOnly) retainUnseenResults(allConvs, currentChatId());
+        state.convById = new Map(allConvs.map(c => [c.id, c]));
+        state.lastLiveConvs = liveConvs;
+      }
 
       const t = getI18n(state.prefs.language);
       const dims = getEffectiveDims();
@@ -6538,7 +6625,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     return isListVisible();
   }
 
-  async function scrollToListIndexAndFlash(targetIdx, itemsList, seq, openId) {
+  async function scrollToListIndexAndFlash(targetIdx, itemsList, seq, { id: openId, kind } = {}) {
     await waitNextFrame();
     await waitNextFrame();
     if (state.revealSeq !== seq) return false;
@@ -6578,8 +6665,14 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     }
 
     if (!targetWrap) return false;
-    if (openId && !state.attention?.ids.includes(openId)) return false;
-    targetLink?.click();
+    if (openId && !state.attention?.[kind].includes(openId)) return false;
+    if (openId && openId === currentChatId()) {
+      const viewport = document.querySelector(CHAT_VIEWPORT);
+      if (viewport) viewport.scrollTop = viewport.scrollHeight;
+      syncReading();
+    } else {
+      targetLink?.click();
+    }
     targetWrap.scrollIntoView({ block: 'center', behavior: 'smooth' });
     clearRevealFlash();
     const flashEl = targetWrap.firstElementChild || targetWrap;
@@ -6615,7 +6708,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     return revealConversation(currentChatId());
   }
 
-  async function revealConversation(targetId, open = false) {
+  async function revealConversation(targetId, kind) {
+    const target = kind ? { id: targetId, kind } : undefined;
     const seq = ++state.revealSeq;
     const t = getI18n(state.prefs.language);
     if (!targetId) {
@@ -6633,8 +6727,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
     const pinnedIdx = state.lastPrefixItems.findIndex(it => it?.type === 'row' && (it.cascadeId === targetId || it.id === targetId));
     if (pinnedIdx >= 0) {
-      const scrolled = await scrollToListIndexAndFlash(pinnedIdx, state.lastRenderedItems, seq, open && targetId);
-      if (!open) showSidebarToast(t.revealPinned);
+      const scrolled = await scrollToListIndexAndFlash(pinnedIdx, state.lastRenderedItems, seq, target);
+      if (!kind) showSidebarToast(t.revealPinned);
       return { ok: scrolled, location: 'pinned', index: pinnedIdx };
     }
 
@@ -6675,9 +6769,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
       applyRevealOpsAndRender(plan);
       const finalIdx = state.lastPrefixItems.length + plan.virtualIndex;
-      const scrolled = await scrollToListIndexAndFlash(finalIdx, [...state.lastPrefixItems, ...plan.items], seq, open && targetId);
+      const scrolled = await scrollToListIndexAndFlash(finalIdx, [...state.lastPrefixItems, ...plan.items], seq, target);
       const msg = plan.trail.length ? `${t.revealLocated}${plan.trail.join(' › ')}` : `${t.revealLocated}OK`;
-      if (!open) showSidebarToast(msg);
+      if (!kind) showSidebarToast(msg);
       return { ok: scrolled, location: 'custom', index: finalIdx, trail: plan.trail };
     }
 
@@ -6703,31 +6797,41 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   function syncAttentionButton(list, t) {
     const host = list?.closest('.bg-sidebar')?.firstElementChild;
     const attention = state.attention;
-    let button = document.getElementById(ATTENTION_BTN_ID);
+    let group = document.getElementById(ATTENTION_BTN_ID);
     if (!host || !attention) {
-      button?.remove();
+      group?.remove();
       return;
     }
-    if (!button) {
-      button = el('button');
-      button.id = ATTENTION_BTN_ID;
-      button.type = 'button';
-      button.addEventListener('click', () => {
-        const ids = state.attention?.ids;
-        if (!ids) return;
-        const next = (ids.indexOf(currentChatId()) + 1) % ids.length;
-        void revealConversation(ids[next], true);
-      });
+    if (!group) {
+      group = el('div');
+      group.id = ATTENTION_BTN_ID;
+      for (const kind of ['waiting', 'unread']) {
+        const button = el('button');
+        button.type = 'button';
+        button.setAttribute('data-kind', kind);
+        button.addEventListener('click', () => {
+          const ids = state.attention?.[kind];
+          if (!ids?.length) return;
+          const next = (ids.indexOf(currentChatId()) + 1) % ids.length;
+          void revealConversation(ids[next], kind);
+        });
+        group.appendChild(button);
+      }
     }
-    const label = (attention.kind === 'waiting' ? t.attentionWaiting : t.attentionUnread).replace('{n}', attention.ids.length);
-    if (button.textContent !== label) {
-      button.setAttribute('data-kind', attention.kind);
-      button.setAttribute('data-count', attention.ids.length);
+    for (const button of group.children) {
+      const kind = button.getAttribute('data-kind');
+      const count = attention[kind].length;
+      button.hidden = !count;
+      if (!count) continue;
+      const label = (kind === 'waiting' ? t.attentionWaiting : t.attentionUnread).replace('{n}', count);
+      if (button.textContent === label) continue;
+      button.setAttribute('data-count', count);
       button.setAttribute('aria-label', label);
       button.title = label;
       button.textContent = label;
     }
-    if (button.parentElement !== host) host.appendChild(button);
+    group.setAttribute('data-dual', String(Boolean(attention.waiting.length && attention.unread.length)));
+    if (group.parentElement !== host) host.appendChild(group);
   }
 
   function syncViewToggleButton() {
@@ -6865,7 +6969,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   };
 
   const onRouteChange = () => {
-    markActiveChatViewed();
+    cancelReading();
     requestReactRefresh();
     requestAnimationFrame(() => {
       syncRowInboxControls();
@@ -6879,11 +6983,14 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   mo.observe(document.body, { childList: true, subtree: true });
 
   window.addEventListener('popstate', onRouteChange);
+  window.addEventListener('focus', syncReading);
+  window.addEventListener('blur', cancelReading);
+  window.addEventListener('visibilitychange', syncReading);
+  window.addEventListener('scroll', onChatScroll, true);
 
   const pollTimer = setInterval(() => void pollTree(false), 4000);
   if (sessionPrefixes) window.CSS.highlights.set(PREFIX_HIGHLIGHT, sessionPrefixes);
   ensureStyle();
-  markActiveChatViewed();
   ensureNativeListPatched();
   syncOfficialMenus();
   syncRowInboxControls();
@@ -6915,10 +7022,17 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     disarmTopicNamingFocusGuard();
     state.pendingTopic = null;
     window.removeEventListener('popstate', onRouteChange);
+    window.removeEventListener('focus', syncReading);
+    window.removeEventListener('blur', cancelReading);
+    window.removeEventListener('visibilitychange', syncReading);
+    window.removeEventListener('scroll', onChatScroll, true);
+    cancelReading();
+    state.pendingViews.clear();
     delete window.__agyProjectSidebarReveal;
     delete window.__agyProjectSidebarDiag;
     document.getElementById(ATTENTION_BTN_ID)?.remove();
-    for (const status of document.querySelectorAll('[data-agy-state-label]')) {
+    for (const status of document.querySelectorAll('[data-agy-state-label], [data-agy-unseen]')) {
+      status.removeAttribute('data-agy-unseen');
       status.removeAttribute('data-agy-state-label');
       status.removeAttribute('data-agy-waiting');
     }
