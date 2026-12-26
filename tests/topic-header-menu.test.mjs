@@ -89,35 +89,7 @@ const reqHeaderRender = () => {
   return body.slice(first, second);
 };
 
-// a pseudo element is only visible if the engine that drops color-mix still has a plain value for the
-// same property, so the fallback has to be written before the mix and never after it. The hairline is
-// painted three ways: the spine as a background fill, the elbow as a left and a bottom border.
-const HAIRLINE_MIX = '20%';
-const BG_FALLBACK = 'background-color:var(--border';
-const BG_MIX = flat(`background-color: color-mix(in srgb, currentColor ${HAIRLINE_MIX}, transparent)`);
-const SIDE_FALLBACK = flat('border-left: 1px solid var(--border, rgba(127,127,127,0.2))');
-const SIDE_MIX = flat(`border-left-color: color-mix(in srgb, currentColor ${HAIRLINE_MIX}, transparent)`);
-const FOOT_FALLBACK = flat('border-bottom: 1px solid var(--border, rgba(127,127,127,0.2))');
-const FOOT_MIX = flat(`border-bottom-color: color-mix(in srgb, currentColor ${HAIRLINE_MIX}, transparent)`);
-
 const declsOf = body => body.split(';').map(flat).filter(Boolean);
-
-// the stylesheet splits one visual element over a shared rule and a per-depth rule, the way a browser
-// cascade merges them, so a geometry claim has to read the union and never a single block in isolation
-const declsFor = (pseudo, depth) => {
-  const rules = ruleWith(`"agy-nested-${depth}:"`, r => r.selector.includes(`::${pseudo}`));
-  const out = [];
-  for (const rule of rules) out.push(...declsOf(rule.body));
-  return out;
-};
-
-const assertFallbackOrder = (decls, label, fallbackDecl, mixDecl) => {
-  const fallback = decls.findIndex(d => d.startsWith(fallbackDecl));
-  const mix = decls.findIndex(d => d.startsWith(mixDecl));
-  assert.notEqual(fallback, -1, `${label} has no ${fallbackDecl} declaration, seen ${decls.join(' ')}`);
-  assert.notEqual(mix, -1, `${label} has no ${HAIRLINE_MIX} currentColor mix, seen ${decls.join(' ')}`);
-  assert.ok(fallback < mix, `${label} must keep the plain value before color-mix`);
-};
 
 const INBOX_PREFS = {
   enabled: true,
@@ -675,113 +647,55 @@ test('ungrouping dissolves the bucket without deleting a conversation and restor
   }
 });
 
-test('topic child rows keep the d1/d2/d3 prefixes and gain a 38/52/66 indent ladder', () => {
-  const ladder = {};
-  for (const depth of ['d1', 'd2', 'd3']) {
-    const token = `"agy-nested-${depth}:"`;
-    assert.equal(widgetSrc.includes(token), true, `${token} is the groupId prefix existing tests and rows depend on`);
-    const paddings = ruleWith(token, r => !r.selector.includes(':has(.agy-topic-row-pin)') && /padding-left\s*:\s*\d+px/.test(r.body))
-      .map(r => Number(r.body.match(/padding-left\s*:\s*(\d+)px/)[1]));
-    const unique = [...new Set(paddings)];
-    assert.equal(unique.length, 1, `${depth} declares competing paddings: ${unique.join('/')}`);
-    ladder[depth] = unique[0];
-  }
-  assert.deepEqual(ladder, { d1: 38, d2: 52, d3: 66 }, 'the indent has to grow 14px per depth from 38px for a clear step past standalone rows');
-  const [pinned] = ruleWith('"agy-nested-d1:"', r => r.selector.includes(':has(.agy-topic-row-pin)'));
+test('T3 connectors follow the chevron at each depth and skip both forms of standalone rows', () => {
+  const offsets = [1, 2, 3].map(depth => {
+    const [rule] = ruleWith(`"agy-nested-d${depth}:"`, r => r.body.includes('--agy-tree-x:'));
+    return Number(rule.body.match(/--agy-tree-x:\s*(\d+)px/)[1]);
+  });
+  assert.deepEqual(offsets, [25, 39, 53]);
+  const [branch] = ruleWith('[data-sidebar-section-id^="agy-nested-d"]', r => r.body.includes('--agy-tree-color:'));
+  assert.ok(branch.selector.includes(':is([data-sidebar-section-id*="/req:"], [data-sidebar-section-id*=":req:"])'));
+  assert.ok(branch.selector.includes(':not([data-sidebar-section-id$="req:INBOX"], [data-sidebar-section-id*="req:INBOX::pos="])'));
+  assert.ok(flat(branch.body).includes('padding-left:calc(var(--agy-tree-x)+25px)'));
+  assert.match(branch.body, /color-mix\(in srgb, currentColor var\(--agy-tree-strength, 19%\)/);
+  assert.equal(flat(ruleWith('&[data-agy-tree-hover]', () => true)[0].body), '--agy-tree-strength:32%;');
+});
+
+test('pinned rows shorten the elbow and reserve the same title column inside the hit area', () => {
+  const [pinned] = ruleWith('&:has(.agy-topic-row-pin)', r => r.body.includes('padding-left'));
   const [pin] = ruleWith('.agy-topic-row-pin', r => r.selector === '.agy-topic-row-pin');
-  const px = (rule, name) => parseFloat(declsOf(rule.body).find(d => d.startsWith(name + ':')).split(':')[1]);
-  assert.equal(px(pinned, 'padding-left') + px(pin, 'width') + px(pin, 'margin-right'), ladder.d1);
-  assert.ok(cssRules('.agy-topic-row-pin').every(r => !declsOf(r.body).includes('position:absolute')), 'keep the pin in the row flex layout and inside its hit area');
+  const px = name => parseFloat(declsOf(pin.body).find(d => d.startsWith(name + ':')).split(':')[1]);
+  const inset = Number(pinned.body.match(/padding-left: calc\(var\(--agy-tree-x\) \+ (\d+)px\)/)[1]);
+  const arm = Number(pinned.body.match(/--agy-tree-arm:\s*(\d+)px/)[1]);
+  assert.equal(inset + px('margin-left') + px('width') + px('margin-right'), 25);
+  assert.ok(arm < inset, 'the elbow must stop before the hit area');
+  assert.ok(10 + px('margin-left') >= 4, 'keep the pin inside the native 10px padding');
+  assert.ok(cssRules('.agy-topic-row-pin').every(r => !declsOf(r.body).includes('position:absolute')));
 });
 
-// the two rules that paint a spine must both exclude the rows that terminate their own branch, or the
-// last child keeps a vertical line hanging below it
-const SPINE_NOT = [
-  ':not([data-sidebar-section-id$="::pos=last"])',
-  ':not([data-sidebar-section-id$="::pos=only"])',
-];
-
-test('the curved hairline spine is omitted on clean d1 indentation and kept for deep d2/d3 trees', () => {
-  const d1Pseudo = cssRules('"agy-nested-d1:"').filter(r => /::(before|after)/.test(r.selector));
-  assert.equal(d1Pseudo.length, 0, 'd1 two-layer views rely on crisp indentation without vertical tree rails');
-
-  for (const depth of ['d2', 'd3']) {
-    const rail = declsFor('before', depth);
-    for (const needle of ['content:""', 'position:absolute', 'width:1px', 'top:0', 'bottom:0', 'pointer-events:none']) {
-      assert.equal(rail.includes(needle), true, `${depth}::before must declare ${needle} once its rules cascade, or the hairline is not drawn there`);
-    }
-    assertFallbackOrder(rail, `${depth}::before`, BG_FALLBACK, BG_MIX);
-    assert.equal(rail.includes('width:1.5px'), false, `${depth}::before still carries the retired 1.5px rail beside the new one`);
+test('T3 spine stops at last and only children and never intercepts row events', () => {
+  const [spine] = ruleWith('&:not([data-sidebar-section-id$="::pos=last"])', r => r.body.includes('content:'));
+  assert.equal(flat(spine.selector).split('{').at(-1), '&::after,&:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])::before');
+  const decls = declsOf(spine.body);
+  for (const prop of ['content:""', 'position:absolute', 'top:0', 'left:var(--agy-tree-x)', 'pointer-events:none']) {
+    assert.ok(decls.includes(prop), prop);
   }
-
-  const painters = ruleWith('"agy-nested-d2:"', r => r.selector.includes('::before') && /content:\s*""/.test(r.body));
-  assert.equal(painters.length, 1, `exactly one rule may paint the deep spine, seen: ${painters.map(p => p.selector).join(' | ')}`);
-  for (const needle of SPINE_NOT) {
-    assert.ok(painters[0].selector.includes(needle), `${needle} is missing, so the spine of the last row overshoots it as a dead tail: ${painters[0].selector}`);
-  }
-
-  const lifts = ruleWith('"agy-nested-d2:"', r => r.selector.includes('::before') && /top:\s*2px/.test(r.body));
-  assert.notEqual(lifts.length, 0, 'the head row draws its spine flush with the row edge, touching the header above it');
-  for (const rule of lifts) {
-    assert.ok(rule.selector.includes('[data-sidebar-section-id$="::pos=first"]'), `${rule.selector} lifts a spine that is not the head of its group`);
-    for (const needle of SPINE_NOT) {
-      assert.ok(rule.selector.includes(needle), `${needle} is missing from ${rule.selector}, so a lift could reach a terminating row`);
-    }
-  }
+  assert.match(flat(spine.body), /border-left:1pxsolidvar\(--border,rgba\(127,127,127,0.2\)\);border-left-color:var\(--agy-tree-color\)/);
+  assert.equal(flat(ruleWith('&::before', r => r.body.includes('bottom: 0'))[0].body), 'bottom:0;');
 });
 
-test('deep d2/d3 nested rows end in a 7px curved elbow that stops at the row centre', () => {
-  const elbows = ruleWith('"agy-nested-d2:"', r => r.selector.includes('::after') && /border-bottom-left-radius/.test(r.body));
-  assert.equal(elbows.length, 1, `one rule must own the deep elbow, seen: ${elbows.map(r => r.selector).join(' | ')}`);
-  const after = declsOf(elbows[0].body);
-  for (const needle of ['content:""', 'position:absolute', 'top:0', 'height:50%', 'width:11px', 'box-sizing:border-box', 'background:transparent', 'pointer-events:none', 'border-bottom-left-radius:7px']) {
-    assert.equal(after.includes(needle), true, `the elbow must declare ${needle}, seen ${after.join(' ')}`);
+test('T3 elbows have 6px rounded corners, a 2px top gap and end at the row centre', () => {
+  const [elbow] = ruleWith('&::after', r => r.body.includes('border-bottom-left-radius'));
+  const decls = declsOf(elbow.body);
+  for (const prop of ['height:50%', 'width:var(--agy-tree-arm,21px)', 'box-sizing:border-box', 'border-bottom-left-radius:6px']) {
+    assert.ok(decls.includes(prop), prop);
   }
-  assertFallbackOrder(after, 'elbow border-left', SIDE_FALLBACK, SIDE_MIX);
-  assertFallbackOrder(after, 'elbow border-bottom', FOOT_FALLBACK, FOOT_MIX);
-  assert.equal(after.includes('height:1.5px'), false, 'the retired thick tick must not survive beside the curved elbow');
-  assert.equal(after.includes('top:50%'), false, 'an elbow anchored on the centre line overshoots the joint it is meant to draw');
-
-  for (const depth of ['d2', 'd3']) {
-    const merged = declsFor('after', depth);
-    for (const needle of ['border-bottom-left-radius:7px', 'width:11px', 'pointer-events:none', 'height:50%']) {
-      assert.equal(merged.includes(needle), true, `${depth}::after loses ${needle} once its rules cascade`);
-    }
-    assert.equal(merged.includes('width:8px'), false, `${depth}::after still carries the retired 8px branch tick`);
-  }
-
-  const lifts = {};
-  for (const mark of ['::pos=first', '::pos=only']) {
-    const hits = ruleWith('"agy-nested-d2:"', r => r.selector.includes(`${mark}"]::after`) && /height:\s*calc\(50%\s*-\s*\d+px\)/.test(r.body));
-    assert.equal(hits.length, 1, `no elbow lift rule for ${mark}`);
-    assert.ok(declsOf(hits[0].body).includes('top:2px'), `the ${mark} elbow must start 2px below the row edge`);
-    lifts[mark] = Number(hits[0].body.match(/height:\s*calc\(50%\s*-\s*(\d+)px\)/)[1]);
-  }
-  assert.deepEqual(lifts, { '::pos=first': 2, '::pos=only': 2 }, 'a head and a single child have to drop their joint by the same offset');
-});
-
-test('deep d2/d3 hairlines sit under the chevron at 39/53 and no retired geometry survives', () => {
-  const offsets = {};
-  for (const depth of ['d2', 'd3']) {
-    const rules = ruleWith(`"agy-nested-${depth}:"`, r => /::(before|after)/.test(r.selector) && /(?:^|[;\s])left:\s*\d+px/.test(r.body));
-    assert.equal(rules.length, 2, `${depth} must place both a spine and an elbow, seen ${rules.map(r => r.selector).join(' | ')}`);
-    const lefts = [...new Set(rules.map(r => Number(r.body.match(/(?:^|[;\s])left:\s*(\d+)px/)[1])))];
-    assert.equal(lefts.length, 1, `${depth} draws its spine and its elbow on different vertical lines: ${lefts.join('/')}`);
-    offsets[depth] = lefts[0];
-  }
-  assert.deepEqual(offsets, { d2: 39, d3: 53 }, 'the deep connector sits directly under the d2/d3 chevron centre (32/46 + 7px)');
-
-  const nestedRules = [
-    ...cssRules('"agy-nested-d1:"'),
-    ...cssRules('"agy-nested-d2:"'),
-    ...cssRules('"agy-nested-d3:"'),
-  ];
-  assert.ok(nestedRules.length >= 9, `the gate only sees ${nestedRules.length} nested rules, so a stray block is outside its reach`);
-  for (const rule of nestedRules) {
-    for (const decl of declsOf(rule.body)) {
-      assert.equal(['left:11px', 'left:13px', 'left:27px', 'left:41px'].includes(decl), false, `${rule.selector} still carries the retired ${decl} offset`);
-      assert.equal(/^(width:1\.5px|width:8px|height:1\.5px|top:50%)$/.test(decl), false, `${rule.selector} still carries the retired ${decl}`);
-    }
+  assert.match(flat(elbow.body), /border-bottom:1pxsolidvar\(--border,rgba\(127,127,127,0.2\)\);border-bottom-color:var\(--agy-tree-color\)/);
+  const [gap] = ruleWith('&[data-sidebar-section-id$="::pos=first"]::before', r => r.body.includes('top: 2px'));
+  const [height] = ruleWith('&[data-sidebar-section-id$="::pos=first"]::after', r => flat(r.body).includes('height:calc(50%-2px)'));
+  for (const mark of ['first', 'only']) {
+    const selector = `&[data-sidebar-section-id$="::pos=${mark}"]::after`;
+    assert.ok(gap.selector.includes(selector) && height.selector.includes(selector));
   }
 });
 
@@ -960,14 +874,19 @@ test('visual declutter keeps pinned pill out of pinned-topics, held copy in tool
   assert.ok(req.includes('toggleReadIdleFold(item._agyFoldKey)'), 'clicking the inline header fold chip toggles read-idle fold');
   const chipCss = ruleWith('.agy-header-fold-btn', r => flat(r.selector) === '.agy-header-fold-btn');
   assert.equal(chipCss.length, 1, 'inline header fold chip must declare its own compact style');
+});
 
-  const inboxBlueCss = ruleWith('data-agy-top-header="col:inbox"', r => r.selector.includes('.truncate'));
-  assert.equal(inboxBlueCss.length, 1, 'Inbox top-header title must declare its blue accent rule');
-  assert.ok(declsOf(inboxBlueCss[0].body).includes('color:var(--primary,#2563eb)'), 'Inbox title must use semantic blue accent');
-
-  const inProgPurpleCss = ruleWith('status:in_progress', r => r.selector.includes('.truncate'));
-  assert.equal(inProgPurpleCss.length, 1, 'In Progress top-header title must declare its purple accent rule');
-  assert.ok(declsOf(inProgPurpleCss[0].body).includes('color:#7c3aed'), 'In Progress title must use violet-purple accent');
+test('section accents distinguish pinned chats, topics, history and ungrouped without tinting the counts', () => {
+  const accent = key => ruleWith(key, r => r.body.includes('--agy-section-color:')).map(r => flat(r.body));
+  assert.deepEqual(accent('data-agy-top-header="col:inbox"'), ['--agy-section-color:var(--primary,#2563eb);']);
+  assert.deepEqual(accent('status:in_progress'), ['--agy-section-color:light-dark(#7c3aed,#bb9afa);']);
+  assert.deepEqual(accent('col:pinned-topics'), ['--agy-section-color:light-dark(#08796f,#60cdbb);']);
+  assert.deepEqual(accent('data-agy-top-header$=":status:idle"'), ['--agy-section-color:light-dark(#536781,#a4b6cf);']);
+  assert.deepEqual(accent('data-agy-top-header$="/status:idle"'), accent('data-agy-top-header$=":status:idle"'));
+  assert.match(ruleWith('pinned-section-header', r => r.selector.endsWith('h2'))[0].body, /light-dark\(#956113, #eac071\)/);
+  assert.match(ruleWith('.agy-native-ungrouped-btn', r => r.selector.includes('.agy-req-chev') && r.selector.includes('.truncate'))[0].body, /light-dark\(#696969, #b2b2b2\)/);
+  const targets = ruleWith('.agy-native-hdr-btn', r => r.body.includes('var(--agy-section-color,')).map(r => r.selector);
+  assert.deepEqual(targets, ['.agy-native-hdr-btn .truncate', '.agy-native-hdr-btn :is(.agy-native-glyph, .agy-native-chev)']);
 });
 
 test('Antigravity 2.43.1 Redux store supplies live summaries and blue-dot unread parity so unread rows are never folded', () => {
