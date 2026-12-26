@@ -1,5 +1,5 @@
 export function createSessionAssets({
-  el, svgDomIcon, active, fiber, conversationApi, findStepNavigator, loadHistory, indexSessionAssets, loadedImages,
+  el, svgDomIcon, createDraftClipboard, active, fiber, conversationApi, findStepNavigator, loadHistory, indexSessionAssets, loadedImages,
 }) {
   const style = el('style', '', `
     #agy-assets-toggle { -webkit-app-region:no-drag; width:auto; gap:4px; padding:0 7px; font-size:12px }
@@ -101,6 +101,7 @@ export function createSessionAssets({
   `);
   const paths = {
     panel: 'M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1 M14 3v18',
+    clipboard: 'M9 5H5v17h14V5h-4 M9 3h6v4H9z M9 12h6 M9 16h4',
     search: 'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M16 16l6 6',
     refresh: 'M21 4v6h-6 M20 9a9 9 0 1 0 .5 5',
     close: 'M6 6l12 12M6 18 18 6',
@@ -155,7 +156,7 @@ export function createSessionAssets({
   const expanded = new Set();
   const labels = { html: 'HTML', brain: 'Brain' };
   const limits = { inputs: 4, html: 2, brain: 4, images: 4 };
-  let t, gallery, viewport, session, view, host, opened = false, timer;
+  let clipboard, t, gallery, viewport, session, view, host, opened = false, timer;
   let model, selection, tab = 'types', ticket = 0, loading = false, warnings = [];
   let length, fallback, older, folder, markdownRoot, filter = 'all';
   const folderEntries = new Map();
@@ -582,10 +583,26 @@ export function createSessionAssets({
     return group;
   }
 
+  function selectTab(key) {
+    closePreview();
+    tab = key;
+    const drafts = tab === 'clipboard';
+    tabs.hidden = tab === 'photos';
+    for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.dataset.tab === tab));
+    shelf.hidden = drafts;
+    search.hidden = true;
+    search.value = '';
+    for (const control of rail.querySelectorAll('header .asset-only')) control.hidden = drafts;
+    if (clipboard) clipboard.show(drafts);
+    shelf.scrollTop = 0;
+    render();
+  }
+
   function render() {
     if (!model) return;
     thumbs.disconnect();
     count.textContent = model.recent.length;
+    if (tab === 'clipboard') return;
     const query = search.value.trim().toLowerCase();
     const matches = ({ path, name, attachments = [] }) =>
       !query || [path || name, ...attachments].some(value => value.toLowerCase().includes(query));
@@ -645,6 +662,7 @@ export function createSessionAssets({
     loading = false;
     closePreview();
     rail.remove();
+    clipboard?.show(false);
     model = null;
     folderEntries.clear();
     older = null;
@@ -666,6 +684,7 @@ export function createSessionAssets({
     host.append(rail);
     resize.observe(host);
     layout();
+    if (tab === 'clipboard') selectTab(tab);
     void refresh();
     timer = setInterval(() => {
       if (active() && !loading && stepCount() !== length) void refresh();
@@ -674,6 +693,9 @@ export function createSessionAssets({
 
   function dispose() {
     unmount();
+    clipboard?.dispose();
+    clipboard = null;
+    tab = 'types';
     trigger.remove();
     style.remove();
     viewport = view = host = null;
@@ -687,26 +709,42 @@ export function createSessionAssets({
       session = id;
       gallery = text;
       t = text.assets;
-      trigger.className = anchor.className;
+      trigger.className = anchor?.className || '';
       trigger.title = t.title;
       trigger.setAttribute('aria-label', t.title);
       trigger.replaceChildren(icon('panel', 17), el('span', '', t.label));
       rail.setAttribute('aria-label', t.title);
       const header = el('header');
-      header.append(el('strong', '', t.title), count, el('span', 'right'), tool('search', toggleSearch),
-        tool('refresh', refresh), tool('close', () => toggle(false), gallery.close));
+      const tools = el('div', 'bar asset-only');
+      tools.append(tool('search', toggleSearch), tool('refresh', refresh));
+      count.className = 'count asset-only';
+      header.append(el('strong', '', t.title), count, el('span', 'right'), tools, tool('close', () => toggle(false), gallery.close));
+      clipboard = createDraftClipboard?.({
+        el, button, icon, view, session, active, fiber, t: t.drafts,
+        open: () => {
+          if (opened) selectTab('clipboard');
+          else { tab = 'clipboard'; toggle(true); }
+        },
+        inserted: () => { if (rail.classList.contains('overlay')) toggle(false); },
+      });
       search.placeholder = t.search;
       search.setAttribute('aria-label', t.search);
-      tabs.replaceChildren(...['types', 'turns', 'recent'].map(key => {
-        const b = button(t[key], () => { tab = key; shelf.scrollTop = 0; render(); }, '', key);
+      const keys = ['types', 'turns', 'recent'];
+      if (clipboard) keys.push('clipboard');
+      tabs.replaceChildren(...keys.map(key => {
+        const b = button(t[key], () => selectTab(key), '', key);
         b.dataset.tab = key;
         return b;
       }));
+      shelf.hidden = false;
       rail.replaceChildren(header, search, tabs, shelf);
+      if (clipboard) rail.append(clipboard.pane);
       document.head.append(style);
       toggle(opened);
     }
-    if (trigger.nextElementSibling !== anchor) anchor.before(trigger);
+    clipboard?.sync();
+    if (!anchor) trigger.remove();
+    else if (trigger.nextElementSibling !== anchor) anchor.before(trigger);
   }
 
   return { dispose, sync, syncImages };

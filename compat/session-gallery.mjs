@@ -1,8 +1,10 @@
-export function createSessionGallery({ currentChatId, el, svgDomIcon }, createSessionAssets, indexSessionAssets) {
+export function createSessionGallery({ currentChatId, el, svgDomIcon, createDraftClipboard }, createSessionAssets, indexSessionAssets) {
   const uploads = '[data-testid="user-message-media-scroll"]';
   const cards = '[data-testid="agent-response"] [data-testid="media-card-frame"]';
   const images = uploads + ' button img:not([data-testid="user-message-video-preview"]), ' + cards + ' img';
   const history = '[data-testid="load-older-messages-button"]';
+  const extraPanes = new Map();
+  const routeIds = () => currentChatId()?.split(/[^\w-]+/) || [];
   let viewport, session, t, frame, request = 0;
 
   function fiber(node) {
@@ -115,7 +117,7 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }, createSe
   }
 
   function active() {
-    return session === currentChatId() && viewport?.isConnected &&
+    return session === routeIds()[0] && viewport?.isConnected &&
       viewport.closest('[data-testid="conversation-view"]')?.dataset.cascadeId === session;
   }
 
@@ -143,10 +145,10 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }, createSe
   });
   const onLoad = e => { if (e.target.matches(images)) queue(); };
   const assets = createSessionAssets({
-    el, svgDomIcon, active, fiber, conversationApi, findStepNavigator, loadHistory, loadedImages, indexSessionAssets,
+    el, svgDomIcon, createDraftClipboard, active, fiber, conversationApi, findStepNavigator, loadHistory, loadedImages, indexSessionAssets,
   });
 
-  function dispose() {
+  function detach() {
     pendingJump?.abort();
     assets.dispose();
     observer.disconnect();
@@ -157,17 +159,40 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }, createSe
     viewport = null;
   }
 
+  function dispose() {
+    detach();
+    for (const pane of extraPanes.values()) pane.dispose();
+    extraPanes.clear();
+  }
+
   function sync(anchor, text) {
-    const id = currentChatId();
-    const root = id && Array.from(document.querySelectorAll('[data-testid="conversation-view"]'))
-      .find(view => view.dataset.cascadeId === id);
+    const [id, ...others] = routeIds();
+    const views = Array.from(document.querySelectorAll('[data-testid="conversation-view"]'));
+    for (const [key, pane] of extraPanes) {
+      if (!others.includes(key)) {
+        pane.dispose();
+        extraPanes.delete(key);
+      }
+    }
+    for (const key of others) {
+      const view = views.find(v => v.dataset.cascadeId === key);
+      if (!view) continue;
+      if (!extraPanes.has(key)) {
+        extraPanes.set(key, createSessionGallery({
+          el, svgDomIcon, createDraftClipboard, currentChatId: () => routeIds().includes(key) ? key : null,
+        }, createSessionAssets, indexSessionAssets));
+      }
+      const toolbar = view.closest('[class~="group/pane"]')?.querySelector('[data-testid="titlebar-more-actions"]');
+      extraPanes.get(key).sync(toolbar && toolbar !== anchor ? toolbar : null, text);
+    }
+    const root = id && views.find(view => view.dataset.cascadeId === id);
     const next = root?.querySelector('[data-testid="autoscroll-viewport"]');
     if (!next) {
-      if (viewport) dispose();
+      if (viewport) detach();
       return;
     }
     if (next !== viewport || id !== session || t.title !== text.title) {
-      dispose();
+      detach();
       viewport = next;
       session = id;
       t = text;
