@@ -3,6 +3,8 @@ import { request } from 'node:http';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createDraftStore } from './draft-store.mjs';
+import { createDraftClipboard } from './draft-clipboard.mjs';
 import { createSessionGallery } from './session-gallery.mjs';
 import { createSessionAssets } from './session-assets.mjs';
 import { indexSessionAssets } from './asset-index.mjs';
@@ -217,11 +219,11 @@ function rendererBridge(binding) {
   const pending = new Map();
   let seq = 0;
   const offline = () => ({ offline: true, projects: [], conversations: [], stats: { totalProjects: 0, totalConversations: 0, runningCount: 0 } });
-  const call = (type, input = {}) => new Promise(resolve => {
+  const call = (type, input = {}, drafts) => new Promise(resolve => {
     if (pending.size >= 8) { resolve(offline()); return; }
     const id = ++seq;
     const timer = setTimeout(() => { pending.delete(id); resolve(offline()); }, 15000);
-    pending.set(id, { resolve, timer });
+    pending.set(id, { resolve, timer, drafts });
     try {
       window[binding](JSON.stringify({ id, type, input }));
     } catch {
@@ -232,6 +234,7 @@ function rendererBridge(binding) {
   });
   window.__agyProjectSidebarBridge = {
     binding,
+    draftRows: id => pending.get(id)?.drafts,
     resolve(id, result) {
       const item = pending.get(id);
       if (!item) return;
@@ -256,6 +259,8 @@ function rendererBridge(binding) {
     },
   };
   window.__agyProjectSidebarHost = {
+    draftCount: scope => call('drafts', { scope, countOnly: true }),
+    drafts: (scope, revision, rows) => call('drafts', { scope, revision }, rows),
     getTree: input => call('tree', input),
     getPreferences: () => call('preferences', {}),
     setPreferences: input => call('preferences', input),
@@ -272,7 +277,7 @@ function extractExport(source) {
 }
 
 export function makeRendererSource(i18nSource, widgetSource, owner = null, generation = 0) {
-  const galleryFactory = `env => (${createSessionGallery})(env, ${createSessionAssets}, ${indexSessionAssets})`;
+  const galleryFactory = `env => (${createSessionGallery})({...env, createDraftClipboard: ${createDraftClipboard}}, ${createSessionAssets}, ${indexSessionAssets})`;
   const version = createHash('sha256').update(i18nSource + widgetSource + galleryFactory + rendererBridge.toString() + JSON.stringify(owner)).digest('hex');
   const upgrade = `if(window.__agyProjectSidebarVersion!==${JSON.stringify(version)}){window.__agyProjectSidebarDispose?.();window.__agyProjectSidebarBridge?.dispose();delete window.__agyProjectSidebarHost;window.__agyProjectSidebarVersion=${JSON.stringify(version)};}`;
   const binding = owner ? `${BINDING}_${owner.replace(/[^a-zA-Z0-9_]/g, '')}` : BINDING;
@@ -316,6 +321,7 @@ export class RuntimeUi {
     this.source = source;
     this.profile = profile;
     this.dataDir = dataDir;
+    this.drafts = createDraftStore(dataDir);
     this.owner = owner;
     this.owns = owns;
     this.enabled = enabled;
@@ -483,6 +489,20 @@ export class RuntimeUi {
           explicitTopicsOnly: prefs.explicitTopicsOnly !== false,
         });
         result = { ...tree, preferences: prefs };
+      } else if (req.type === 'drafts') {
+        const { scope, revision } = req.input;
+        let rows;
+        if (revision !== undefined) {
+          // Pull image data by value to keep the binding notification small.
+          const reply = await connection.command('Runtime.evaluate', {
+            expression: this.rendererGuard(`window.__agyProjectSidebarBridge?.draftRows(${req.id})`),
+            contextId: p.executionContextId, returnByValue: true,
+          });
+          if (!isCurrent() || this.stopping || !await this.owns()) return;
+          rows = reply.result.value;
+        }
+        result = await this.drafts(scope, revision, rows);
+        if (req.input.countOnly && result.rows) result = { count: result.rows.length };
       } else if (req.type === 'preferences') {
         const patch = req.input && typeof req.input === 'object' ? req.input : {};
         result = Object.keys(patch).length ? await this.preferences.set(patch) : await this.preferences.get();
