@@ -1,233 +1,183 @@
 # AGY Project Sidebar
 
-[中文文档](README.zh-CN.md)
+[English](README.en.md)
 
-No-new-panel **Multi-Select Group By + Topics** extension for Antigravity's official
-`Display Options -> Group By` menu and conversation-row context menu, built cleanly with
-**AGY Sidecar (`restart_policy: "always"`) + Loopback CDP Runtime UI** (`DevToolsActivePort`).
+面向 Antigravity 官方 `Display Options -> Group By` 菜单与会话行右键菜单、不另起侧栏的 **多选组合分组 + 话题（Topics）** 扩展插件，基于 **AGY 原生 Sidecar（`restart_policy: "always"`）+ 本机回环 CDP 运行时注入**（`DevToolsActivePort`）实现。
 
-## Why It Never Disappears on Restart or Update
+<div align="center">
 
-Legacy web-bundle patches modified `/Applications/Antigravity.app` binaries and injected
-regex replacements into minified `main.js`. Every Antigravity auto-update overwrote those
-files and invalidated minified symbols.
+<img src="docs/assets/hero-zh.png" width="100%" alt="AGY Project Sidebar 总览：原生侧栏就地增强、Group By 顺序多选与话题单段聚合" />
 
-`agy-project-sidebar` never modifies `/Applications/Antigravity.app`. It runs as a standard
-plugin under `~/.gemini/config/plugins/agy-project-sidebar/` and extends Antigravity's
-official `Group By` menu directly, cleanly coexisting alongside
-[`wycocoyu/agy-context-dashboard`](https://github.com/wycocoyu/agy-context-dashboard).
+<sub>由 `tools/render-assets.mjs` 根据当前设计直接渲染的界面与交互示意。</sub>
 
-Antigravity `2.43.1` renamed the `Group By` menu anchors from `group-by-option-*` to
-`customize-group-by-option-*`. The plugin matches both spellings, so the injected `Topics`
-row still lands on 2.43.x and on the older builds already covered.
+</div>
 
-## Native in 2.43.1 vs Added by the Plugin
+<table>
+<tr><th width="50%">组级粘性状态 + 原生 Inbox 叠加动作</th><th width="50%">会话右键菜单话题动作 + 组头内联命名</th></tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/assets/sticky-and-inbox-zh.png" width="100%" alt="组级粘性状态流转与原生 Inbox 叠加动作" /></td>
+<td width="50%" valign="top"><img src="docs/assets/context-menu-zh.png" width="100%" alt="会话行右键菜单话题动作、组头内联命名与话题头快捷菜单" /></td>
+</tr>
+</table>
 
-Verified against AGY Desktop `2.43.1` with `agy` CLI `1.6.4`.
+## 为什么重启与升级后再也不会消失
 
-**Native, left untouched:**
+旧方案改的是 `/Applications/Antigravity.app` 内的二进制，并向混淆后的 `main.js` 注入正则替换，每次应用自动更新都会覆盖改动并打乱混淆标识符。
 
-- `Group By` offers only `Project`, `Status`, `None`
+本插件彻底不碰 `/Applications/Antigravity.app` 安装包，安装在 `~/.gemini/config/plugins/agy-project-sidebar/`，直接扩展官方 `Group By` 菜单，与 [`wycocoyu/agy-context-dashboard`](https://github.com/wycocoyu/agy-context-dashboard) 零冲突共存且跨升级永久保留。
 
-- `Sort By` (`Last Updated`), `Filters`, the `Archived Only` switch and the collapsed
-  `Advanced` section
+Antigravity `2.43.1` 把 `Group By` 的菜单锚点 `data-testid` 从 `group-by-option-*` 改名为 `customize-group-by-option-*`，插件同时匹配两种命名，2.43.x 与此前已适配的版本都能命中注入的 `话题（Topics）` 项。
 
-- `sidebar-inbox-mode`, plus drag-to-reorder of sidebar sections
-  (`sidebar-section-id`, `sidebar-section-drop-id`)
+<div align="center">
 
-- The conversation-row context menu itself: `Rename`, `Pin`, `Mark Unread`, `Copy`,
-  `Split`, `Archive`, `Delete`
+<img src="docs/assets/architecture-zh.png" width="100%" alt="AGY Project Sidebar 零侵入三层运行架构图" />
 
-**Added by this plugin:**
+</div>
 
-- A `Topics` row inside the native `Group By` submenu
+## 哪些是原生、哪些是插件补的
 
-- Ordered multi-select on that native menu (`Status + Topics`, `Project + Topics`,
-  shown as `1 ✓`, `2 ✓`)
+以本机 AGY 桌面端 `2.43.1`、`agy` CLI `1.6.4` 实测为准。
 
-- The nested collapsible tree rendered from the selected dimensions
+**原生已有，插件不改：**
 
-- Group-level sticky status, and the Inbox actions layered on native Inbox mode
+- 原生 `Group By` 仅提供 `Project`、`Status`、`None`
 
-- Topic actions injected into that same row menu, using the native item naming family
+- 原生 `Sort By`（`Last Updated`）、`Filters`、`Archived Only` 开关与 `Advanced` 折叠区
 
-Clicking `None` clears the multi-select and hands rendering straight back to native
-Antigravity.
+- 原生 `sidebar-inbox-mode`，以及侧栏分组段拖拽排序（`sidebar-section-id`、`sidebar-section-drop-id`）
 
-## Features
+- 会话行右键菜单本身：`Rename`、`Pin`、`Mark Unread`、`Copy`、`Split`、`Archive`、`Delete`
 
-- **No Second Sidebar**: the plugin mounts no panel, search box, or side rail of its own. It
-  wraps the native conversation list's renderer in place — delegating straight back to native
-  whenever custom grouping is not in use, and restoring the original component on disable —
-  keeps the native header and pinned section live, then adds two header buttons (a Topics /
-  Inbox view switch and Reveal in sidebar) rendered with the app's own button classes, plus
-  the row actions inside native menus.
+**插件新增：**
 
-- **Official Multi-Select `Group By`**: appends `Topics` into the native
-  `Display Options -> Group By` submenu (which natively lists only
-  `Project / Status / None`) and turns it into an ordered multi-select menu
-  (`1 ✓`, `2 ✓`). `Sort By`, `Filters`, `Archived Only` and `Advanced` stay native and
-  unchanged.
+- 原生 `Group By` 子菜单内的 `话题（Topics）` 项
 
-- **Multi-Level Collapsible Nested Tree**: renders nested hierarchy sections
-  (e.g. `In Progress -> MUL-797` and `Idle -> #2814 / Q137 / Standalone`) from
-  Antigravity's full SQLite database + `language_server` projects while keeping
-  `Pinned Conversations` and the `Conversations` header live.
+- 该原生菜单上的顺序多选（`状态 + 话题`、`项目 + 话题`，菜单内显示 `1 ✓`、`2 ✓`）
 
-- **Right-Click Topic Actions**: assign, move, or un-assign a conversation from its own
-  row menu, with inline topic naming instead of a dialog. See the section below.
+- 按所选维度顺序渲染的多级可折叠分组树，支持话题单段聚合、置顶话题与话题内置顶
 
-- **Group-Level Sticky Status**: a topic group crosses between `Running` and `Idle` as one
-  unit instead of session by session. See the section below.
+- 组级粘性状态，以及叠加在原生 Inbox 之上的收件箱工作流动作
 
-- **Inbox Actions on Top of Native Inbox**: `Follow-up` pin, `Settle all` and a 24h
-  auto-retire, layered over native `sidebar-inbox-mode` rather than replacing it.
-  See the section below.
+- 注入到同一个会话行右键菜单里的话题与收件箱动作，沿用原生菜单项命名族
 
-- **Bundled `agy-sidebar-grouping` Skill**: ships a plugin skill
-  (`skills/agy-sidebar-grouping`) with a read-only preview CLI so Antigravity agents can
-  search historical chats, verify cross-project prefix tokens (`COC-4` vs `Issue 4`), and
-  bundle related sessions into a topic without altering titles or timestamps.
+点击 `None` 会清空多选，把渲染直接交还原生 Antigravity。
 
-- **No npm Packages**: the sidecar runs on Antigravity Helper's bundled Node v24
-  (`node:sqlite`, global `WebSocket`) and the Python 3 standard library. The panel binds to
-  Antigravity's own `SidecarApp` SDK — the host module when it resolves, otherwise extracted
-  from the installed agent binary and cached under the plugin data directory.
+## 核心能力
 
-## Group-Level Sticky Status
+- **不挂第二条侧栏**：插件不自建面板、搜索框或第二条侧栏。它就地包住原生会话列表的渲染组件（未启用自定义分组时直接交还原生，卸载时还原原组件），保留原生操作头与置顶段可用，再加两个用应用自带按钮样式渲染的头部按钮（话题 / 收件箱视图切换、在侧栏中定位），其余动作都在原生行内控件与右键菜单里。
 
-Conversation status is aggregated per topic group, so members no longer migrate between
-sections on their own.
+- **官方 `Display Options -> Group By` 多选组合**：向原生 `Group By` 子菜单（原生只有 `Project / Status / None`）追加 `话题（Topics）` 项，并把菜单改成按点击顺序的多选（`1 ✓`、`2 ✓`）。`Sort By`、`Filters`、`Archived Only`、`Advanced` 全部保持原生不变。
 
-- While at least one member of a group is still `Running`, the whole group stays in the
-  `Running` section.
+- **多级可折叠树、单段聚合与话题内置顶**：基于全量 SQLite 会话与 `language_server` 项目信息按所选维度顺序生成多级分组树（如 `In Progress -> MUL-797`、`Idle -> #2814 / Q137 / 独立会话`）。每个话题保持落在单一分组段内，支持置顶话题、话题内单条会话置顶（排在未读/空闲之上且不被智能折叠）与组头 `···` 快捷菜单。
 
-- A member that finishes does not sink into `Idle` by itself. It stays inside the group,
-  is labelled `Done · held`, and sorts to the tail of the group.
+- **会话行右键菜单的话题与收件箱动作**：在会话自己的右键菜单里新建并归入、移动、话题内置顶、移出话题，以及直接执行收件箱「已完成 / 待续保留」动作；新建话题走组头内联输入而不是弹窗，详见下文。
 
-- Once every member of the group is idle, the whole group moves to `Idle` in one step, as
-  an atomic unit.
+- **组级粘性状态**：话题组作为整体在 `Running` 与 `Idle` 之间迁移，不再逐个会话跨区，详见下文。
 
-- A new conversation that joins an already-idle group lifts the entire group back into
-  `Running`.
+- **叠加在原生 Inbox 之上的动作**：`Follow-up` 钉住、`Settle all`、精简模式（仅留最新 1 条）与 24h / 7 天自动退场，都是补在原生 `sidebar-inbox-mode` 之上，不是自建 Inbox，详见下文。
 
-- The retirement clock anchors on the moment the group as a whole turned idle, reusing the
-  existing 24h auto-retire.
+- **内置 `agy-sidebar-grouping` 收纳技能**：随插件同步安装 `skills/agy-sidebar-grouping` 及只读预检脚本，让 AGY Agent 能检索历史会话、校验跨项目前缀 token（`COC-4` 与 `Issue 4`），并把相关会话归成一个话题。
 
-- Stickiness has no toggle. Standalone conversations without a topic do not get it.
+- **零 npm 依赖**：sidecar 只跑在 Antigravity Helper 内置 Node v24（`node:sqlite`、全局 `WebSocket`）与 Python 3 标准库上。面板绑的是 Antigravity 自带的 `SidecarApp` SDK，宿主模块能解析到就直接用，解析不到就从已安装的 agent 二进制里抽出来缓存复用。
 
-- Stickiness applies while status is the outer dimension (`Status + Topics`). With
-  `Topics` outer and `Status` inner, rows are sub-sectioned by status inside each group,
-  so no cross-section stickiness applies there.
+## 组级粘性状态
 
-- The per-row `Done · held` badge is visible once the group tail is expanded
-  (`▸ Show {n} read idle`); while collapsed, the group header states the held count
-  instead (`{n} done · held`).
+会话状态按话题组聚合，成员不再各自跨区迁移。
 
-## Right-Click Topic Actions
+- 组内只要还有 1 个会话在 `Running`，整组留在 `Running` 区。
 
-Antigravity already gives every conversation row a context menu. The plugin injects its
-topic actions into that menu and reuses the native
-`conversation-<action>-menu-item` / `conversation-<action>-submenu` naming family, so the
-entries sit inside the native menu. The four injected nodes are
-`conversation-new-topic-menu-item`, `conversation-move-topic-submenu`,
-`conversation-remove-topic-menu-item` and `conversation-move-topic-more-menu-item`.
+- 跑完的成员不单独沉到 `Idle`：留在组内，标记为「已完成 · 留组」，排序沉到组尾。
 
-**Menu items**
+- 组内全部会话都 idle 时，整组作为原子单元一次性迁到 `Idle`。
 
-- `New topic & assign`: always present, on a grouped or a standalone row alike
+- 新会话加入一个已经 idle 的组，整组回升到 `Running`。
 
-- `Move to topic`: a submenu of existing topics, most recently used first, capped at
-  8 entries with a trailing `More…` item, shown only once at least one topic exists
+- 退场计时锚点为整组转 idle 的时刻，复用现有的自动退场机制。
 
-- `More…` opens the remaining topics in a plugin-drawn popover (`agy-move-topic-popover`),
-  the only surface this feature renders outside the native menu
+- 粘性不提供开关，没有话题的独立会话不享受粘性。
 
-- `Remove from topic`: its own top-level entry, placed right after `Move to topic`, and it
-  stays there even when no topic exists yet so the submenu is absent. It deletes the row's
-  explicit override, offers undo, and appears only when such an override exists, since a topic
-  inferred from the row title has nothing to remove
+- 粘性只在状态为外层维度（`状态 + 话题`）时生效；外层话题、内层状态的组合会在组内按状态再切子标题，不做跨区粘性。
 
-**Inline naming instead of a dialog**
+- 「已完成 · 留组」徽标在展开组尾后可见，收起时组头直接给出留组条数（「整组保持 N 条」）。
 
-- Picking `New topic & assign` turns the group header into an edit field, and adds
-  `Topics` to the current `Group By` selection when it is missing, since the header is what
-  carries the input
+## 会话行右键菜单的话题动作
 
-- `Enter` commits; `Esc` restores whatever topic the row had before, so a standalone row
-  stays standalone and a row already in a topic goes back to it
+原生已给每个会话行配了右键菜单，插件只往这个菜单里注入话题动作，并沿用原生 `conversation-<action>-menu-item` / `conversation-<action>-submenu` 命名族，所以这几项就在原生菜单里面。
 
-- Cancelling also puts the earlier `Group By` selection back; committing keeps `Topics` in it
+注入的节点包括 `conversation-new-topic-menu-item`、`conversation-move-topic-submenu`、`conversation-remove-topic-menu-item`、`conversation-move-topic-more-menu-item` 以及话题内置顶与收件箱动作项。
 
-- A name that matches an existing topic assigns to it rather than creating a duplicate
+**菜单项**
 
-**Deliberate boundaries**
+- `新建话题并归入`：始终出现，分组会话和独立会话都有
 
-- No multi-select batch move in the menu; batching stays in the CLI
-  (`preview-grouping.mjs apply`)
+- `移动到话题`：二级子菜单，按最近使用排序，上限 8 条并附一条 `更多…`，仅在已有至少 1 个话题时出现
 
-- Dissolving a topic and renaming a topic are not menu items; they stay CLI / skill flows
+- `更多…`：把剩下的话题开在插件自绘的浮层里（`agy-move-topic-popover`），这是该功能唯一在原生菜单之外自绘的面
 
-- The menu introduces no new storage: it writes the same `topicOverrides` entries the CLI
-  writes, so a menu move and a CLI move are interchangeable
+- `话题内置顶` / `取消话题内置顶`：把重要会话固定在话题顶部，不受智能折叠影响
 
-- Nothing is written while the inline field is open: the pending name lives in memory only,
-  so closing, crashing or reloading mid-naming cannot leave a half-made topic on disk
+- `移出本话题`：一级条目，紧接在 `移动到话题` 之后，话题目录为空、子菜单缺席时它同样在。它删掉该会话的显式覆盖并带撤销，仅在确实存在显式覆盖时才出现
 
-- If the Sidecar write bridge is missing, the action is refused with a
-  `Topic write unavailable` toast rather than rewriting the whole topic map — no topic change
-  persists until the injected renderer and the sidecar are back on the same version
+**内联命名，不弹对话框**
 
-- Moving a row changes group membership, which is the input to sticky status: the moved
-  conversation then follows the target group's section behaviour
+- 选 `新建话题并归入` 后，组头就地变成输入态；若当前 `Group By` 不含话题，会顺手加上 `Topics`，因为承载输入框的正是组头
 
-## Inbox Actions on Top of Native
+- `Enter` 提交，`Esc` 回到该会话命名前原本所在的话题（本来就独立的仍独立，已在某话题里的回到原话题）
 
-Native `2.43.1` already ships `sidebar-inbox-mode` and section drag-to-reorder, so the
-plugin does not rebuild an Inbox. It adds these actions to the native list:
+- `Esc` 同时还原之前的 `Group By` 选择，`Enter` 提交后 `Topics` 就留在选择里
 
-- **`Follow-up` pin**: keep a settled conversation pinned, and keep it out of `Settle all`.
+- 名字命中已有同名话题时直接归入，不重复建一个
 
-- **`Settle all`**: settle a whole group in one click, with undo, and follow-up-protected
-  entries left alone.
+**刻意不做的事**
 
-- **`24h` auto-retire**: an entry retires automatically 24h after it settled; for a topic
-  group the clock starts when the whole group turns idle.
+- 菜单不支持多选批量移动，批量仍走 CLI（`preview-grouping.mjs apply`）
 
-## Compatibility
+- 菜单不新增存储字段，写的就是 CLI 写的同一份 `topicOverrides`，两边可互相替代
 
-| Item | Value |
+- 输入框打开期间不写盘：未定稿的话题名只在内存里，中途关掉、崩掉或重载都不会在盘上留出一个半成品话题
+
+- 写盘桥缺失（渲染层与 sidecar 版本错位）时直接拒写并提示「话题写入通道不可用」，不会把整张话题表回灌覆盖
+
+- 移动会改变组成员，而成员正是粘性状态的输入：被移动的会话随后按目标话题所在组的规则跨区
+
+## 叠加在原生之上的 Inbox 动作
+
+原生 `2.43.1` 已自带 `sidebar-inbox-mode` 与分组段拖拽，插件不再重造 Inbox，只在原生列表上补这些动作：
+
+- **`Follow-up` 钉住（待续保留）**：把会话锁定在收件箱，不受 `Settle all` 影响。
+
+- **`Settle all`（一键全部完成）**：一键整组 settle 至 Idle，支持撤销，并跳过 `Follow-up` 保护的条目。
+
+- **自动退场（24h / 7 天）**：条目 settle 后按设定时限自动退场，话题组的计时从整组转 idle 开始。
+
+## 兼容性
+
+| 项目 | 取值 |
 | :--- | :--- |
-| Desktop tested | 2.43.1 |
-| CLI tested | 1.6.4 |
-| Menu anchors | dual-named |
-| Bundle edits | 0 |
+| 桌面端实测 | 2.43.1 |
+| CLI 实测 | 1.6.4 |
+| 菜单锚点 | 双命名兼容 |
+| 安装包改动 | 0 处 |
 
-## Storage Keys and Legacy Spelling
+## 存储键与历史拼写
 
-`Topics` is the label of the menu row this plugin adds; a single group is a topic, and the
-Sidecar stores them under `topicOverrides`.
+`话题（Topics）` 是面向用户的维度名，Sidecar 侧统一存在 `topicOverrides` 下。
 
-- Current `preferences.json` keys: `topicOverrides` and `groupIdleAtMs`
+- `preferences.json` 当前键：`topicOverrides` 与 `groupIdleAtMs`
 
-- `requirementOverrides`, and a `groupByDimensions` entry spelled `requirement`, are
-  accepted only as legacy input and normalized on read
+- `requirementOverrides`，以及写成 `requirement` 的 `groupByDimensions` 条目，只在读取时作为历史输入兼容，读入即归一化
 
-- Sidecar endpoint: `/api/topic-overrides`
+- Sidecar 端点：`/api/topic-overrides`
 
-- Topic keys written for a named topic use the `TOPIC:<name>` form
+- 命名话题写入的 topic key 形如 `TOPIC:<name>`
 
-- `req:` inside `collapsedGroupKeys` is an opaque persisted path prefix, not a
-  user-visible name, and is deliberately untouched by the rename to `Topics`
+- `collapsedGroupKeys` 里的 `req:` 是不透明持久化路径前缀，不对外可见，维度改名刻意不动它
 
-- Both anchor spellings resolve through one helper: the plugin prefix-matches
-  `group-by-option-*` and `customize-group-by-option-*`, and the row it injects is
-  `customize-group-by-option-topic`
+- 两种锚点命名走同一个 helper 解析：插件前缀匹配 `group-by-option-*` 与 `customize-group-by-option-*`，自己注入的那一项固定为 `customize-group-by-option-topic`
 
-## Quick Install
+## 安装与管理
 
-Always work from one checkout directory and run `manage.py` from inside it — `install` copies
-the folder the script itself lives in, so an old checkout installs old code.
+始终在同一个检出目录里操作，并从该目录里跑 `manage.py`：`install` 拷的是脚本自身所在的那棵树，旧检出就会装出旧代码。
 
 ```bash
 git clone https://github.com/wycocoyu/agy-project-sidebar.git
@@ -235,7 +185,7 @@ cd agy-project-sidebar
 python3 ./manage.py install
 ```
 
-Manage lifecycle anytime (same directory):
+随时管理生命周期（同一目录下）：
 
 ```bash
 python3 ./manage.py status
@@ -244,48 +194,39 @@ python3 ./manage.py enable
 python3 ./manage.py uninstall
 ```
 
-### Reading the install output
+### 读装机输出
 
-`install` prints JSON. These are the fields worth glancing at:
+`install` 打的是 JSON，几个字段值得看一眼：
 
-- `source.dir` and `source.head` — which checkout was copied, so an update that appears to do
-  nothing can be traced to the wrong tree
+- `source.dir` 与 `source.head`：拷的是哪棵树、哪个提交，更新看似生效实则无变化时先看这里
 
-- `status: installed` plus `copied: 6` — the checkout was complete and matched `origin/main`
+- `status: installed` 且 `copied: 6`：检出完整，并与 `origin/main` 对得上
 
-- `status: installed-unverified-source` — that checkout cannot be compared to the published
-  history; `source.reason` is `not-a-git-checkout` or `missing-origin-main`, and a matching
-  warning line goes to stderr
+- `status: installed-unverified-source`：这份检出无法与已发布历史比对，`source.reason` 会是 `not-a-git-checkout` 或 `missing-origin-main`，同时 stderr 多一行告警
 
-- `runtimeActivation` — how the panel actually picked up this build: `bootstrap-started`,
-  `host-sidecar-restarted`, `host-sidecar-hot` or `host-sidecar`
+- `runtimeActivation`：这次面板实际是怎么拿到新代码的，取值为 `bootstrap-started`、`host-sidecar-restarted`、`host-sidecar-hot` 或 `host-sidecar`
 
-- `restartRequired: true` — the files are on disk but the running host sidecar was **not** restarted,
-  so the sidebar keeps executing the previous code. `runtimeActivation` names the reason
-  (`ls-token-unavailable`, `ls-unavailable`, `host-sidecar-restart-failed`) and stderr repeats it.
-  Quit and reopen Antigravity to activate the new build
+- `restartRequired: true`：文件已落盘，但正在跑的第 2 层侧车没有重启，侧边栏仍执行旧代码。原因看 `runtimeActivation` 的取值（`ls-token-unavailable`、`ls-unavailable`、`host-sidecar-restart-failed`），真重启 Antigravity 才会生效
 
-- `copied: 0` no longer describes a harmless self-install. Running `install` from the installed copy
-  raises `RuntimeError` before anything is copied, prints no JSON and exits with code 1, so run
-  `manage.py` from your clone instead
+- `copied: 0` 不再是一次无害的自装：拿安装副本那份脚本装它自己会在拷贝前抛 `RuntimeError`，不打 JSON，退出码 1，请回仓库检出目录重跑
 
-### Relaunching the host
+### 关于重启宿主
 
-Nothing restarts Antigravity by itself. `manage.py status` reports `autoRelaunchDebug: false`
-out of the box, and the debug port only returns once you open the generated launcher or run:
+插件不会自己重启 Antigravity。装完之后 `manage.py status` 里 `autoRelaunchDebug` 默认是 `false`，调试端口只有在以下两种情况下才会回来：
 
 ```bash
-python3 ./manage.py launch --relaunch   # quits the running instance, then relaunches with a debug port
-python3 ./manage.py launch --dry-run    # prints what it would do and touches nothing
+python3 ./manage.py launch --relaunch   # 先退出正在跑的实例，再带调试端口重开
+python3 ./manage.py launch --dry-run    # 只打印会做什么，不碰任何进程
 ```
 
-Unattended recovery is opt-in via `manage.py set-auto-relaunch on`. If a scheduled relaunch
-fails, the cause surfaces as `inlineIntegration.relaunchFault` (`spawn-failed` or
-`script-missing`) rather than quietly burning the cooldown window; `set-auto-relaunch off`
-turns it back off.
+想让 sidecar 在端口消失后自动重开，需要显式 `manage.py set-auto-relaunch on`（`off` 关回去）。自动重开失败时，`manage.py status` 的 `inlineIntegration.relaunchFault` 会带出脚本路径与原因（`spawn-failed` 或 `script-missing`），而不是默默吃掉 60 秒冷却还报「已安排」。
 
-## Run Tests
+## 运行测试与重新生成配图
 
 ```bash
+# 运行完整自动化单测
 ELECTRON_RUN_AS_NODE=1 "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper" --test tests/*.test.mjs
+
+# 重新渲染 README 配图（macOS）
+node tools/render-assets.mjs
 ```
