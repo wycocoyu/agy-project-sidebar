@@ -1,0 +1,121 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Session gallery integration</title>
+<style>
+  :root { --foreground:#222; --card:white; --link:#1853ab; --border:#ccc; --muted:#eee }
+  [data-testid=conversation-view] img { width:36px }
+</style>
+<button id="anchor">Menu</button>
+<div data-testid="conversation-view" data-cascade-id="a">
+  <div data-testid="autoscroll-viewport">
+    <button data-testid="load-older-messages-button">Earlier</button>
+    <div data-testid="user-message-media-scroll">
+      <button><img id="upload"></button>
+      <button><img data-testid="user-message-video-preview"></button>
+    </div>
+    <div data-testid="agent-response">
+      <img alt="file icon">
+      <div data-testid="media-card-frame"><div role="button"><img></div></div>
+    </div>
+  </div>
+  <img alt="draft">
+</div>
+<div data-testid="conversation-view" data-cascade-id="b">
+  <div data-testid="autoscroll-viewport"></div>
+</div>
+<output>Running</output>
+<script type="module">
+  import { createSessionGallery } from '../compat/session-gallery.mjs';
+  const find = sel => document.querySelector(sel);
+  const el = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
+  const tick = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const check = (ok, name) => { if (!ok) throw new Error(name); };
+  const text = { title:'Gallery', all:'All', user:'User', agent:'Agent', empty:'Empty', preview:'Open', jump:'Jump', older:'Load earlier', loading:'Loading', back:'Back', unavailable:'Unavailable' };
+  let id = 'a';
+  const gallery = createSessionGallery({ currentChatId: () => id, el, svgDomIcon: () => el('span', '', '▧') });
+  const sync = () => gallery.sync(find('#anchor'), text);
+  try {
+    const source = document.createElement('canvas').toDataURL();
+    await Promise.all(Array.from(document.images, img => { img.src = source; return img.decode(); }));
+    sync();
+    sync();
+    const toggle = find('#agy-gallery-toggle');
+    const panel = find('#agy-gallery');
+    const tiles = () => panel.querySelectorAll('figure').length;
+    toggle.click();
+    check(tiles() === 2 && panel.querySelectorAll('canvas').length === 2, 'exclude icon, draft, video and other pane');
+    panel.querySelector('[data-filter=user]').click();
+    check(tiles() === 1 && panel.querySelector('figure').textContent.includes('User'), 'user filter');
+    let opened = false;
+    find('#upload').parentNode.onclick = () => { opened = true; };
+    panel.querySelector('figure button').click();
+    check(opened && !panel.matches(':popover-open'), 'native preview');
+    toggle.click();
+    check(tiles() === 2 && panel.querySelector('[data-filter=all]').getAttribute('aria-pressed') === 'true', 'reopen resets source filter');
+    panel.querySelector('[data-filter=agent]').click();
+    const older = find('[data-testid=load-older-messages-button]');
+    older.onclick = () => older.replaceWith(find('[data-testid=agent-response]').cloneNode(true));
+    panel.querySelector(':scope > footer button').click();
+    await tick();
+    check(tiles() === 2 && panel.querySelector(':scope > footer').hidden, 'history update under filter');
+    panel.querySelector('figure footer button').click();
+    check(document.getAnimations().some(a => a.effect.target.matches('[data-testid=agent-response] img')), 'jump to source');
+    toggle.click();
+    id = 'b';
+    sync();
+    check(!panel.matches(':popover-open') && !tiles(), 'close previous session');
+    toggle.click();
+    check(panel.querySelector('section').textContent === 'Empty', 'empty split pane');
+    panel.hidePopover();
+    const blank = find('[data-cascade-id=b] > div');
+    const upload = '/brain/b/.user_uploaded/photo.png';
+    const response = '/brain/b/reply.png';
+    let resolveHistory;
+    const api = {
+      getCascadeTrajectory: () => new Promise(resolve => { resolveHistory = resolve; }),
+      resolveArtifactUrl: path => ({ getState: () => '/static/artifacts/' + path.slice(7) }),
+    };
+    blank.__reactFiber$test = { dependencies: { firstContext: { memoizedValue: api } } };
+    const result = { trajectory: { cascadeId: 'b', steps: [
+      { step: { case: 'userInput', value: { media: [{ mimeType:'image/png', uri:upload }] } } },
+      { step: { case: 'plannerResponse', value: { response: '![result](' + response + ') ![same](' + response + ') ![foreign](/brain/a/private.png)' } } },
+    ] } };
+    toggle.click();
+    check(typeof resolveHistory === 'function', 'read full session when viewport has no images');
+    resolveHistory(result);
+    await tick();
+    check(tiles() === 2, 'history only, exclude other sessions and duplicate links');
+    const reply = panel.querySelectorAll('figure img')[1];
+    await reply.decode();
+    check(reply.naturalWidth > 0, 'historical reply thumbnail');
+    panel.querySelector('[data-filter=user]').click();
+    const thumb = panel.querySelector('figure img');
+    await thumb.decode();
+    check(tiles() === 1 && thumb.naturalWidth > 0, 'historical upload thumbnail');
+    panel.querySelector('figure button').click();
+    const large = panel.querySelector('[data-testid=gallery-preview]');
+    await large.decode();
+    check(large.naturalWidth === thumb.naturalWidth && large.clientWidth > 0, 'full-size historical image');
+    large.click();
+    check(large.classList.contains('zoomed'), 'zoom historical upload');
+    panel.querySelector('.agy-gallery-viewer button').click();
+    check(!panel.querySelector('[data-testid=gallery-preview]') && tiles() === 1, 'back to filtered grid');
+    panel.hidePopover();
+    toggle.click();
+    id = 'a';
+    sync();
+    resolveHistory(result);
+    await tick();
+    toggle.click();
+    check(!panel.querySelector('figure img') && tiles() === 3, 'ignore late history after changing sessions');
+    id = 'unknown';
+    sync();
+    check(!find('#agy-gallery-toggle') && !find('#agy-gallery'), 'missing session');
+    find('output').textContent = 'PASS';
+  } catch (error) {
+    find('output').textContent = error.message;
+    throw error;
+  } finally {
+    gallery.dispose();
+  }
+</script>
