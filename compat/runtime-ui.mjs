@@ -489,7 +489,7 @@ export class RuntimeUi {
         const input = req.input && typeof req.input === 'object' ? req.input : {};
         const updates = input.updates && typeof input.updates === 'object' && !Array.isArray(input.updates) ? input.updates : {};
         const remove = Array.isArray(input.remove) ? input.remove.filter(id => typeof id === 'string' && id) : [];
-        result = await this.preferences.patchTopicOverrides(updates, { remove });
+        result = await this.preferences.patchTopicOverrides(updates, input.pin ? { remove, pin: input.pin } : { remove });
       } else {
         return;
       }

@@ -729,6 +729,20 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return null;
   }
 
+  function planTopicChange(effect, topicPinnedIds) {
+    const { convId, previousEntry } = effect;
+    const patch = topicEffectToPatch(effect);
+    const undoPatch = topicEffectToPatch({ type: 'restore', convId, entry: previousEntry });
+    const index = topicPinnedIds.indexOf(convId);
+    const sameTopic = effect.type === 'assign' && previousEntry?.key.toLowerCase() === effect.key.toLowerCase();
+    if (index >= 0 && !sameTopic) {
+      patch.pin = { id: convId, index: -1 };
+      undoPatch.pin = { id: convId, index };
+    }
+    const canUndo = effect.type === 'assign' || previousEntry || index >= 0;
+    return { patch, undoPatch: canUndo ? undoPatch : null };
+  }
+
   function topicMemberId(member) {
     return String(member?.id ?? member?.convId ?? '');
   }
@@ -1494,7 +1508,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           _agyPreview: {
             toggleKey, label: cluster.label, count: cluster.items.length,
             unread: hidden.some(e => e.conv.isUnread || e.conv.markedAsUnread || e.cls.isManualUnread),
-            followUp: hidden.some(e => e.cls.isFollowUp),
+            followUp: cluster.items.some(it => entryById.get(it.id).cls.isFollowUp),
             pinned: cluster.items.some(it => topicPinnedSet.has(it.id)),
           },
         });
@@ -2699,6 +2713,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   // 以下字面量须声明在 __unitTestOnly 早退之前，否则单测冷调渲染函数会踩 TDZ
   const ICON_PATHS = {
+    bookmark: 'M240-120v-640q0-33 23.5-56.5T320-840h320q33 0 56.5 23.5T720-760v640L480-240 240-120Z',
     chevron: 'M517.85-480l-184-184L376-706.15L602.15-480L376-253.85L333.85-296l184-184Z',
     folder: 'M172.31-180Q142-180 121-201t-21-51.31V-707.69Q100-738 121-759t51.31-21H391.92l80,80H787.69Q818-700 839-679t21,51.31v375.38Q860-222 839-201t-51.31,21H172.31Zm0-60H787.69q5.39,0 8.85-3.46t3.46-8.85V-627.69q0-5.39-3.46-8.85T787.69-640H447.38l-80-80H172.31q-5.39,0-8.85,3.46T160-707.69v455.38q0,5.39 3.46,8.85t8.85,3.46Z',
     sell: 'M856-390 570-104q-12 12-27 18t-30 6q-15 0-30-6t-27-18L103-457q-11-11-17-25.5T80-513v-287q0-33 23.5-56.5T160-880h287q16 0 31 6.5t26 17.5l352 353q12 12 17.5 27t5.5 30q0 15-5.5 29.5T856-390ZM513-160l286-286-353-354H160v286l353 354ZM260-640q25 0 42.5-17.5T320-700q0-25-17.5-42.5T260-760q-25 0-42.5 17.5T200-700q0 25 17.5 42.5T260-640Z',
@@ -2711,7 +2726,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     inbox: 'M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h560q33 0 56.5 23.5T840-760v560q0 33-23.5 56.5T760-120H200Zm0-80h560v-120H640q-30 38-71.5 59T480-240q-47 0-88.5-21T320-320H200v120Zm280-120q38 0 69-22t43-58h168v-360H200v360h168q12 36 43 58t69 22ZM200-200h560-560Z',
     check: 'M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z',
     done_all: 'M268-240 42-466l57-56 170 170 56 56-57 56Zm226 0L268-466l56-57 170 170 368-368 56 57-424 424Zm0-226-57-56 198-198 57 56-198 198Z',
-    push_pin: 'm640-480 80 80v80H520v240l-40 40-40-40v-240H240v-80l80-80v-280h-40v-80h400v80h-40v280Zm-286 0h252l-46-46v-314H400v314l-46 46Zm126 0Z',
+    push_pin: 'M240-880h480v80h-60v260l100 110v80H520v220l-40 50-40-50v-220H200v-80l100-110v-260h-60ZM380-800v290l-72 80h344l-72-80v-290Z',
     more_horiz: 'M240-400q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Zm240 0q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Zm240 0q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Z',
   };
 
@@ -2819,6 +2834,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       matchExistingTopic,
       transitionTopicNaming,
       topicEffectToPatch,
+      planTopicChange,
       normalizeTopicName,
       isPendingTopicKey,
       sameDims,
@@ -3219,8 +3235,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   line-height: 1.4;
   padding: 0 4px;
   border-radius: 4px;
-  color: var(--primary, #6366f1);
-  background: color-mix(in srgb, var(--primary, #6366f1) 12%, transparent);
+  color: var(--muted-foreground, #71717a);
+  background: color-mix(in srgb, currentColor 10%, transparent);
 }
 .agy-inbox-pop-sep {
   height: 1px;
@@ -3334,7 +3350,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   color: #16a34a;
 }
 .agy-group-topic-pin-btn[data-pinned="true"] {
-  color: #2563eb;
+  color: var(--muted-foreground, #71717a);
+  background: color-mix(in srgb, currentColor 10%, transparent);
 }
 [data-agy-subject] {
   font-size: 0;
@@ -3367,12 +3384,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 .agy-inbox-btn[data-agy-action="expand-topic"] {
   position: relative;
   z-index: 1;
+  width: auto;
+  min-width: 24px;
+  gap: 2px;
+  padding: 0 4px;
   margin: 0 1px 0 5px;
 }
 [data-agy-action="expand-topic"] .agy-native-unread {
-  position: absolute;
-  right: 0;
-  top: 0;
   width: 6px;
   height: 6px;
 }
@@ -3382,12 +3400,17 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   justify-content: center;
   width: 14px;
   height: 14px;
-  margin-left: 6px;
-  margin-right: -4px;
+  margin-right: 4px;
   flex-shrink: 0;
-  color: var(--primary, #2563eb);
-  opacity: 0.82;
+  color: var(--muted-foreground, #71717a);
   pointer-events: none;
+}
+[data-sidebar-section-id^="agy-nested-d1:"] .agy-topic-row-pin {
+  position: absolute;
+  left: -9px;
+  inset-block: 0 3px;
+  margin: auto 0;
+  z-index: 1;
 }
 .agy-inbox-controls {
   display: inline-flex;
@@ -3413,31 +3436,20 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   background: var(--secondary, rgba(10,10,12,0.08));
   color: var(--foreground, #18181b);
 }
-.agy-inbox-btn[data-agy-active="true"] {
-  color: #2563eb;
+.agy-inbox-btn[data-agy-action="followup"][data-agy-active="true"],
+.agy-inbox-btn .agy-bookmark,
+.agy-inbox-badge[data-agy-kind="followup"] {
+  color: color-mix(in srgb, #d99b32 74%, var(--foreground, #18181b));
 }
 .agy-inbox-btn[data-agy-action="settle"]:hover {
   color: #16a34a;
 }
 .agy-inbox-badge {
-  position: absolute;
-  right: 8px;
-  bottom: 5px;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 10.5px;
-  line-height: 1.1;
-  color: var(--muted-foreground, #71717a);
-  background: var(--row-bg, var(--sidebar, #ffffff));
-  padding: 1px 5px;
-  border-radius: 5px;
+  flex-shrink: 0;
+  margin-right: 4px;
   pointer-events: none;
-  font-variant-numeric: tabular-nums;
-  z-index: 2;
-}
-.agy-inbox-badge[data-agy-kind="followup"] {
-  color: #2563eb;
 }
 .agy-topic-pill {
   position: absolute;
@@ -4027,15 +4039,12 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       requestAnimationFrame(() => syncRowInboxControls());
       return;
     }
-    const patch = topicEffectToPatch(effect);
-    if (!patch) return;
+    const { patch, undoPatch } = planTopicChange(effect, state.prefs.topicPinnedIds);
     void writeTopicPatch(patch);
-    if (effect.type === 'assign') {
-      showSidebarToast(
-        effect.merged ? t.ctxTopicExists : `${t.topicGroup}: ${effect.label}`,
-        () => void writeTopicPatch(topicEffectToPatch({ type: 'restore', convId: effect.convId, entry: effect.previousEntry })),
-      );
-    }
+    const message = effect.type === 'unassign'
+      ? t.ctxRemoveFromTopic
+      : effect.merged ? t.ctxTopicExists : `${t.topicGroup}: ${effect.label}`;
+    showSidebarToast(message, undoPatch ? () => void writeTopicPatch(undoPatch) : null);
   }
 
   // boundary: macOS hands focus back to the window asynchronously after a native menu closes, so a
@@ -4116,21 +4125,14 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
   function moveConversationToTopic(convId, topic) {
     if (!convId || !topic?.key) return;
-    const prevEntry = conversationTopicOverride(convId);
-    const prevPinnedIds = Array.isArray(state.prefs.topicPinnedIds) ? [...state.prefs.topicPinnedIds] : [];
-    const sameTopic = Boolean(prevEntry && prevEntry.key.toLowerCase() === topic.key.toLowerCase());
     applyTopicEffect({
       type: 'assign',
       convId,
       key: topic.key,
       label: topic.label,
       merged: false,
-      previousEntry: prevEntry,
+      previousEntry: conversationTopicOverride(convId),
     });
-    if (!sameTopic) {
-      const pruned = removeTopicPinnedConversations(prevPinnedIds, [convId]);
-      if (pruned.changed) void updatePrefs({ topicPinnedIds: pruned.next });
-    }
     closeMoveTopicPopover();
     closeOpenOverlayMenus();
   }
@@ -4154,17 +4156,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
   function removeConversationFromTopic(convId, deps = null) {
     if (!convId) return;
-    const previous = conversationTopicOverride(convId);
-    const prevPinnedIds = Array.isArray(state.prefs.topicPinnedIds) ? [...state.prefs.topicPinnedIds] : [];
-    const pruned = removeTopicPinnedConversations(prevPinnedIds, [convId]);
-    const t = getI18n(state.prefs.language);
-    (deps?.applyTopicEffect || applyTopicEffect)({ type: 'unassign', convId });
-    if (pruned.changed) void (deps?.updatePrefs || updatePrefs)({ topicPinnedIds: pruned.next });
-    const patch = previous ? { updates: { [convId]: previous }, remove: [] } : null;
-    (deps?.showSidebarToast || showSidebarToast)(t.ctxRemoveFromTopic, (patch || pruned.changed) ? () => {
-      if (patch) void (deps?.writeTopicPatch || writeTopicPatch)(patch);
-      if (pruned.changed) void (deps?.updatePrefs || updatePrefs)({ topicPinnedIds: prevPinnedIds });
-    } : null);
+    (deps?.applyTopicEffect || applyTopicEffect)({ type: 'unassign', convId, previousEntry: conversationTopicOverride(convId) });
     if (deps) return;
     closeMoveTopicPopover();
     closeOpenOverlayMenus();
@@ -4712,7 +4704,12 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     expand.dataset.toggleKey = preview.toggleKey;
     expand.setAttribute('aria-expanded', 'false');
     if (preview.unread) expand.appendChild(el('span', 'agy-native-unread'));
-    if (preview.followUp || preview.pinned) expand.appendChild(svgDomIcon(ICON_PATHS.push_pin, 12));
+    if (preview.pinned) expand.appendChild(svgDomIcon(ICON_PATHS.push_pin, 14));
+    if (preview.followUp) {
+      const bookmark = svgDomIcon(ICON_PATHS.bookmark, 14);
+      bookmark.classList.add('agy-bookmark');
+      expand.appendChild(bookmark);
+    }
     row.prepend(expand);
   }
 
@@ -4736,7 +4733,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       const pin = el('span', 'agy-topic-row-pin');
       pin.setAttribute('data-testid', 'agy-topic-row-pin');
       pin.title = tip;
-      pin.appendChild(svgDomIcon(ICON_PATHS.push_pin, 12));
+      pin.appendChild(svgDomIcon(ICON_PATHS.push_pin, 14));
       row.prepend(pin);
     }
   }
@@ -4795,7 +4792,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
           wrap.setAttribute('data-agy-sig', desiredSig);
           if (effectiveBucket === 'inbox') {
             wrap.appendChild(makeHoverBtn({
-              iconPath: ICON_PATHS.push_pin,
+              iconPath: ICON_PATHS.bookmark,
               title: meta.isFollowUp ? t.actionUnfollowUp : t.actionFollowUp,
               action: 'followup',
               active: Boolean(meta.isFollowUp),
@@ -4809,7 +4806,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
             }));
           } else {
             wrap.appendChild(makeHoverBtn({
-              iconPath: ICON_PATHS.push_pin,
+              iconPath: ICON_PATHS.bookmark,
               title: t.actionKeepInbox,
               action: 'keep',
               onClick: () => toggleFollowUpConversation(id, true),
@@ -4819,16 +4816,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         }
       }
 
-      let badgeKind = '';
-      let badgeText = '';
-      let badgeTitle = '';
-      if (effectiveBucket === 'inbox' && meta.isFollowUp) {
-        badgeKind = 'followup';
-        badgeText = '📌';
-        badgeTitle = t.actionFollowUp;
-      }
-
-      if (!badgeKind) {
+      if (effectiveBucket !== 'inbox' || !meta.isFollowUp || meta.preview) {
         existingBadge?.remove();
         if (!topicLabel) {
           existingPill?.remove();
@@ -4841,13 +4829,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         }
       } else {
         existingPill?.remove();
-        if (!existingBadge || existingBadge.getAttribute('data-agy-bsig') !== `${badgeKind}:${badgeText}`) {
+        if (existingBadge?.title !== t.actionFollowUp) {
           existingBadge?.remove();
-          const badge = el('span', 'agy-inbox-badge', badgeText);
-          badge.setAttribute('data-agy-kind', badgeKind);
-          badge.setAttribute('data-agy-bsig', `${badgeKind}:${badgeText}`);
-          if (badgeTitle) badge.title = badgeTitle;
-          row.appendChild(badge);
+          const badge = el('span', 'agy-inbox-badge');
+          badge.setAttribute('data-agy-kind', 'followup');
+          badge.title = t.actionFollowUp;
+          badge.appendChild(svgDomIcon(ICON_PATHS.bookmark));
+          row.prepend(badge);
         }
       }
     }

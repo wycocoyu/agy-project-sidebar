@@ -252,7 +252,7 @@ export class PreferencesStore {
     return run;
   }
 
-  async patchTopicOverrides(updates = {}, { remove = [] } = {}) {
+  async patchTopicOverrides(updates = {}, { remove = [], pin } = {}) {
     if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
       throw new Error('Invalid topicOverrides updates');
     }
@@ -261,16 +261,24 @@ export class PreferencesStore {
       const current = await this.get();
       const next = { ...(current.topicOverrides || {}) };
       for (const id of removeSet) delete next[id];
+      let applyPin = removeSet.has(pin?.id);
       for (const [id, entry] of Object.entries(updates)) {
         if (typeof id !== 'string' || !id || id.length > 128) continue;
         if (entry === null) {
           delete next[id];
         } else {
           const parsed = parseTopicOverrideEntry(entry);
-          if (parsed) next[id] = parsed;
+          if (!parsed) continue;
+          next[id] = parsed;
         }
+        if (id === pin?.id) applyPin = true;
       }
-      const merged = normalizePreferences({ ...current, topicOverrides: next }, current);
+      let topicPinnedIds = current.topicPinnedIds;
+      if (applyPin && Number.isInteger(pin.index) && pin.index >= -1) {
+        topicPinnedIds = topicPinnedIds.filter(id => id !== pin.id);
+        if (pin.index >= 0) topicPinnedIds.splice(pin.index, 0, pin.id);
+      }
+      const merged = normalizePreferences({ ...current, topicOverrides: next, topicPinnedIds }, current);
       await atomicWriteJson(this.file, merged);
       return merged;
     });

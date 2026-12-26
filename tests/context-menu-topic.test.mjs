@@ -329,6 +329,25 @@ test('topicPatch requests reach patchTopicOverrides and never the whole-map pref
     assert.deepEqual(calls[1].args, [{}, { remove: [] }]);
     assert.deepEqual(calls[2].args, [{}, { remove: [] }]);
     assert.deepEqual((await origPatch.call(store, {})).topicOverrides, afterFirst);
+
+    const pins = ['first', 'c-2', 'last'];
+    await origSet({ topicPinnedIds: pins });
+    const previousEntry = afterFirst['c-2'];
+    const entered = transitionTopicNaming(null, { type: 'enter', convId: 'c-2', previousEntry });
+    const { effect } = transitionTopicNaming({ ...entered.state, draft: 'New' }, { type: 'commit', topics: [] });
+    const { patch, undoPatch } = topicApi.planTopicChange(effect, pins);
+    await ask(24, patch);
+    const moved = await store.get();
+    assert.equal(moved.topicOverrides['c-2'].label, 'New');
+    assert.deepEqual(moved.topicPinnedIds, ['first', 'last']);
+    await origSet({ topicPinnedIds: [...moved.topicPinnedIds, 'unrelated'] });
+    await ask(25, undoPatch);
+    const restored = await store.get();
+    assert.deepEqual(restored.topicOverrides, afterFirst);
+    assert.deepEqual(restored.topicPinnedIds, [...pins, 'unrelated']);
+    const same = topicApi.planTopicChange({ ...effect, key: 'TOPIC:BETA', label: 'Beta' }, restored.topicPinnedIds);
+    await ask(26, same.patch);
+    assert.deepEqual((await store.get()).topicPinnedIds, restored.topicPinnedIds);
     await ui.stop();
   } finally {
     rmSync(dir, { recursive: true, force: true });
