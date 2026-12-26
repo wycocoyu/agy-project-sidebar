@@ -1283,7 +1283,7 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
       const meta = metaById ? metaById.get(it.id) : null;
       const isUnread = Boolean(it.isUnread || it.markedAsUnread || meta?.isManualUnread);
       const isPinnedInTopic = topicPinnedSet.has(it.id);
-      const keepVisible = headerTarget ? (it === latest || isPinnedInTopic) : (Boolean(meta?.isFollowUp) || isPinnedInTopic);
+      const keepVisible = isPinnedInTopic || meta?.reminderDue || (headerTarget ? it === latest : meta?.isFollowUp);
       if (isActiveConv(it) || isUnread || it.id === activeChatId || keepVisible) {
         visibleNow.push(it);
         continue;
@@ -1763,11 +1763,12 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
       .map(e => e.conv.id)
       .filter(Boolean);
     const inboxUnreadCount = inboxUnreadIds.length;
+    const dueCount = isInboxCollapsed ? inboxEntries.filter(e => e.cls.reminderDue).length : 0;
 
     out.push({
       type: 'header',
       id: 'header-inbox',
-      label: t.inboxTitle || 'Inbox',
+      label: dueCount ? (t.inboxTitle || 'Inbox') + ' · ' + (t.reminderDue || 'Reminder due') + ' ' + dueCount : t.inboxTitle || 'Inbox',
       count: inboxEntries.length,
       isCollapsed: inboxEntries.length === 0 ? true : isInboxCollapsed,
       _agyKind: 'top-header',
@@ -2291,8 +2292,9 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
       if (restDims.length > 0) {
         out.push(...emitGenericDims(b.items, restDims, pathKey, depth + 1, { ...opts, _inboxItemsBeforeIdle: null }));
       } else {
+        const activeSection = headDim === 'status' && b.key !== 'status:idle';
         const sorted = [...b.items].sort((a, b2) => {
-          if (!isActiveConv(a) && !isActiveConv(b2) && Boolean(a.isUnread) !== Boolean(b2.isUnread)) return a.isUnread ? -1 : 1;
+          if (!activeSection && Boolean(a.isUnread) !== Boolean(b2.isUnread)) return a.isUnread ? -1 : 1;
           return getSortTimestampMs(b2, sortBy) - getSortTimestampMs(a, sortBy);
         });
         const baseLimit = !opts.isHistory && (b.isFallback || sorted.length > 40) ? 40 : sorted.length;
@@ -5207,8 +5209,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       button.append(svgDomIcon(ICON_PATHS.account_tree, 13), el('span'));
       button.addEventListener('pointerdown', ev => ev.stopPropagation());
       button.addEventListener('click', ev => {
-        ev.preventDefault();
         ev.stopPropagation();
+        if (button.popoverTargetElement) return;
         const current = state.convById.get(button.dataset.parentId)?.subtasks;
         if (!current) return;
         const pop = el('div', 'agy-tasks');
@@ -5218,22 +5220,25 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         pop.addEventListener('beforetoggle', e => {
           const open = e.newState === 'open';
           button.setAttribute('aria-expanded', String(open));
-          if (!open) pop.remove();
+          if (!open) {
+            button.popoverTargetElement = null;
+            pop.remove();
+          }
         });
         document.body.append(pop);
+        button.popoverTargetElement = pop;
         renderTaskList(pop, current, getI18n(state.prefs.language));
-        pop.showPopover();
-        positionTasks(pop);
       });
       row.append(button);
     }
     const active = tasks.filter(isActiveConv).length;
-    const waiting = tasks[0].statusGroup === 'blocked';
+    const waiting = tasks.filter(c => c.statusGroup === 'blocked').length;
     const count = active ? active + '/' + tasks.length : String(tasks.length);
     if (button.lastChild.textContent !== count) button.lastChild.textContent = count;
     button.toggleAttribute('data-active', active > 0);
-    button.toggleAttribute('data-waiting', waiting);
-    button.title = t.subtasks + ' · ' + count;
+    button.toggleAttribute('data-waiting', waiting > 0);
+    button.title = [t.subtasks, t.statusBlocked + ' ' + waiting, t.statusInProgress + ' ' + (active - waiting),
+      t.tasksDone + ' ' + (tasks.length - active)].join(' · ');
     button.setAttribute('aria-label', button.title);
   }
 
@@ -5245,6 +5250,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   }
 
   function syncRowInboxControls() {
+    if (disposed) return;
     sessionPrefixes?.clear();
     const grouped = shouldRenderCustomGrouping();
     const enabled = grouped && state.prefs.inboxEnabled !== false && !state.prefs.showArchived;
@@ -5257,7 +5263,10 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     syncReading();
     syncTopicHeldBadges(listEl, i18n);
     syncTopicPinnedRowBadges(listEl, i18n);
-    if (!listEl) return;
+    if (!listEl) {
+      document.getElementById('agy-task-list')?.hidePopover();
+      return;
+    }
     const rows = listEl.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
     const compact = grouped && state.prefs.compactSingleLine;
     if (!enabled && !showTopicPills) {
@@ -6524,7 +6533,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   }
 
   function releaseList() {
+    if (!holdingList) return;
     holdingList = false;
+    for (const motion of rowMotions) motion.play();
     if (orderDeferred) {
       orderDeferred = false;
       requestAnimationFrame(requestReactRefresh);
@@ -6623,11 +6634,12 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       if (!isHistory) {
         if (!archivedOnly) {
           retainUnseenResults(allConvs, currentChatId());
+          const enteredAt = Date.now();
           for (const c of allConvs) {
             if (!isActiveConv(c)) continue;
             const prev = state.convById.get(c.id);
             c.activeSinceMs = prev?.statusGroup === c.statusGroup
-              ? prev.activeSinceMs : (prev ? Date.now() : c.updatedAtMs);
+              ? prev.activeSinceMs : (prev ? enteredAt : c.updatedAtMs);
           }
         }
         state.convById = new Map(allConvs.map(c => [c.id, c]));
@@ -6750,7 +6762,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         return origTogglePagination?.(groupId);
       };
 
-      const finalItems = isHistory ? [...prefixItems, ...styledItems] : stableSidebarItems([...prefixItems, ...styledItems]);
+      const combined = [...prefixItems, ...styledItems];
+      const finalItems = isHistory ? combined : stableSidebarItems(combined);
       state.lastRenderedItems = finalItems;
       const effectiveSubtitleContext = !isHistory && state.prefs.compactSingleLine === true && rawProps?.subtitleContext
         ? { ...rawProps.subtitleContext, setting: 'off' }
@@ -6824,7 +6837,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const targetEl = e.target;
     if (e.type === 'pointerdown' && e.button === 0 && targetEl?.closest?.('[data-testid="conversation-list-sidebar"]')) {
       holdingList = true;
-      stopRowMotion();
+      for (const motion of rowMotions) motion.pause();
     }
     if (e.type === 'pointerup' || e.type === 'pointercancel') releaseList();
     if (e.type === 'pointerdown' && state.moveTopicsExpanded) {
@@ -6957,7 +6970,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const seqAtStart = state.prefsSeq;
     try {
       const res = await window.__agyProjectSidebarHost?.getTree?.({ force });
-      if (res && !res.offline) {
+      if (!disposed && res && !res.offline) {
         state.tree = res;
         if (state.prefsSeq === seqAtStart && res.preferences) {
           state.prefs = { ...state.prefs, ...res.preferences };

@@ -86,6 +86,7 @@ export function toInboxModel(prefs = {}) {
     autoRetireHours: Number(prefs.inboxAutoRetireHours ?? 24),
     settled: prefs.inboxSettled || {},
     followUp: prefs.inboxFollowUp || {},
+    reminders: prefs.inboxReminders || {},
   };
 }
 
@@ -189,6 +190,7 @@ export async function loadSidebarState({
     return {
       ...conv,
       bucket: cls.bucket,
+      ...(cls.bucket === 'later' && { reminderAtMs: cls.anchorMs }),
       isFollowUp: Boolean(cls.isFollowUp),
       updatedIso: conv.updatedAtMs ? new Date(conv.updatedAtMs).toISOString() : '',
     };
@@ -622,6 +624,7 @@ export function readInboxSummary(state, { includeIdle = false, idleLimit = 30 } 
     projectName: c.projectName || c.repoName || 'unassigned',
     statusGroup: c.statusGroup,
     bucket: c.bucket,
+    ...(c.bucket === 'later' && { reminderAtMs: c.reminderAtMs }),
     isFollowUp: Boolean(c.isFollowUp),
     reqKey: c.reqKey,
     reqLabel: c.reqLabel,
@@ -632,15 +635,18 @@ export function readInboxSummary(state, { includeIdle = false, idleLimit = 30 } 
 
   const active = [];
   const inbox = [];
+  const later = [];
   const idle = [];
   for (const c of state.conversations || []) {
     if (c.bucket === 'active') active.push(toRow(c));
     else if (c.bucket === 'inbox') inbox.push(toRow(c));
+    else if (c.bucket === 'later') later.push(toRow(c));
     else idle.push(toRow(c));
   }
   active.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   inbox.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   idle.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  later.sort((a, b) => a.reminderAtMs - b.reminderAtMs);
 
   const topics = listTopics(state);
   return {
@@ -649,10 +655,12 @@ export function readInboxSummary(state, { includeIdle = false, idleLimit = 30 } 
       active: active.length,
       inbox: inbox.length,
       idle: idle.length,
+      ...(later.length && { later: later.length }),
       topics: topics.length,
     },
     active,
     inbox,
+    ...(later.length && { later }),
     ...(includeIdle ? { idle: idle.slice(0, Math.max(1, idleLimit)) } : {}),
     topics,
   };
@@ -771,6 +779,10 @@ function formatTextReport(command, result) {
       lines.push(`\n=== 收件箱待处理 (${result.inbox.length}) ===`);
       lines.push(...result.inbox.map(fmtRow));
     }
+    if (result.later?.length) {
+      lines.push(`\n=== 稍后提醒 (${result.later.length}) ===`);
+      for (const r of result.later) lines.push(fmtRow(r) + ' | ' + new Date(r.reminderAtMs).toLocaleString());
+    }
     if (result.idle?.length) {
       lines.push(`\n=== 最近 Idle (${result.idle.length}/${result.counts.idle}) ===`);
       lines.push(...result.idle.map(fmtRow));
@@ -816,7 +828,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (!command || command === '--help' || command === '-h') {
     console.log([
       'Usage:',
-      '  preview-grouping.mjs recent [--days 7] [--bucket active|inbox|idle] [--limit 200] [--json]',
+      '  preview-grouping.mjs recent [--days 7] [--bucket active|inbox|later|idle] [--limit 200] [--json]',
       '  preview-grouping.mjs inbox [--include-idle] [--limit 30] [--json]',
       '  preview-grouping.mjs topics [--json]',
       '  preview-grouping.mjs search [terms...] [--all] [--limit 25] [--json]',

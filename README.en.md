@@ -198,6 +198,16 @@ plugin does not rebuild an Inbox. It adds these actions to the native list:
 
 - **Auto-retire (`24h` / `7d`)**: an entry retires automatically after it settled; for a topic group the clock starts when the whole group turns idle.
 
+## Session priority and reminders
+
+- In Status + Topics, pinned sections stay in place. Pending approvals come first in the regular list. Unread results and due reminders move Inbox ahead of running work. Streaming updates preserve the order of running rows. The list defers moves while pressed and skips animation during scrolling or with reduced motion enabled.
+
+- The tree button shows active and total subtasks. Open it to inspect waiting, running and finished work. Nested requests count once per root conversation. Handle approval in the original conversation.
+
+- With Inbox enabled, right-click an idle, unpinned conversation and choose **Remind later**. Choose 30 minutes, two hours, tomorrow at 09:00 local time or a custom time. Right-click the conversation in Remind later to reschedule or cancel.
+
+- Reminders stay on this device. Due conversations return to Inbox, subject to pinned and active topic grouping. Approval requests cancel deferral. A read reminder does not add an unread dot.
+
 ## Compatibility
 
 | Item | Value |

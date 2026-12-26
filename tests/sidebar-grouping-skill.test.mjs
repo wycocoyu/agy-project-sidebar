@@ -93,6 +93,20 @@ test('previewGrouping, applyGrouping, verifyGrouping, and clear write Sidecar ov
       nowMs: Date.parse('2026-11-16T07:15:00Z'),
     });
 
+    const reminderPrefs = join(dir, 'reminder.json');
+    const at = Date.parse('2026-11-16T07:45:00Z');
+    writeFileSync(reminderPrefs, JSON.stringify({
+      ...state.prefs, inboxReminders: { '89da3169-0000-0000-0000-000000000003': at },
+    }));
+    const readAt = async nowMs => readInboxSummary(await loadSidebarState({ dbPath, prefsPath: reminderPrefs, useLs: false, nowMs }));
+    const summary = await readAt(at - 1);
+    assert.equal(summary.counts.later, 1);
+    assert.equal(summary.later[0].shortId, '89da3169');
+    assert.equal(summary.later[0].reminderAtMs, at);
+    const due = await readAt(at);
+    assert.equal(due.later, undefined);
+    assert.equal(due.inbox.filter(c => c.shortId === '89da3169').length, 1);
+
     const hits = searchConversations(state.conversations, ['OV']);
     assert.equal(hits.length, 2);
 
