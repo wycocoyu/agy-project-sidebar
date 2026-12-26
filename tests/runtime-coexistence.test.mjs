@@ -915,6 +915,8 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     const busy = listFiber.type(listFiber.memoizedProps).props;
     sync();
     assert.equal(attention.textContent, '1 条等你');
+    assert.equal(attention.attrs['aria-label'], '1 条等你');
+    assert.equal(attention.attrs['data-count'], '1');
     const opened = [];
     const wrap = { ...makeFakeNode('div'), scrollIntoView() {} };
     const oldQuery = listDomEl.querySelectorAll;
@@ -933,6 +935,15 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     listFiber.type(listFiber.memoizedProps);
     sync();
     assert.equal(attention.textContent, '3 条未读');
+    assert.equal(attention.attrs['data-count'], '3');
+    let removed = false;
+    attention.remove = () => { removed = true; };
+    const read = convs.map(c => c.isUnread);
+    convs.forEach(c => { c.isUnread = false; });
+    listFiber.type(listFiber.memoizedProps);
+    sync();
+    assert.equal(removed, true);
+    convs.forEach((c, i) => { c.isUnread = read[i]; });
     assert.equal(folded.items.some(x => x.cascadeId === 'u-3'), false);
     const plan = widgetMount({ __unitTestOnly: true }).resolveRevealPlan(convs, ['status', 'topic'], 'u-3', {
       collapseHistory: true, explicitTopicsOnly: true,

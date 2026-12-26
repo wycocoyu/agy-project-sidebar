@@ -950,10 +950,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return ids;
   }
 
-  function formatRelativeTime(ms) {
+  function formatRelativeTime(ms, t) {
     if (!ms) return '';
     const diff = Date.now() - ms;
-    if (diff < 60000) return 'now';
+    if (diff < 60000) return t.justNow || 'now';
     if (diff < 3600000) return `${Math.floor(diff / 60000)}m`;
     if (diff < 86400000) return `${Math.floor(diff / 3600000)}h`;
     if (diff < 86400000 * 7) return `${Math.floor(diff / 86400000)}d`;
@@ -3400,6 +3400,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 .agy-native-req-btn:not(.is-collapsed) .agy-req-chev {
   transform: rotate(90deg);
 }
+.bg-sidebar > :first-child:has(> #agy-sidebar-attention) {
+  container: agy-titlebar / inline-size;
+}
 #agy-sidebar-attention {
   -webkit-app-region: no-drag;
   margin-left: auto;
@@ -3437,6 +3440,31 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 }
 #agy-sidebar-attention:hover {
   background: color-mix(in srgb, currentColor 13%, transparent);
+}
+@container agy-titlebar (max-width: 330px) {
+  #agy-sidebar-attention {
+    min-width: 26px;
+    padding: 0 3px;
+    justify-content: center;
+    font-size: 0;
+    gap: 0;
+  }
+  #agy-sidebar-attention[data-kind="unread"] {
+    color: light-dark(#1d63b5, #93c5fd);
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+  #agy-sidebar-attention[data-kind="unread"]::before {
+    display: none;
+  }
+  #agy-sidebar-attention::after {
+    content: attr(data-count);
+    width: auto;
+    height: auto;
+    border: none;
+    transform: none;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
 }
 .agy-row-status[data-agy-state-label]::after {
   content: attr(data-agy-state-label);
@@ -4338,7 +4366,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       btn.type = 'button';
       btn.setAttribute('data-testid', item.testid);
       btn.appendChild(el('span', 'agy-move-topic-name', item.label));
-      const hint = formatRelativeTime(item.recencyMs);
+      const hint = formatRelativeTime(item.recencyMs, t);
       if (hint) btn.appendChild(el('span', 'agy-inbox-pop-time', hint));
       btn.addEventListener('click', ev => {
         ev.preventDefault();
@@ -5083,7 +5111,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   }
 
   function formatRetireLabel(hours, t) {
-    return hours === 168 ? (t.retire168h || '7d') : `${hours}h`;
+    return hours === 168 ? (t.retire168h || '7d') : (t.retireHours || '{n}h').replace('{n}', hours);
   }
 
   function attachMenuHoverHighlight(itemEl, menuBox) {
@@ -5213,10 +5241,11 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       }
     }
     if (!t?.nativeSidebar) return;
+    const statusLabels = { Blocked: t.statusBlocked, 'In Progress': t.statusInProgress, Idle: t.statusIdle };
     const translate = node => {
       const original = node.nodeValue;
       const dim = NATIVE_TEXT_TO_DIM[original.toLowerCase()];
-      const translated = dim ? t.labels[dim] : t.nativeSidebar[original];
+      const translated = dim ? t.labels[dim] : statusLabels[original] || t.nativeSidebar[original];
       if (typeof translated !== 'string' || original === translated) return;
       translatedNodes.set(node, { original, translated });
       node.nodeValue = translated;
@@ -5229,6 +5258,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       '[data-testid="conversation-list-sidebar"] [data-testid="section-header"] h2 span.truncate',
       '[data-testid="customize-sidebar-menu"]',
     ];
+    if (!shouldRenderCustomGrouping() && state.detectedNativeDim === 'status') {
+      controls.push('[data-testid="conversation-list-sidebar"] [data-testid="project-header"] .truncate');
+    }
     for (const control of document.querySelectorAll(controls.join(','))) {
       const walker = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
       while (walker.nextNode()) translate(walker.currentNode);
@@ -5866,7 +5898,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       unread && (t.topicUnread || '{n} unread').replace('{n}', unread),
       heldNote,
       !running && !item._agyBlocked && !unread && t.topicGroupIdle,
-      formatRelativeTime(item._agyLatestMs),
+      formatRelativeTime(item._agyLatestMs, t),
       t.topicMenuMore || 'Topic actions',
     ].filter(Boolean).join(' · ');
     return h('button', {
@@ -6687,8 +6719,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       });
     }
     const label = (attention.kind === 'waiting' ? t.attentionWaiting : t.attentionUnread).replace('{n}', attention.ids.length);
-    button.setAttribute('data-kind', attention.kind);
-    if (button.textContent !== label) button.textContent = label;
+    if (button.textContent !== label) {
+      button.setAttribute('data-kind', attention.kind);
+      button.setAttribute('data-count', attention.ids.length);
+      button.setAttribute('aria-label', label);
+      button.title = label;
+      button.textContent = label;
+    }
     if (button.parentElement !== host) host.appendChild(button);
   }
 
