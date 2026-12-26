@@ -81,6 +81,21 @@ test('createMermaidEngine renders Codex 9-node and 11-node samples with ELK, pil
   const seq = await engine.render('sequenceDiagram\n  U->>A: hello\n  A-->>U: world');
   assert.equal(seq.ok, true);
   assert.equal(seq.diagramType, 'sequence');
+
+  const wideChain = await engine.render(`flowchart LR
+    A["AGY 模型输出 Mermaid"] --> B["聊天区 DOM 监听"]
+    B -->|"按需桥接"| C["Node Sidecar 编译"]
+    C --> D["Mermaid 13 + ELK 布局"]
+    D -->|"SVG 精修与缓存"| E["圆角卡片 + 胶囊标签"]
+    E --> F["聊天区渲染与 PNG 导出"]`);
+  assert.equal(wideChain.ok, true);
+  const wideVb = wideChain.svg.match(/viewBox="[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)"/);
+  assert.ok(wideVb && Number(wideVb[2]) > Number(wideVb[1]), 'overly wide LR chain auto-reflows to vertical TD');
+
+  const shortLr = await engine.render('flowchart LR\n  A["输入"] --> B["输出"]');
+  assert.equal(shortLr.ok, true);
+  const shortVb = shortLr.svg.match(/viewBox="[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)"/);
+  assert.ok(shortVb && Number(shortVb[1]) > Number(shortVb[2]), 'compact 2-node LR stays horizontal');
 });
 
 test('makeRendererSource wires createMermaidRenderer and RuntimeUi routes renderMermaid requests', async () => {

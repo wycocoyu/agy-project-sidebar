@@ -9,6 +9,9 @@ const INIT_DIRECTIVE_RE = /%%\{[\s\S]*?\}%%/g;
 const SECURITY_LEVEL_RE = /["']?securityLevel["']?\s*:/i;
 const CLICK_LINE_RE = /^\s*click\s+.*$/gim;
 const FLOWCHART_HEAD_RE = /^\s*(?:flowchart|graph)\b/im;
+const WIDE_LR_HEAD_RE = /^(\s*(?:flowchart|graph)\s+)(?:LR|RL)\b/im;
+const AUTO_VERTICAL_MIN_WIDTH = 760;
+const AUTO_VERTICAL_MIN_RATIO = 2.2;
 
 const CODEX_SVG_STYLE = [
   '.agy-mm-svg{--mermaid-fontFamily:var(--font-sans,-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif);--mermaid-fontSize:14px;--mermaid-background:transparent;--mermaid-primaryColor:var(--agy-mm-node);--mermaid-mainBkg:var(--agy-mm-node);--mermaid-nodeBorder:var(--agy-mm-border);--mermaid-primaryBorderColor:var(--agy-mm-border);--mermaid-nodeTextColor:var(--agy-mm-text);--mermaid-lineColor:var(--agy-mm-line);--mermaid-arrowheadColor:var(--agy-mm-line);--mermaid-edgeLabelBackground:var(--agy-mm-label-bg);--mermaid-flowchartEdgeLabelBackground:var(--agy-mm-label-bg);--mermaid-flowchartEdgeLabelBorderColor:var(--agy-mm-label-border);--mermaid-flowchartEdgeLabelColor:var(--agy-mm-text);--mermaid-clusterBkg:var(--agy-mm-cluster);--mermaid-clusterBorder:var(--agy-mm-border);--mermaid-strokeWidth:1px}',
@@ -181,6 +184,22 @@ function enhanceFlowchartNodes(svg) {
   );
 }
 
+function parseViewBoxSize(svg) {
+  const m = svg.match(/viewBox="[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)"/);
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : null;
+}
+
+export function shouldReflowVertical(source, svg) {
+  if (!WIDE_LR_HEAD_RE.test(source)) return false;
+  const vb = parseViewBoxSize(svg);
+  if (!vb || vb.height <= 0) return false;
+  return vb.width > AUTO_VERTICAL_MIN_WIDTH && vb.width / vb.height > AUTO_VERTICAL_MIN_RATIO;
+}
+
+export function toVerticalFlowchart(source) {
+  return source.replace(WIDE_LR_HEAD_RE, '$1TD');
+}
+
 export function styleCodexMermaidSvg(svg, diagramType = 'flowchart') {
   let out = svg.replace(/<svg\b([^>]*)>/, (full, attrs) => {
     const vbMatch = attrs.match(/viewBox="[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)"/);
@@ -265,6 +284,7 @@ export function createMermaidEngine({ vendorPath = DEFAULT_VENDOR, maxCache = 12
     }
     const api = await loadMermaid();
     const id = `agy-mm-${hash}-${++seq}`;
+    let finalSource = sanitized;
     let rendered;
     try {
       rendered = await api.render(id, sanitized);
@@ -275,11 +295,25 @@ export function createMermaidEngine({ vendorPath = DEFAULT_VENDOR, maxCache = 12
       }
       try {
         rendered = await api.render(`${id}-r`, repaired);
+        finalSource = repaired;
       } catch (secondErr) {
         return { ok: false, error: String(secondErr?.message || secondErr) };
       }
     }
-    const diagramType = rendered.diagramType || (FLOWCHART_HEAD_RE.test(sanitized) ? 'flowchart' : 'other');
+    if (shouldReflowVertical(finalSource, rendered.svg)) {
+      const verticalSource = toVerticalFlowchart(finalSource);
+      try {
+        const verticalRendered = await api.render(`${id}-td`, verticalSource);
+        const origSize = parseViewBoxSize(rendered.svg);
+        const vertSize = parseViewBoxSize(verticalRendered.svg);
+        if (origSize && vertSize && vertSize.width < origSize.width) {
+          rendered = verticalRendered;
+        }
+      } catch {
+        // Keep original LR render if vertical reflow fails.
+      }
+    }
+    const diagramType = rendered.diagramType || (FLOWCHART_HEAD_RE.test(finalSource) ? 'flowchart' : 'other');
     const svg = styleCodexMermaidSvg(rendered.svg, diagramType);
     const entry = { svg, diagramType, hash };
     remember(hash, entry);
