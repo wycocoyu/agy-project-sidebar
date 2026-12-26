@@ -3456,7 +3456,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 @container agy-titlebar (max-width: 420px) {
   #agy-sidebar-attention[data-dual="true"] button:not([hidden]) {
     min-width: 26px;
-    padding: 0 3px;
+    padding: 0;
     font-size: 0;
     gap: 0;
   }
@@ -3475,7 +3475,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 @container agy-titlebar (max-width: 330px) {
   #agy-sidebar-attention[data-dual="false"] button:not([hidden]) {
     min-width: 26px;
-    padding: 0 3px;
+    padding: 0;
     font-size: 0;
     gap: 0;
   }
