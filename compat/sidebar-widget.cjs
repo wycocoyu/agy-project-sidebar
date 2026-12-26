@@ -4691,15 +4691,17 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     ev.preventDefault();
     ev.stopPropagation();
     const actions = [
-      { testid: 'agy-inbox-read', label: t.settleReadInbox, ids: inboxReadIds(item) },
-      { testid: 'agy-inbox-mark-read', label: t.markGroupRead, ids: item._agyUnreadIds },
-      { testid: 'agy-inbox-settle-all', label: t.settleAllInbox, ids: item._agySettleableIds },
+      { testid: 'agy-inbox-read', label: t.settleReadInbox, ids: inboxReadIds(item),
+        run: ids => settleInboxItems(ids, true) },
+      { testid: 'agy-inbox-mark-read', label: t.markGroupRead, ids: item._agyUnreadIds,
+        run: ids => handleMarkGroupAsRead(ids, item.label) },
+      { testid: 'agy-inbox-settle-all', label: t.settleAllInbox, ids: item._agySettleableIds,
+        run: ids => settleInboxItems(ids, false) },
     ].filter(action => action.ids.length);
     if (!actions.length) return;
     openHeaderMenu(ev.currentTarget, item.label, item._agyToggleKey, ev, actions, action => {
       closeTopicHeaderMenu();
-      if (action.testid === 'agy-inbox-mark-read') handleMarkGroupAsRead(action.ids, item.label);
-      else settleInboxItems(action.ids, action.testid === 'agy-inbox-read');
+      action.run(action.ids);
     });
   }
 
@@ -5719,6 +5721,12 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   }
 
   async function updatePrefs(patch) {
+    if (patch.inboxEnabled && !state.prefs.inboxUnreadSinceMs) {
+      const now = Date.now();
+      const enabled = state.prefs.inboxEnabledAtMs || now;
+      patch = { ...patch, inboxEnabledAtMs: enabled,
+        inboxUnreadSinceMs: Math.max(enabled, now - state.prefs.inboxAutoRetireHours * 3600000) };
+    }
     state.prefsSeq += 1;
     const seq = state.prefsSeq;
     state.prefs = { ...state.prefs, ...patch };
@@ -7079,13 +7087,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         closeOpenOverlayMenus();
         requestAnimationFrame(() => requestAnimationFrame(openShortcutPicker));
       } else if (inboxMenuEl.id === MENU_INBOX_TOGGLE_ID) {
-        const nextEnabled = state.prefs.inboxEnabled === false;
-        const patch = { inboxEnabled: nextEnabled };
-        if (nextEnabled && !state.prefs.inboxUnreadSinceMs) {
-          patch.inboxEnabledAtMs = state.prefs.inboxEnabledAtMs || Date.now();
-          patch.inboxUnreadSinceMs = Math.max(patch.inboxEnabledAtMs, Date.now() - state.prefs.inboxAutoRetireHours * 3600000);
-        }
-        void updatePrefs(patch);
+        void updatePrefs({ inboxEnabled: state.prefs.inboxEnabled === false });
       } else if (inboxMenuEl.id === MENU_COMPACT_SINGLE_LINE_ID) {
         void updatePrefs({ compactSingleLine: !(state.prefs.compactSingleLine === true) });
       } else {

@@ -1186,7 +1186,10 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(customOut.props.subtitleContext.setting, 'off');
     const row = makeFakeNode('div');
     const title = makeFakeNode('span');
-    const link = makeFakeNode('a');
+    const link = Object.defineProperty(makeFakeNode('a'), 'title', {
+      get() { return this.getAttribute('title'); },
+      set(value) { this.setAttribute('title', value); },
+    });
     const original = '1225 | 分析 | 回执 | 二次检查';
     title.textContent = original;
     title.firstChild = { data: original };
@@ -1263,12 +1266,17 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     const question = { case: 'askQuestion', value: { questions: [{ question: '选蓝色还是绿色？' }] } };
     const step = { requestedInteraction: { interaction: question }, metadata: { createdAt: { seconds: Date.now() / 1000 - 120 } } };
     summary.waitingSteps = [{ step }];
+    row.setAttribute('data-cascade-id', 'r-1');
+    listDomEl.querySelectorAll = sel => sel.includes('conversation-row-sidebar') ? [row] : [];
     refresh();
     assert.match(waiting.title, /等你回答 · 选蓝色还是绿色？ · 已等 2 分钟/);
+    assert.match(link.title, /等你回答 · 选蓝色还是绿色？ · 已等 2 分钟/);
     summary.waitingSteps = [];
     summary.status = 2;
     refresh();
     assert.equal(waiting.hidden, true);
+    assert.equal(link.title, null);
+    listDomEl.querySelectorAll = oldQuery;
 
     const order = () => listFiber.type(listFiber.memoizedProps).props.items
       .filter(x => x.type === 'row').map(x => x.cascadeId);
@@ -1316,6 +1324,14 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(unread.textContent, '1 条未读');
     assert.equal(listFiber.type(listFiber.memoizedProps).props.items.some(x => x.id === 'header-status-blocked'), false);
     context.next = null;
+    const viewToggle = topbarHostEl.children.find(c => c.attrs['data-testid'] === 'agy-view-toggle-button');
+    const click = { preventDefault() {}, stopPropagation() {} };
+    viewToggle.click(click);
+    viewToggle.click(click);
+    const enabled = prefWrites.at(-1);
+    assert.equal(enabled.inboxEnabled, true);
+    assert.equal(enabled.inboxEnabledAtMs, Date.now());
+    assert.equal(enabled.inboxUnreadSinceMs, Date.now());
     t.mock.timers.reset();
 
     // 2) History surface ('background') is detected cleanly
