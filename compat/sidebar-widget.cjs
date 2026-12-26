@@ -1419,7 +1419,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       if (prev === undefined || rank < prev) highestInboxRank.set(reqKey, rank);
     }
 
-    const pushCluster = (reqKey, defaultCollapsed) => {
+    const pushCluster = reqKey => {
       if (emitted.has(reqKey)) return;
       const cluster = clusterByKey.get(reqKey);
       if (!cluster) return;
@@ -1427,18 +1427,28 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       emittedTopicCount += 1;
       const gPathKey = `inbox/req:${reqKey}`;
       const isPending = isPendingTopicKey(reqKey);
-      const hasActive = Boolean(opts.activeChatId && cluster.items.some(it => it.id === opts.activeChatId));
-      const forceExpanded = isPending || hasActive || opts._inboxCompactSingle === true;
-      const useCollapsedDefault = Boolean(defaultCollapsed) && !forceExpanded;
-      const toggleKey = useCollapsedDefault ? `exp:${gPathKey}` : `col:${gPathKey}`;
-      const isCollapsed = forceExpanded
-        ? false
-        : resolveHeaderCollapse(cluster.items, toggleKey, useCollapsedDefault, opts);
+      const preview = opts.compactSingleLine && !isPending && !opts._inboxCompactSingle;
+      const toggleKey = preview ? `exp:inbox/preview:${reqKey}` : `col:${gPathKey}`;
+      const forceExpanded = isPending || opts._inboxCompactSingle || (!preview && cluster.items.some(it => it.id === opts.activeChatId));
+      const isCollapsed = !forceExpanded && resolveHeaderCollapse(cluster.items, toggleKey, preview, opts);
+      if (preview && isCollapsed) {
+        const latest = cluster.items.reduce((a, b) => b.updatedAtMs > a.updatedAtMs ? b : a);
+        const hidden = cluster.items.filter(it => it !== latest).map(it => entryById.get(it.id));
+        out.push({
+          type: 'row', id: latest.id, cascadeId: latest.id, isIndented: false, groupId: 'inbox',
+          _agyPreview: {
+            toggleKey, label: cluster.label, count: cluster.items.length,
+            unread: hidden.some(e => e.conv.isUnread || e.conv.markedAsUnread || e.cls.isManualUnread),
+            followUp: hidden.some(e => e.cls.isFollowUp),
+          },
+        });
+        return;
+      }
       const headerItem = makeReqClusterHeader(cluster, gPathKey, 1, isCollapsed, toggleKey);
       out.push(headerItem);
       if (isCollapsed) return;
       const childGroupId = `agy-nested-d1:${gPathKey}`;
-      if (isPending || opts.isHistory || cluster.items.length <= 1) {
+      if (preview || isPending) {
         const nestedTotal = cluster.items.length;
         cluster.items.forEach((it, idx) => {
           out.push({ type: 'row', id: it.id, cascadeId: it.id, isIndented: true, groupId: markNestedGroupPos(childGroupId, idx, nestedTotal) });
@@ -1512,10 +1522,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           }
         }
         for (const reqKey of orderByPinnedTopics(urgentKeys, pinnedKeys, k => k)) {
-          if (pinnedKeys.includes(reqKey)) pushCluster(reqKey, false);
+          if (pinnedKeys.includes(reqKey)) pushCluster(reqKey);
         }
         for (const e of seg.entries) {
-          if (isInboxClusterEntry(e)) pushCluster(e.conv.reqKey, false);
+          if (isInboxClusterEntry(e)) pushCluster(e.conv.reqKey);
         }
         continue;
       }
@@ -1534,7 +1544,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         }
         const reqKey = e.conv.reqKey;
         if (isPendingTopicKey(reqKey)) {
-          pushCluster(reqKey, false);
+          pushCluster(reqKey);
           continue;
         }
         if (!emitted.has(reqKey) && !readTopicSeen.has(reqKey)) {
@@ -1566,7 +1576,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     const visibleReadKeys = capExpanded ? orderedReadKeys : orderedReadKeys.slice(0, INBOX_READ_TOPICS_LIMIT);
     for (const reqKey of visibleReadKeys) {
-      pushCluster(reqKey, false);
+      pushCluster(reqKey);
     }
     if (hasCappedTail) {
       const t = opts.t || {};
@@ -1640,6 +1650,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       const bodyEntries = compactCollapsed ? inboxEntries.slice(0, 1) : inboxEntries;
       const visible = sliceWithReveal(bodyEntries, 40, 'inbox:list', e => opts?._revealMatchFn?.(e.conv), opts);
       if (opts.groupInboxByTopic) {
+        if (opts.compactSingleLine && visible.length < bodyEntries.length) {
+          const topics = new Set(visible.filter(isInboxClusterEntry).map(e => e.conv.reqKey));
+          visible.push(...bodyEntries.slice(visible.length).filter(e => topics.has(e.conv.reqKey)));
+        }
         out.push(...buildInboxTopicGroupedItems(visible, compactCollapsed ? { ...opts, _inboxCompactSingle: true } : opts));
       } else {
         for (const e of visible) {
@@ -2271,6 +2285,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       sortBy,
       t,
       groupInboxByTopic: dimList.includes('topic'),
+      compactSingleLine: inboxPrefs?.compactSingleLine === true,
       pinnedTopics: Array.isArray(opts.pinnedTopics) ? opts.pinnedTopics : [],
       inboxCompactLatest: opts.inboxCompactLatest === true || (Boolean(inboxPrefs) && inboxPrefs.inboxCompactLatest === true),
       inboxCompactExpanded: opts.inboxCompactExpanded === true,
@@ -2857,6 +2872,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       menuInboxTriage: raw.menuInboxTriage || '收件箱工作流',
       menuAutoRetire: raw.menuAutoRetire || '自动退场时限',
       menuCompactSingleLine: raw.menuCompactSingleLine || '单行紧凑模式',
+      expandTopicPreview: raw.expandTopicPreview || 'Expand topic · {n} chats',
+      unreadInTopic: raw.unreadInTopic || 'Includes unread chats',
       retire168h: raw.retire168h || '7 天',
       envLocal: raw.envLocal || 'This Computer',
       envCloud: raw.envCloud || 'Remote',
@@ -3231,6 +3248,46 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 .agy-group-topic-pin-btn[data-pinned="true"] {
   color: #2563eb;
 }
+[data-agy-subject] {
+  font-size: 0;
+  line-height: 0;
+}
+[data-agy-subject]::after,
+[data-agy-preview]::before {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-agy-subject]::after {
+  content: attr(data-agy-subject);
+  font-size: 14px;
+  line-height: 20px;
+}
+[data-agy-preview]::before {
+  content: attr(data-agy-preview);
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 20px;
+}
+[data-agy-preview]::after {
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--muted-foreground);
+}
+.agy-inbox-btn[data-agy-action="expand-topic"] {
+  position: relative;
+  z-index: 1;
+  margin: 0 1px 0 5px;
+}
+[data-agy-action="expand-topic"] .agy-native-unread {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 6px;
+  height: 6px;
+}
 .agy-inbox-controls {
   display: inline-flex;
   align-items: center;
@@ -3509,6 +3566,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       settled: prefs.inboxSettled || {},
       followUp: prefs.inboxFollowUp || {},
       inboxCompactLatest: prefs.inboxCompactLatest === true,
+      compactSingleLine: prefs.compactSingleLine === true,
     };
   }
 
@@ -4445,26 +4503,71 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     }
   }
 
+  function syncRowCaption(row, compact, preview, t) {
+    const title = row.querySelector('span.truncate.text-left');
+    const link = row.querySelector('a[href]');
+    const button = row.querySelector('[data-agy-action="expand-topic"]');
+    const parsed = compact && title && parseSessionTitle(title.textContent);
+    if (!parsed || !link || (!preview && !parsed.hasStandardFormat)) {
+      title?.removeAttribute('data-agy-subject');
+      title?.removeAttribute('data-agy-preview');
+      if (link?.hasAttribute('data-agy-tooltip')) {
+        link.removeAttribute('title');
+        link.removeAttribute('data-agy-tooltip');
+      }
+      button?.remove();
+      return;
+    }
+    title.setAttribute('data-agy-subject', parsed.subject);
+    if (!link.title || link.hasAttribute('data-agy-tooltip')) {
+      link.title = parsed.raw;
+      link.setAttribute('data-agy-tooltip', '');
+    }
+    if (!preview) {
+      title.removeAttribute('data-agy-preview');
+      button?.remove();
+      return;
+    }
+    title.setAttribute('data-agy-preview', preview.label);
+    const hint = [t.expandTopicPreview.replace('{n}', String(preview.count)), preview.label];
+    if (preview.unread) hint.push(t.unreadInTopic);
+    if (preview.followUp) hint.push(t.actionFollowUp);
+    const label = hint.join(' · ');
+    if (button?.title === label && button.dataset.toggleKey === preview.toggleKey) return;
+    button?.remove();
+    const expand = makeHoverBtn({
+      iconPath: ICON_PATHS.chevron, title: label, action: 'expand-topic',
+      onClick: () => toggleCollapseGroup(preview.toggleKey),
+    });
+    expand.dataset.toggleKey = preview.toggleKey;
+    expand.setAttribute('aria-expanded', 'false');
+    if (preview.unread) expand.appendChild(el('span', 'agy-native-unread'));
+    if (preview.followUp) expand.appendChild(svgDomIcon(ICON_PATHS.push_pin, 12));
+    row.prepend(expand);
+  }
+
   function syncRowInboxControls() {
-    const enabled = shouldRenderCustomGrouping() && state.prefs.inboxEnabled !== false && !state.prefs.showArchived;
+    const grouped = shouldRenderCustomGrouping();
+    const enabled = grouped && state.prefs.inboxEnabled !== false && !state.prefs.showArchived;
     const dims = getEffectiveDims();
     const showTopicPills = !dims.includes('topic') && !state.prefs.showArchived;
     const listEl = document.querySelector('[data-testid="conversation-list-sidebar"]');
     const i18n = getI18n(state.prefs.language);
     syncTopicHeldBadges(listEl, i18n);
+    if (!listEl) return;
+    const rows = listEl.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
+    const compact = grouped && state.prefs.compactSingleLine;
     if (!enabled && !showTopicPills) {
       for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill')) n.remove();
       closeMoveTopicPopover();
-      return;
     }
-    if (!listEl) return;
     const t = i18n;
-    const rows = listEl.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
 
     for (const row of rows) {
       const id = row.getAttribute('data-cascade-id');
-      if (!id) continue;
       const meta = enabled ? state.inboxMetaById.get(id) : null;
+      syncRowCaption(row, compact, meta?.preview, i18n);
+      if (!enabled && !showTopicPills) continue;
       const scopedConv = showTopicPills ? state.scopedById.get(id) : null;
       const topicLabel = (scopedConv && scopedConv.reqKind !== 'inbox' && scopedConv.reqLabel) ? scopedConv.reqLabel : '';
       const actions = row.querySelector('.agy-row-actions');
@@ -5690,6 +5793,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         t,
       });
       if (!isHistory) {
+        for (const it of virtualItems) {
+          if (it._agyPreview) outMetaById.get(it.cascadeId).preview = it._agyPreview;
+        }
         state.inboxMetaById = outMetaById;
         state.scopedById = outScopedById;
         state.topicHeldById = outTopicHeldById;
@@ -5786,6 +5892,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   function ensureNativeListPatched() {
     const listEl = document.querySelector('[data-testid="conversation-list-sidebar"]');
     if (!listEl) return false;
+    mo.observe(listEl, { characterData: true, subtree: true });
     const fk = Object.keys(listEl).find(k => k.startsWith('__reactFiber$'));
     if (!fk) return false;
     let f = listEl[fk];
@@ -6311,9 +6418,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     });
   };
 
-  const mo = new MutationObserver(() => {
-    scheduleSync();
-  });
+  const mo = new MutationObserver(scheduleSync);
   mo.observe(document.body, { childList: true, subtree: true });
 
   window.addEventListener('popstate', onRouteChange);
@@ -6358,6 +6463,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     document.getElementById(MENU_INBOX_TOGGLE_ID)?.remove();
     document.getElementById(MENU_INBOX_RETIRE_ID)?.remove();
     document.getElementById(MENU_COMPACT_SINGLE_LINE_ID)?.remove();
+    for (const row of document.querySelectorAll('[data-testid="conversation-row-sidebar"]')) syncRowCaption(row, false);
     for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill, .agy-topic-held')) n.remove();
     for (const n of document.querySelectorAll('[data-agy-req-groupby]')) n.removeAttribute('data-agy-req-groupby');
     for (const n of document.querySelectorAll('[data-agy-checked]')) n.removeAttribute('data-agy-checked');

@@ -932,6 +932,50 @@ test('Inbox topic groups retain up to 3 read-but-unsettled members alongside unr
   assert.ok(plan.readIdleKeys.includes('inbox/req:TOPIC:pc 和 ov'));
 });
 
+test('compact topics link to the latest chat, keep hidden signals and open the entire group in one step', () => {
+  const convs = [
+    idleConv('old', 4, { isUnread: true }), idleConv('new', 1), idleConv('later', 2),
+    idleConv('other', 3), idleConv('solo', 5),
+  ];
+  const topic = { key: 'TOPIC:pc', label: 'PC' };
+  const dims = ['status', 'topic'];
+  const opts = {
+    inbox: { ...INBOX_PREFS, compactSingleLine: true, followUp: { later: NOW } },
+    collapsedKeys: ['exp:inbox/req:TOPIC:pc'],
+    nowMs: NOW,
+    explicitTopicsOnly: true,
+    topicOverrides: { old: topic, new: topic, later: topic, other: { key: 'TOPIC:ov', label: 'OV' } },
+  };
+  const items = api.buildVirtualItemsForDims(convs, dims, opts);
+  assert.deepEqual(items.filter(it => it.type === 'row').map(it => it.cascadeId), ['new', 'other', 'solo']);
+  const preview = items.find(it => it.cascadeId === 'new')._agyPreview;
+  assert.equal(preview.label, 'PC');
+  assert.equal(preview.unread, true);
+  assert.equal(preview.followUp, true);
+  const plan = api.resolveRevealPlan(convs, dims, 'old', opts);
+  assert.equal(plan.found, true);
+  assert.deepEqual(plan.toggleOps, [{ toggleKey: preview.toggleKey, action: 'add' }]);
+  const opened = api.buildVirtualItemsForDims(convs, dims, { ...opts, collapsedKeys: [preview.toggleKey] });
+  assert.deepEqual(opened.filter(it => it.type === 'row').map(it => it.cascadeId), ['old', 'new', 'later', 'other', 'solo']);
+  assert.equal(opened.filter(it => it._agyPreview).length, 1);
+});
+
+test('a topic crossing the inbox page boundary opens fully, without taking a second slot', () => {
+  const convs = Array.from({ length: 44 }, (_, i) => idleConv('m' + i, (i + 1) / 60));
+  const opts = {
+    inbox: { ...INBOX_PREFS, compactSingleLine: true }, nowMs: NOW, explicitTopicsOnly: true,
+    topicOverrides: Object.fromEntries(convs.map(c => [c.id, { key: 'TOPIC:pc', label: 'PC' }])),
+  };
+  const dims = ['status', 'topic'];
+  const items = api.buildVirtualItemsForDims(convs, dims, opts);
+  const rows = items.filter(it => it.type === 'row');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]._agyPreview.count, 44);
+  assert.equal(items.some(it => it.type === 'show-more'), false);
+  const opened = api.buildVirtualItemsForDims(convs, dims, { ...opts, collapsedKeys: [rows[0]._agyPreview.toggleKey] });
+  assert.deepEqual(opened.filter(it => it.type === 'row').map(it => it.cascadeId), convs.map(c => c.id));
+});
+
 test('Proposal A keeps unread standalone above read topics, caps read topics at 3, and penetrates cap + overflow fold on reveal', () => {
   const convs = [
     { id: 'u-free', title: '普通未读会话', statusGroup: 'idle', isUnread: true, updatedAtMs: NOW - 5 * 60_000, projectKey: 'p1' },
