@@ -16,6 +16,7 @@
 <script src="/compat/i18n.cjs"></script>
 <script type="module">
   import { createSessionGallery } from '../compat/session-gallery.mjs';
+  import { createDraftClipboard } from '../compat/draft-clipboard.mjs';
   import { createSessionAssets } from '../compat/session-assets.mjs';
   import { indexSessionAssets } from '../compat/asset-index.mjs';
   const find = s => document.querySelector(s);
@@ -138,6 +139,44 @@
     check(!find('#agy-asset-preview') && !find('.shelf .row') && !search.value, 'no stale file, result or query');
     plugin.dispose();
     check(!find('#agy-assets') && !find('#agy-assets-toggle'), 'cleanup');
+    let route = 'other,second';
+    const right = view.cloneNode(false);
+    right.dataset.cascadeId = 'second';
+    right.append(viewport.cloneNode(false));
+    const rightHost = view.parentElement.cloneNode(false);
+    rightHost.append(right);
+    document.body.append(rightHost);
+    for (const pane of [view, right]) {
+      const shortcut = el('button');
+      shortcut.dataset.testid = 'add-context-button';
+      pane.append(shortcut);
+    }
+    const split = createSessionGallery({
+      currentChatId: () => route, el, svgDomIcon: () => el('span'),
+      createDraftClipboard: opts => createDraftClipboard({ ...opts, host: {
+        draftCount: async () => ({ count: 1 }),
+        drafts: async scope => ({ revision: 1, rows: [{ text: scope, files: [] }] }),
+      } }),
+    }, createSessionAssets, indexSessionAssets);
+    try {
+      const mount = () => split.sync(find('#anchor'), module.exports().gallery);
+      mount();
+      mount();
+      check(all('#agy-draft-toggle').length === 2, 'one shortcut per pane');
+      right.querySelector('#agy-draft-toggle').click();
+      await wait(() => rightHost.querySelector('.draft-row .body')?.textContent === 'second', 'right chat drafts');
+      check(!view.parentElement.querySelector('.draft-pane'), 'right chat must not open left pane');
+      view.querySelector('#agy-draft-toggle').click();
+      await wait(() => view.parentElement.querySelector('.draft-row .body')?.textContent === 'other', 'left chat drafts');
+      route = 'other';
+      mount();
+      check(!rightHost.querySelector('#agy-draft-toggle') && view.parentElement.querySelector('.draft-row'), 'close just one pane');
+      view.parentElement.querySelector('[data-tab=types]').click();
+      check(view.parentElement.querySelector('.draft-pane').hidden, 'return to assets');
+    } finally {
+      split.dispose();
+      rightHost.remove();
+    }
     find('output').textContent = 'PASS';
   } catch (error) {
     find('output').textContent = error.stack;

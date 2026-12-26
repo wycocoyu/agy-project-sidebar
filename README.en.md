@@ -227,6 +227,15 @@ Click **Assets** in the conversation title bar to toggle the right panel. Open t
 
 The panel follows conversation updates while open. Refresh to pick up external file changes. The original gallery can still show loaded images if history is unavailable.
 
+### Draft clipboard
+
+Open the clipboard button next to the composer or choose **Assets → Clips**. The badge counts saved drafts in this chat. **Save input text** copies the current text and leaves the original intact.
+
+- Type, paste a screenshot or choose a file, then click **Save** or press Cmd/Ctrl + Enter. Edit or delete cards and drag their bottom-left handles to reorder them.
+- **Insert** and **Insert all** append to the composer and keep the saved drafts. You decide when to send.
+- Drafts default to the current conversation. **Shared locally** makes them available to other conversations on this device. Only explicit saves are stored. The plugin does not collect clipboard history.
+- Drafts are stored as local plaintext under `panel/drafts/` in the plugin data directory. PNG, JPEG, GIF and WebP images are stored as copies, with limits of 8 MB per image and 16 MB per stored list. Other files are inserted as local file URLs. Select a file again after moving it.
+
 ## Compatibility
 
 | Item | Value |

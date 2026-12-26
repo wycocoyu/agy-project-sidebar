@@ -5,6 +5,7 @@ const image = '../docs/assets/architecture-zh.png';
 const routes = new Map([
   ['/tests/session-gallery.html', ['text/html', 'session-gallery.html']],
   ['/tests/session-assets.html', ['text/html', 'session-assets.html']],
+  ['/compat/draft-clipboard.mjs', ['text/javascript', '../compat/draft-clipboard.mjs']],
   ['/compat/session-gallery.mjs', ['text/javascript', '../compat/session-gallery.mjs']],
   ['/compat/session-assets.mjs', ['text/javascript', '../compat/session-assets.mjs']],
   ['/compat/asset-index.mjs', ['text/javascript', '../compat/asset-index.mjs']],
