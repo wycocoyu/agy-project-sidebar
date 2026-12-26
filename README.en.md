@@ -208,6 +208,17 @@ plugin does not rebuild an Inbox. It adds these actions to the native list:
 
 - Reminders stay on this device. Due conversations return to Inbox, subject to pinned and active topic grouping. Approval requests cancel deferral. A read reminder does not add an unread dot.
 
+## Conversation assets
+
+Click **Assets** in the conversation title bar to toggle the right panel. Open the gallery under **Images** to filter by uploader.
+
+- **Type** groups inputs, HTML, Brain documents, and images. Expand a group or search across inputs and filenames to find older items.
+- **Turns** connects prompts with their attachments and results. **Recent** orders items by message step. Click an input or use **Go to message** in a preview to revisit its source.
+- The local conversation’s Brain folder supplies top-level HTML, Markdown, and plain text files, plus nested files explicitly linked in replies. Each file appears once, linked to the latest matching response or file edit. Files without a known message appear under **Unlinked**.
+- HTML previews are sandboxed and static. Scripts and remote resources stay disabled. Return to the original message for interactive embeds. Click images to zoom or browse. **Add to chat** appends a file link to the draft without sending it.
+
+The panel follows conversation updates while open. Refresh to pick up external file changes. The original gallery can still show loaded images if history is unavailable.
+
 ## Compatibility
 
 | Item | Value |

@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createSessionGallery } from './session-gallery.mjs';
+import { createSessionAssets } from './session-assets.mjs';
+import { indexSessionAssets } from './asset-index.mjs';
 import { platformPaths } from './platform.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
@@ -270,7 +272,8 @@ function extractExport(source) {
 }
 
 export function makeRendererSource(i18nSource, widgetSource, owner = null, generation = 0) {
-  const version = createHash('sha256').update(i18nSource + widgetSource + createSessionGallery.toString() + rendererBridge.toString() + JSON.stringify(owner)).digest('hex');
+  const galleryFactory = `env => (${createSessionGallery})(env, ${createSessionAssets}, ${indexSessionAssets})`;
+  const version = createHash('sha256').update(i18nSource + widgetSource + galleryFactory + rendererBridge.toString() + JSON.stringify(owner)).digest('hex');
   const upgrade = `if(window.__agyProjectSidebarVersion!==${JSON.stringify(version)}){window.__agyProjectSidebarDispose?.();window.__agyProjectSidebarBridge?.dispose();delete window.__agyProjectSidebarHost;window.__agyProjectSidebarVersion=${JSON.stringify(version)};}`;
   const binding = owner ? `${BINDING}_${owner.replace(/[^a-zA-Z0-9_]/g, '')}` : BINDING;
   const rank = JSON.stringify([generation, owner || '']);
@@ -280,7 +283,7 @@ export function makeRendererSource(i18nSource, widgetSource, owner = null, gener
     `window.__agyProjectSidebarRank=${rank};` +
     `(${rendererBridge.toString()})(${JSON.stringify(binding)});` +
     `window.__agyProjectSidebarI18nFactory=(${extractExport(i18nSource)});` +
-    `(${extractExport(widgetSource)})(undefined, ${createSessionGallery});`;
+    `(${extractExport(widgetSource)})(undefined, ${galleryFactory});`;
   if (!owner) return code;
   return `if(!window.__agyProjectSidebarRank||window.__agyProjectSidebarRank[0]<${generation}||(window.__agyProjectSidebarRank[0]===${generation}&&window.__agyProjectSidebarRank[1]<=${JSON.stringify(owner)})){${code}}`;
 }
