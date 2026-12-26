@@ -799,7 +799,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
       removeAttribute(k) { delete this.attrs[k]; },
       appendChild(c) { this.children.push(c); return c; },
       insertBefore(c) { this.children.unshift(c); return c; },
-      addEventListener() {},
+      addEventListener(name, fn) { this[name] = fn; },
       removeEventListener() {},
       querySelector() { return null; },
       querySelectorAll() { return []; },
@@ -833,12 +833,16 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
       __reactFiber$test: listFiber,
     };
     const topbarHostEl = makeFakeNode('div');
+    const attentionHost = makeFakeNode('div');
+    listDomEl.getBoundingClientRect = () => ({ width: 360 });
+    listDomEl.scrollHeight = listDomEl.clientHeight = 400;
+    listDomEl.closest = sel => sel === '.bg-sidebar' ? { firstElementChild: attentionHost, querySelectorAll: () => [] } : null;
     const fakeDoc = {
       head: makeFakeNode('head'),
       body: { ...makeFakeNode('body'), children: fakeBodyChildren },
       createElement: tag => makeFakeNode(tag),
       createElementNS: (_ns, tag) => makeFakeNode(tag),
-      getElementById: () => null,
+      getElementById: id => attentionHost.children.find(c => c.id === id),
       querySelector: sel => {
         if (sel === '[data-testid="conversation-list-sidebar"]') return listDomEl;
         if (sel === '.agy-layout-vars') return topbarHostEl;
@@ -851,6 +855,8 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     };
     const fakeWin = {
       location: { pathname: '/c/r-1' },
+      getComputedStyle: () => ({ overflowY: 'auto' }),
+      __agyProjectSidebarI18nFactory: require('../compat/i18n.cjs'),
       innerWidth: 1200,
       innerHeight: 800,
       addEventListener() {},
@@ -868,8 +874,9 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     fakeWin.top = fakeWin;
     globalThis.window = fakeWin;
     globalThis.document = fakeDoc;
-    globalThis.MutationObserver = class { observe() {} disconnect() {} };
-    globalThis.requestAnimationFrame = () => 1;
+    let sync;
+    globalThis.MutationObserver = class { constructor(fn) { sync = fn; } observe() {} disconnect() {} };
+    globalThis.requestAnimationFrame = fn => { fn(); return 1; };
     globalThis.setInterval = () => 1;
     globalThis.clearInterval = () => {};
 
@@ -895,6 +902,50 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(labelSpan.textContent, '定位');
 
     // 1) Additive mode active: Status + Requirement renders custom headers with Mark-all-as-read button & preserves native row metadata
+    const folded = listFiber.type(listFiber.memoizedProps).props;
+    const history = folded.items.find(x => x.id === 'header-status-idle');
+    assert.equal(history.label, '历史会话');
+    assert.equal(history.isCollapsed, true);
+    assert.equal(history.count, 4);
+    sync();
+    const attention = attentionHost.children.find(c => c.id === 'agy-sidebar-attention');
+    assert.equal(attention.textContent, '3 条未读');
+    convs[0].statusGroup = 'blocked';
+    convs[1].statusGroup = 'in_progress';
+    const busy = listFiber.type(listFiber.memoizedProps).props;
+    sync();
+    assert.equal(attention.textContent, '1 条等你');
+    const opened = [];
+    const wrap = { ...makeFakeNode('div'), scrollIntoView() {} };
+    const oldQuery = listDomEl.querySelectorAll;
+    listDomEl.querySelectorAll = sel => sel.includes('conversation-row-sidebar') ? ['u-3', 'u-1'].map(id => ({
+      getAttribute: () => id,
+      querySelector: () => ({ closest: () => wrap, click: () => opened.push(id) }),
+    })) : [];
+    attention.click();
+    await new Promise(resolve => setImmediate(resolve));
+    listDomEl.querySelectorAll = oldQuery;
+    assert.deepEqual(opened, ['u-1']);
+    assert.equal(attention.textContent, '1 条等你');
+    assert.equal(busy.items.find(x => x.id === 'header-status-blocked').label, '待处理');
+    assert.equal(busy.items.find(x => x.id === 'header-status-in-progress').label, '处理中');
+    convs[0].statusGroup = convs[1].statusGroup = 'idle';
+    listFiber.type(listFiber.memoizedProps);
+    sync();
+    assert.equal(attention.textContent, '3 条未读');
+    assert.equal(folded.items.some(x => x.cascadeId === 'u-3'), false);
+    const plan = widgetMount({ __unitTestOnly: true }).resolveRevealPlan(convs, ['status', 'topic'], 'u-3', {
+      collapseHistory: true, explicitTopicsOnly: true,
+    });
+    assert.equal(plan.found, true);
+    assert.deepEqual(plan.toggleOps, [{ toggleKey: 'exp:status:idle', action: 'add' }]);
+    const filtered = listFiber.type({
+      ...listFiber.memoizedProps,
+      items: listFiber.memoizedProps.items.map(x => x.id === 'main-section-header'
+        ? { ...x, headerActions: { props: { filterBy: 'unread' } } } : x),
+    });
+    assert.equal(filtered.props.items.find(x => x.id === 'header-status-idle').isCollapsed, false);
+    folded.customHeaderRenderer(history).props.children[0].props.onClick({ stopPropagation() {} });
     const customOut = listFiber.type(listFiber.memoizedProps);
     assert.equal(customOut.props.items[0].id, 'section-pinned');
     assert.equal(customOut.props.items[1].id, 'pin-1');

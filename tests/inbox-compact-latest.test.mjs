@@ -798,17 +798,18 @@ const tailOpts = extra => ({
 
 const GOLD = obj => project([obj])[0];
 
-const STANDALONE_HEADER = (count, running, unread, unreadIds) => GOLD({
+const STANDALONE_HEADER = (count, running, unread, unreadIds, blocked = 0) => GOLD({
   type: 'header',
   id: 'header-agy:req:INBOX',
   label: ZH.standalone,
   count,
-  isCollapsed: running === 0,
+  isCollapsed: running + blocked === 0,
   _agyKind: 'top-header',
   _agyIconName: 'folder',
   _agyDepth: 0,
-  _agyToggleKey: running === 0 ? 'exp:req:INBOX' : 'col:req:INBOX',
+  _agyToggleKey: running + blocked === 0 ? 'exp:req:INBOX' : 'col:req:INBOX',
   _agyRunning: running,
+  ...(blocked ? { _agyBlocked: blocked } : {}),
   _agyUnread: unread,
   _agyUnreadIds: unreadIds,
 });
@@ -850,7 +851,7 @@ test('a blocked standalone row counts as live for the default too', () => {
     tailOpts(),
   );
   assert.deepEqual(project(items), [
-    STANDALONE_HEADER(2, 1, 0, []),
+    STANDALONE_HEADER(2, 0, 0, [], 1),
     tailRow('b1', 'only'),
     foldRow(1, false),
   ]);

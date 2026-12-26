@@ -926,6 +926,22 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return Number(conv?.updatedAtMs || 0);
   }
 
+  function sidebarAttention(convs, metaById) {
+    const waiting = [];
+    const unread = [];
+    for (const c of convs) {
+      const status = getStatusGroup(c);
+      if (status === 'blocked') waiting.push(c);
+      if (status !== 'idle' || !(c.isUnread || c.markedAsUnread)) continue;
+      const meta = metaById.get(c.id);
+      if (meta?.bucket !== 'idle' && !meta?.isSettled) unread.push(c);
+    }
+    const targets = waiting.length ? waiting : unread;
+    if (!targets.length) return null;
+    targets.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    return { kind: waiting.length ? 'waiting' : 'unread', ids: targets.map(c => c.id) };
+  }
+
   function collectUnreadIds(convs) {
     const ids = [];
     for (const c of convs || []) {
@@ -1064,7 +1080,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       _agyKind: 'req-header',
       _agyDepth: depth,
       _agyToggleKey: toggleKey,
-      _agyRunning: cluster.runningCount + cluster.blockedCount,
+      _agyRunning: cluster.runningCount,
       _agyBlocked: cluster.blockedCount,
       _agyHeldDone: cluster.heldDoneCount || 0,
       _agyTopicKey: cluster.reqKey,
@@ -1118,6 +1134,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return false;
   }
 
+  function resolveSectionCollapse(items, path, opts) {
+    const folded = opts.collapseHistory && path === 'status:idle';
+    const toggleKey = `${folded ? 'exp' : 'col'}:${path}`;
+    return { toggleKey, isCollapsed: resolveHeaderCollapse(items, toggleKey, folded, opts) };
+  }
+
   function resolveTopicCollapse(cluster, toggleKey, defaultCollapsed, opts) {
     const { reqKey, items } = cluster;
     if (isPendingTopicKey(reqKey) || opts.renamingToggleKey === toggleKey) return false;
@@ -1155,22 +1177,25 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   function makeStandaloneHeader(standaloneRows, prefixPath, depth, opts) {
     const inboxPathKey = prefixPath ? `${prefixPath}/req:INBOX` : 'req:INBOX';
     let runningCount = 0;
+    let blockedCount = 0;
     let unreadCount = 0;
     const unreadIds = [];
     for (const c of standaloneRows) {
       if (c.isUnread || c.markedAsUnread) unreadIds.push(c.id);
-      if (isActiveConv(c)) runningCount += 1;
+      if (getStatusGroup(c) === 'blocked') blockedCount += 1;
+      else if (getStatusGroup(c) === 'in_progress') runningCount += 1;
       else if (c.isUnread) unreadCount += 1;
     }
     // A running conversation may never hide behind a collapsed header, so the default flips with the
     // live count; an all-idle tail keeps the historical 独立会话 collapsed-by-default contract.
-    const defaultCollapsed = runningCount === 0;
+    const activeCount = runningCount + blockedCount;
+    const defaultCollapsed = activeCount === 0;
     const inboxToggleKey = `${defaultCollapsed ? 'exp' : 'col'}:${inboxPathKey}`;
     const isCollapsed = resolveHeaderCollapse(standaloneRows, inboxToggleKey, defaultCollapsed, opts);
     return {
       inboxPathKey,
       isCollapsed,
-      runningCount,
+      activeCount,
       header: {
         type: 'header',
         id: `header-agy:${inboxPathKey}`,
@@ -1182,6 +1207,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         _agyDepth: depth,
         _agyToggleKey: inboxToggleKey,
         _agyRunning: runningCount,
+        ...(blockedCount && { _agyBlocked: blockedCount }),
         _agyUnread: unreadCount,
         _agyUnreadIds: unreadIds,
       },
@@ -1310,7 +1336,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       _agyKind: 'req-header',
       _agyDepth: depth,
       _agyToggleKey: toggleKey,
-      _agyRunning: cluster.runningCount + cluster.blockedCount,
+      _agyRunning: cluster.runningCount,
       _agyBlocked: cluster.blockedCount,
       _agyHeldDone: cluster.heldDoneCount || 0,
       _agyTopicKey: cluster.reqKey,
@@ -1875,9 +1901,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       if (!bucket.entries.length) continue;
 
       const statusPathKey = prefixPath ? `${prefixPath}/status:${bKey}` : `status:${bKey}`;
-      const statusToggleKey = `col:${statusPathKey}`;
       const bucketConvs = bucket.entries.flatMap(e => (e.kind === 'single' ? [e.conv] : e.items));
-      const isStatusCollapsed = resolveHeaderCollapse(bucketConvs, statusToggleKey, false, opts);
+      const { toggleKey: statusToggleKey, isCollapsed: isStatusCollapsed } = resolveSectionCollapse(bucketConvs, statusPathKey, opts);
       const unreadIds = collectUnreadIds(bucketConvs);
 
       out.push({
@@ -1978,7 +2003,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     }
 
     if (standaloneRows.length > 0) {
-      const { inboxPathKey, isCollapsed: isInboxCollapsed, runningCount, header } = makeStandaloneHeader(
+      const { inboxPathKey, isCollapsed: isInboxCollapsed, activeCount, header } = makeStandaloneHeader(
         standaloneRows,
         prefixPath,
         depth,
@@ -1991,7 +2016,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
           if (Boolean(a.isUnread) !== Boolean(b.isUnread)) return a.isUnread ? -1 : 1;
           return getSortTimestampMs(b, sortBy) - getSortTimestampMs(a, sortBy);
         });
-        if (!opts.isHistory && runningCount > 0) {
+        if (!opts.isHistory && activeCount > 0) {
           appendClusterRows(out, sortedStandalone, inboxPathKey, depth, opts, true);
         } else {
           const visStandalone = sliceWithReveal(sortedStandalone, 40, inboxPathKey, opts?._revealMatchFn, opts);
@@ -2237,8 +2262,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         inboxSpliced = true;
       }
       const pathKey = prefixPath ? `${prefixPath}/${b.key}` : b.key;
-      const toggleKey = `col:${pathKey}`;
-      const isCollapsed = resolveHeaderCollapse(b.items, toggleKey, false, opts);
+      const { toggleKey, isCollapsed } = resolveSectionCollapse(b.items, pathKey, opts);
       const unreadIds = collectUnreadIds(b.items);
       out.push({
         type: 'header',
@@ -2307,6 +2331,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       isCollapsed,
       _agyKind: 'top-header',
       _agyIconName: 'push_pin',
+      _agyBlocked: pinnedClusters.reduce((n, cluster) => n + cluster.blockedCount, 0),
+      _agyRunning: pinnedClusters.reduce((n, cluster) => n + cluster.runningCount, 0),
       _agyDepth: 0,
       _agyToggleKey: toggleKey,
       _agyUnread: unreadIds.length,
@@ -2391,6 +2417,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       isHistory,
       sortBy,
       t,
+      collapseHistory: opts.collapseHistory === true && !isHistory,
       groupInboxByTopic: dimList.includes('topic'),
       topicLeaders: stickyTopics && dimList.some(dim => dim !== 'topic' && dim !== 'status')
         ? new Map(stickyClusters.map(group => [group.reqKey, group.items[0]]))
@@ -2840,6 +2867,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     lastMainHdr: null,
     lastPrefixItems: [],
     lastLiveConvs: [],
+    attention: null,
+    sidebarLayout: {},
     lastRenderedItems: [],
     lastNativeItems: [],
   };
@@ -2958,6 +2987,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const MENU_COMPACT_SINGLE_LINE_ID = 'agy-menu-compact-single-line';
   const INBOX_TOAST_ID = 'agy-inbox-toast';
   const REVEAL_BTN_ID = 'agy-reveal-sidebar-btn';
+  const ATTENTION_BTN_ID = 'agy-sidebar-attention';
   const VIEW_TOGGLE_BTN_ID = 'agy-view-toggle-btn';
   const REVEAL_FLASH_CLASS = 'agy-reveal-flash';
 
@@ -2994,6 +3024,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       ctxTopicInlinePlaceholder: raw.ctxTopicInlinePlaceholder || 'New topic name',
       ctxTopicExists: raw.ctxTopicExists || 'Existing topic, assigning to it',
       ctxBridgeUnavailable: raw.ctxBridgeUnavailable || 'Topic write unavailable',
+      attentionWaiting: raw.attentionWaiting || '{n} waiting',
+      attentionUnread: raw.attentionUnread || '{n} unread',
+      unread: raw.unread || 'Unread',
+      topicRunning: raw.topicRunning || '{n} running',
+      topicBlocked: raw.topicBlocked || '{n} blocked',
+      conversations: raw.conversations || 'Conversations',
       statusBlocked: raw.statusBlocked || 'Blocked',
       statusInProgress: raw.statusInProgress || 'In Progress',
       statusIdle: raw.statusIdle || 'Idle',
@@ -3003,7 +3039,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       actionUnfollowUp: raw.actionUnfollowUp || '取消待续',
       actionKeepInbox: raw.actionKeepInbox || '加入收件箱',
       undo: raw.undo || '撤销',
-      toastSettled: raw.toastSettled || '已移至 Idle',
+      toastSettled: raw.toastSettled || '已移至历史会话',
       toastFollowUp: raw.toastFollowUp || '已锁定在收件箱',
       menuInboxTriage: raw.menuInboxTriage || '收件箱工作流',
       menuAutoRetire: raw.menuAutoRetire || '自动退场时限',
@@ -3025,7 +3061,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       switchToInbox: raw.switchToInbox || '切换到收件箱视图（平铺处理待办）',
       revealTooltip: raw.revealTooltip || '在左侧边栏定位当前会话',
       revealLocated: raw.revealLocated || '已定位：',
-      revealPinned: raw.revealPinned || '当前会话位于顶部 Pinned 置顶区',
+      revealPinned: raw.revealPinned || '当前会话位于顶部置顶区',
       revealNotFound: raw.revealNotFound || '当前列表未找到该会话（可能已归档）',
       revealNoChat: raw.revealNoChat || '请先打开一个会话',
       markGroupRead: raw.markGroupRead || '本组全部标为已读',
@@ -3039,7 +3075,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       expandInboxReadTopics: raw.expandInboxReadTopics || '+{n} 个已读话题',
       collapseInboxReadTopics: raw.collapseInboxReadTopics || '收起其余话题',
       settleAllInbox: raw.settleAllInbox || '一键全部完成（清空收件箱，保留📌待续）',
-      toastSettledAll: raw.toastSettledAll || '已清空收件箱 {n} 条会话至 Idle',
+      toastSettledAll: raw.toastSettledAll || '已将收件箱中 {n} 条会话移至历史会话',
     };
   };
 
@@ -3364,29 +3400,55 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 .agy-native-req-btn:not(.is-collapsed) .agy-req-chev {
   transform: rotate(90deg);
 }
-@keyframes agyStateDotPulse {
-  0%, 100% { opacity: 0.28; transform: scale(0.84); }
-  50% { opacity: 1; transform: scale(1); }
+#agy-sidebar-attention {
+  -webkit-app-region: no-drag;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  height: 24px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--muted-foreground, #71717a);
+  cursor: pointer;
 }
-.agy-native-spinner {
-  display: grid;
-  grid-template-columns: repeat(2, 3.5px);
-  gap: 2px;
-  width: 11px;
-  height: 11px;
-  place-content: center;
-  flex-shrink: 0;
+#agy-sidebar-attention::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-top: 1.5px solid;
+  border-right: 1.5px solid;
+  transform: rotate(45deg);
 }
-.agy-native-spinner > span {
-  width: 3.5px;
-  height: 3.5px;
-  border-radius: 9999px;
-  background: currentColor;
-  animation: agyStateDotPulse 1.4s ease-in-out infinite;
+#agy-sidebar-attention[data-kind="unread"]::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background: #3b82f6;
+  border-radius: 50%;
 }
-.agy-native-spinner > span:nth-child(2) { animation-delay: 0.2s; }
-.agy-native-spinner > span:nth-child(3) { animation-delay: 0.4s; }
-.agy-native-spinner > span:nth-child(4) { animation-delay: 0.6s; }
+#agy-sidebar-attention[data-kind="waiting"] {
+  background: light-dark(#f8e9cf, #493723);
+}
+#agy-sidebar-attention:hover {
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+.agy-row-status[data-agy-state-label]::after {
+  content: attr(data-agy-state-label);
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--muted-foreground, #71717a);
+}
+#agy-sidebar-attention[data-kind="waiting"],
+.agy-waiting,
+.agy-row-status[data-agy-waiting]::after {
+  color: light-dark(#995006, #f9bf70);
+}
 .agy-native-unread {
   width: 8px;
   height: 8px;
@@ -4855,6 +4917,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const showTopicPills = !dims.includes('topic') && !state.prefs.showArchived;
     const listEl = document.querySelector('[data-testid="conversation-list-sidebar"]');
     const i18n = getI18n(state.prefs.language);
+    syncAttentionButton(listEl, i18n);
     syncTopicHeldBadges(listEl, i18n);
     syncTopicPinnedRowBadges(listEl, i18n);
     if (!listEl) return;
@@ -4870,6 +4933,18 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       const id = row.getAttribute('data-cascade-id');
       const meta = enabled ? state.inboxMetaById.get(id) : null;
       syncRowCaption(row, compact, meta?.preview, i18n);
+      const status = row.querySelector('.agy-row-status');
+      if (status) {
+        const conv = grouped && state.convById.get(id);
+        if (conv && !conv.isArchived && isActiveConv(conv)) {
+          const waiting = getStatusGroup(conv) === 'blocked';
+          status.setAttribute('data-agy-state-label', waiting ? t.statusBlocked : t.statusInProgress);
+          status.toggleAttribute('data-agy-waiting', waiting);
+        } else {
+          status.removeAttribute('data-agy-state-label');
+          status.removeAttribute('data-agy-waiting');
+        }
+      }
       if (!enabled && !showTopicPills) continue;
       const scopedConv = showTopicPills ? state.scopedById.get(id) : null;
       const topicLabel = (scopedConv && scopedConv.reqKind !== 'inbox' && scopedConv.reqLabel) ? scopedConv.reqLabel : '';
@@ -4985,7 +5060,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       }
     }
     for (const wrap of collectGroupByTriggerWraps(document)) {
-      const valText = wrap.querySelector('span.ml-auto')?.textContent?.trim()?.toLowerCase();
+      const value = wrap.querySelector('span.ml-auto');
+      const valText = (translatedNodes.get(value?.firstChild)?.original || value?.textContent)?.trim().toLowerCase();
       if (valText && NATIVE_TEXT_TO_DIM[valText]) {
         state.detectedNativeDim = NATIVE_TEXT_TO_DIM[valText];
         return;
@@ -5044,7 +5120,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       if (archivedRow.nextSibling) menuBox.insertBefore(toggleItem, archivedRow.nextSibling);
       else menuBox.appendChild(toggleItem);
     }
-    toggleItem.firstChild.textContent = t.menuInboxTriage;
+    if (toggleItem.firstChild.textContent !== t.menuInboxTriage) toggleItem.firstChild.textContent = t.menuInboxTriage;
     toggleItem.setAttribute('aria-checked', inboxEnabled ? 'true' : 'false');
     if (inboxEnabled) toggleItem.setAttribute('data-checked', 'true');
     else toggleItem.removeAttribute('data-checked');
@@ -5064,8 +5140,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       else menuBox.appendChild(retireItem);
     }
     retireItem.style.display = inboxEnabled ? '' : 'none';
-    retireItem.firstChild.textContent = t.menuAutoRetire;
-    retireItem.lastChild.textContent = formatRetireLabel(retireHours, t);
+    if (retireItem.firstChild.textContent !== t.menuAutoRetire) retireItem.firstChild.textContent = t.menuAutoRetire;
+    const retireLabel = formatRetireLabel(retireHours, t);
+    if (retireItem.lastChild.textContent !== retireLabel) retireItem.lastChild.textContent = retireLabel;
 
     const compactSingle = state.prefs.compactSingleLine === true;
     let compactSingleItem = menuBox.querySelector(`#${MENU_COMPACT_SINGLE_LINE_ID}`);
@@ -5079,7 +5156,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       if (retireItem.nextSibling) menuBox.insertBefore(compactSingleItem, retireItem.nextSibling);
       else menuBox.appendChild(compactSingleItem);
     }
-    compactSingleItem.firstChild.textContent = t.menuCompactSingleLine;
+    if (compactSingleItem.firstChild.textContent !== t.menuCompactSingleLine) compactSingleItem.firstChild.textContent = t.menuCompactSingleLine;
     compactSingleItem.setAttribute('aria-checked', compactSingle ? 'true' : 'false');
     if (compactSingle) compactSingleItem.setAttribute('data-checked', 'true');
     else compactSingleItem.removeAttribute('data-checked');
@@ -5125,9 +5202,48 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     requestReactRefresh();
   }
 
+  const translatedNodes = new Map();
+
+  function syncSidebarLanguage(t) {
+    for (const [node, { original, translated }] of translatedNodes) {
+      const owner = node.ownerElement || node;
+      if (!t?.nativeSidebar || !owner.isConnected || node.nodeValue !== translated) {
+        if (node.nodeValue === translated) node.nodeValue = original;
+        translatedNodes.delete(node);
+      }
+    }
+    if (!t?.nativeSidebar) return;
+    const translate = node => {
+      const original = node.nodeValue;
+      const dim = NATIVE_TEXT_TO_DIM[original.toLowerCase()];
+      const translated = dim ? t.labels[dim] : t.nativeSidebar[original];
+      if (typeof translated !== 'string' || original === translated) return;
+      translatedNodes.set(node, { original, translated });
+      node.nodeValue = translated;
+    };
+    const controls = [
+      '[data-testid="new-conversation-button"] > span.truncate',
+      '[data-testid="automations-button"] > span.truncate',
+      '[data-testid="plugins-button"] > span.truncate',
+      '[data-testid="settings-button"] > span.truncate',
+      '[data-testid="conversation-list-sidebar"] [data-testid="section-header"] h2 span.truncate',
+      '[data-testid="customize-sidebar-menu"]',
+    ];
+    for (const control of document.querySelectorAll(controls.join(','))) {
+      const walker = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) translate(walker.currentNode);
+    }
+    const sidebar = document.querySelector('[data-testid="conversation-list-sidebar"]')?.closest('.bg-sidebar');
+    if (!sidebar) return;
+    for (const control of sidebar.querySelectorAll('button[aria-label], [data-testid="status-icon-stack"] [aria-label]')) {
+      translate(control.getAttributeNode('aria-label'));
+    }
+  }
+
   function syncOfficialMenus() {
     refreshDetectedNativeDim();
     const t = getI18n(state.prefs.language);
+    syncSidebarLanguage(t);
     syncInboxDisplayMenu(t);
     const dims = getEffectiveDims();
     const customActive = shouldRenderCustomGrouping();
@@ -5374,7 +5490,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     return baseGroup;
   }
 
-  function buildLiveConversations(uMcFiber, postMainItems, excludedIds, archivedOnly, nativeSettings = {}) {
+  function buildLiveConversations(uMcFiber, nativeItems, archivedOnly, nativeSettings = {}) {
     const activeChatId = markActiveChatViewed();
     const collectorMap = new Map();
     for (const c of state.tree.conversations || []) {
@@ -5384,21 +5500,21 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const activeFilters = nativeSettings?.activeFilters || [];
     const visibleRowIds = new Set();
     const nativeStatusById = new Map();
-    for (const it of postMainItems || []) {
+    for (const it of nativeItems || []) {
       if (it?.type !== 'row') continue;
       const nativeStatus = nativeStatusGroupFromGroupId(it.groupId);
       const key = it.cascadeId || it.id;
       if (nativeStatus && key) nativeStatusById.set(key, nativeStatus);
     }
-    let postMainHasCollapseOrShowMore = false;
-    for (const it of postMainItems || []) {
+    let hasCollapseOrShowMore = false;
+    for (const it of nativeItems || []) {
       if (it?.type === 'row' && (it.cascadeId || it.id)) {
         visibleRowIds.add(it.cascadeId || it.id);
       } else if (it?.type === 'show-more' || (it?.type === 'header' && it.isCollapsed)) {
-        postMainHasCollapseOrShowMore = true;
+        hasCollapseOrShowMore = true;
       }
     }
-    const useExactVisibleFilter = activeFilters.length > 0 && !postMainHasCollapseOrShowMore;
+    const useExactVisibleFilter = activeFilters.length > 0 && !hasCollapseOrShowMore;
     const nowMs = Date.now();
 
     const {
@@ -5411,7 +5527,6 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     if (!summaries || !summaries.length) {
       const fallbackList = [];
       for (const c of collectorMap.values()) {
-        if (excludedIds.has(c.id)) continue;
         if (archivedOnly ? !c.isArchived : c.isArchived) continue;
         if (useExactVisibleFilter && !visibleRowIds.has(c.id)) continue;
         if (!useExactVisibleFilter && activeFilters.length > 0 && !matchesNativeFilter(c, null, activeFilters, visibleRowIds, nowMs)) {
@@ -5436,7 +5551,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       if (!id || !sum || seen.has(id)) continue;
       seen.add(id);
 
-      if (excludedIds.has(id) || sum.killed) continue;
+      if (sum.killed) continue;
       const meta = sum.trajectoryMetadata || {};
       const isHiddenTrajectory = Boolean(
         meta.parentConversationId
@@ -5520,8 +5635,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     }
 
     if (collectorMap.size > 0) {
-      for (const rawItem of postMainItems || []) {
-        if (rawItem.type !== 'row' || !rawItem.cascadeId || seen.has(rawItem.cascadeId) || excludedIds.has(rawItem.cascadeId)) continue;
+      for (const rawItem of nativeItems || []) {
+        if (rawItem.type !== 'row' || !rawItem.cascadeId || seen.has(rawItem.cascadeId)) continue;
         const base = collectorMap.get(rawItem.cascadeId);
         if (base) {
           seen.add(rawItem.cascadeId);
@@ -5696,7 +5811,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       ? h(
           'span',
           { className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums' },
-          h('span', { className: 'agy-native-unread', title: 'Unread' }),
+          h('span', { className: 'agy-native-unread', title: getI18n(state.prefs.language).unread }),
           h('span', null, String(item.count ?? '')),
         )
       : h(
@@ -5731,19 +5846,26 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     );
   }
 
+  function collapsedActivity(item, t) {
+    if (!item.isCollapsed) return null;
+    if (item._agyBlocked) return h('span', { className: 'agy-waiting' }, t.topicBlocked.replace('{n}', item._agyBlocked));
+    if (item._agyRunning) return h('span', null, t.topicRunning.replace('{n}', item._agyRunning));
+    return null;
+  }
+
   function makeTopicStats(item, t, heldNote) {
     const key = item._agyTopicKey;
     if (!key || isPendingTopicKey(key)) return null;
     const total = (t.topicCount || '{n}').replace('{n}', item._agyTotal);
     const unread = item._agyUnreadIds.length;
-    const running = item._agyRunning - item._agyBlocked;
+    const running = item._agyRunning;
     const details = [
       total,
       running && (t.topicRunning || '{n} running').replace('{n}', running),
       item._agyBlocked && (t.topicBlocked || '{n} blocked').replace('{n}', item._agyBlocked),
       unread && (t.topicUnread || '{n} unread').replace('{n}', unread),
       heldNote,
-      !item._agyRunning && !unread && t.topicGroupIdle,
+      !running && !item._agyBlocked && !unread && t.topicGroupIdle,
       formatRelativeTime(item._agyLatestMs),
       t.topicMenuMore || 'Topic actions',
     ].filter(Boolean).join(' · ');
@@ -5760,12 +5882,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         toggleTopicHeaderMenu(ev.currentTarget, item);
       },
     },
-    unread > 0 ? h('span', { className: 'agy-native-unread' }) : null,
-    unread > 0 ? String(unread) : null,
-    item._agyRunning > 0 ? h('span', { className: 'agy-native-spinner' },
-      h('span', null), h('span', null), h('span', null), h('span', null)) : null,
-    item._agyRunning > 0 ? String(item._agyRunning) : null,
-    item._agyRunning || unread ? '/' : null,
+    item.isCollapsed && unread > 0 ? h('span', { className: 'agy-native-unread', title: t.unread }) : null,
+    collapsedActivity(item, t),
     h('span', null, total));
   }
 
@@ -5919,28 +6037,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
     const padLeft = 4 + Math.min(item._agyDepth || 0, 4) * 14;
     const iconPath = ICON_PATHS[item._agyIconName] || ICON_PATHS.folder;
-    const topRightEl = (item._agyRunning || 0) > 0
-      ? h(
-          'span',
-          { className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums' },
-          h(
-            'span',
-            { className: 'agy-native-spinner', title: 'Working' },
-            h('span', null),
-            h('span', null),
-            h('span', null),
-            h('span', null),
-          ),
-          h('span', null, `${item._agyRunning}/${item.count ?? ''}`),
-        )
-      : ((item._agyUnread || 0) > 0
-          ? h(
-              'span',
-              { className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums' },
-              h('span', { className: 'agy-native-unread', title: 'Unread' }),
-              h('span', null, String(item.count ?? '')),
-            )
-          : h('span', { className: 'agy-header-right-meta ml-2 shrink-0 text-xs opacity-60 tabular-nums' }, String(item.count ?? '')));
+    const topRightEl = h(
+      'span',
+      { className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums' },
+      item._agyUnread > 0 ? h('span', { className: 'agy-native-unread', title: t.unread }) : null,
+      collapsedActivity(item, t),
+      h('span', { className: 'opacity-70' }, String(item.count ?? '')),
+    );
     return h(
       'div',
       { className: 'relative w-full group/header agy-group-header' },
@@ -5992,6 +6095,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     if (!origUMcFn) return null;
 
     if (!shouldRenderCustomGrouping() || !Array.isArray(rawProps?.items)) {
+      state.attention = null;
       state.lastPrefixItems = [];
       state.topicHeldById = new Map();
       state.lastNativeItems = Array.isArray(rawProps?.items) ? rawProps.items : [];
@@ -6005,11 +6109,6 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       const { prefixItems, mainHdr, postMainItems } = splitPrefixAndMainItems(rawProps.items, isHistory);
       state.lastPrefixItems = prefixItems;
       state.lastMainHdr = mainHdr;
-
-      if (mainHdr?.isCollapsed) {
-        state.lastRenderedItems = prefixItems;
-        return origUMcFn({ ...rawProps, items: prefixItems });
-      }
 
       const excludedIds = new Set();
       for (const it of prefixItems) {
@@ -6025,9 +6124,10 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
       const nativeSettings = extractNativeSidebarSettings(rawProps, mainHdr);
       const archivedOnly = nativeSettings.archivedOnly || /\(Archived\)/i.test(mainHdr?.title || '') || Boolean(state.prefs.showArchived);
-      const liveConvs = buildLiveConversations(patchedFiber, postMainItems, excludedIds, archivedOnly, nativeSettings);
+      const allConvs = buildLiveConversations(patchedFiber, rawProps.items, archivedOnly, nativeSettings);
+      const liveConvs = excludedIds.size ? allConvs.filter(c => !excludedIds.has(c.id)) : allConvs;
       state.lastLiveConvs = liveConvs;
-      state.convById = new Map(liveConvs.map(c => [c.id, c]));
+      state.convById = new Map(allConvs.map(c => [c.id, c]));
 
       const t = getI18n(state.prefs.language);
       const dims = getEffectiveDims();
@@ -6036,7 +6136,11 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       const outScopedById = new Map();
       const outTopicHeldById = new Map();
       const outTopicGroups = [];
-      const useInbox = !archivedOnly && !isHistory && state.prefs.inboxEnabled !== false;
+      const sidebarLayout = {
+        sortBy: nativeSettings.sortBy,
+        collapseHistory: !archivedOnly && !isHistory && !nativeSettings.activeFilters.length,
+        useInbox: !archivedOnly && !isHistory && state.prefs.inboxEnabled !== false,
+      };
       const virtualItems = buildVirtualItemsForDims(liveConvs, dims, {
         renamingToggleKey: state.topicRenaming?.toggleKey,
         collapsedSet,
@@ -6044,14 +6148,14 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         expandedLimits: state.expandedLimits,
         activeChatId: currentChatId(),
         isHistory,
-        sortBy: nativeSettings.sortBy,
+        ...sidebarLayout,
         topicOverrides: effectiveTopicOverrides(),
         pinnedTopics: state.prefs.pinnedTopics || [],
         topicPinnedIds: state.prefs.topicPinnedIds || [],
         outTopicHeldById,
         outTopicGroups,
         explicitTopicsOnly: state.prefs.explicitTopicsOnly !== false,
-        inbox: useInbox ? getInboxPrefsFromState(state.prefs) : undefined,
+        inbox: sidebarLayout.useInbox ? getInboxPrefsFromState(state.prefs) : undefined,
         inboxCompactExpanded: state.expandedInboxCompact,
         nowMs: Date.now(),
         outMetaById,
@@ -6062,6 +6166,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         for (const it of virtualItems) {
           if (it._agyPreview) outMetaById.get(it.cascadeId).preview = it._agyPreview;
         }
+        state.sidebarLayout = sidebarLayout;
+        state.attention = archivedOnly ? null : sidebarAttention(allConvs, outMetaById);
         state.inboxMetaById = outMetaById;
         state.scopedById = outScopedById;
         state.topicHeldById = outTopicHeldById;
@@ -6073,6 +6179,11 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         }
       } else {
         state.topicHeldById = new Map();
+      }
+
+      if (mainHdr?.isCollapsed) {
+        state.lastRenderedItems = prefixItems;
+        return origUMcFn({ ...rawProps, items: prefixItems });
       }
 
       const styledItems = virtualItems.map(it => {
@@ -6150,6 +6261,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         onTogglePagination: wrappedTogglePagination,
       });
     } catch (err) {
+      state.attention = null;
       console.error('[agy-project-sidebar] uMcWrapper fallback:', err);
       return origUMcFn(rawProps);
     }
@@ -6393,7 +6505,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     return isListVisible();
   }
 
-  async function scrollToListIndexAndFlash(targetIdx, itemsList, seq) {
+  async function scrollToListIndexAndFlash(targetIdx, itemsList, seq, openId) {
     await waitNextFrame();
     await waitNextFrame();
     if (state.revealSeq !== seq) return false;
@@ -6407,10 +6519,18 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     scroller.scrollTop = Math.min(maxTop, Math.max(0, estY - scroller.clientHeight * 0.42));
 
     let targetWrap = null;
+    let targetLink = null;
     for (let attempt = 0; attempt < 18; attempt += 1) {
       await waitNextFrame();
       if (state.revealSeq !== seq) return false;
-      targetWrap = listEl.querySelector(`[data-index="${targetIdx}"]`);
+      if (openId) {
+        const row = [...listEl.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]')]
+          .find(node => node.getAttribute('data-cascade-id') === openId);
+        targetLink = row?.querySelector('a[href]');
+        targetWrap = targetLink?.closest('[data-index]');
+      } else {
+        targetWrap = listEl.querySelector(`[data-index="${targetIdx}"]`);
+      }
       if (targetWrap) break;
       const mounted = [...listEl.querySelectorAll('[data-index]')];
       if (!mounted.length) continue;
@@ -6425,6 +6545,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     }
 
     if (!targetWrap) return false;
+    if (openId && !state.attention?.ids.includes(openId)) return false;
+    targetLink?.click();
     targetWrap.scrollIntoView({ block: 'center', behavior: 'smooth' });
     clearRevealFlash();
     const flashEl = targetWrap.firstElementChild || targetWrap;
@@ -6456,10 +6578,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     requestReactRefresh();
   }
 
-  async function revealActiveConversation() {
+  function revealActiveConversation() {
+    return revealConversation(currentChatId());
+  }
+
+  async function revealConversation(targetId, open = false) {
     const seq = ++state.revealSeq;
     const t = getI18n(state.prefs.language);
-    const targetId = currentChatId();
     if (!targetId) {
       showSidebarToast(t.revealNoChat);
       return { ok: false, reason: 'no-chat' };
@@ -6475,8 +6600,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
     const pinnedIdx = state.lastPrefixItems.findIndex(it => it?.type === 'row' && (it.cascadeId === targetId || it.id === targetId));
     if (pinnedIdx >= 0) {
-      const scrolled = await scrollToListIndexAndFlash(pinnedIdx, state.lastRenderedItems, seq);
-      showSidebarToast(t.revealPinned);
+      const scrolled = await scrollToListIndexAndFlash(pinnedIdx, state.lastRenderedItems, seq, open && targetId);
+      if (!open) showSidebarToast(t.revealPinned);
       return { ok: scrolled, location: 'pinned', index: pinnedIdx };
     }
 
@@ -6491,13 +6616,14 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         collapsedSet: new Set(state.prefs.collapsedGroupKeys || []),
         expandedReadIdleGroups: state.expandedReadIdleGroups,
         expandedLimits: state.expandedLimits,
-        activeChatId: targetId,
+        ...state.sidebarLayout,
+        activeChatId: currentChatId(),
         isHistory: false,
         topicOverrides: effectiveTopicOverrides(),
         explicitTopicsOnly: state.prefs.explicitTopicsOnly !== false,
         pinnedTopics: state.prefs.pinnedTopics || [],
         topicPinnedIds: state.prefs.topicPinnedIds || [],
-        inbox: state.prefs.inboxEnabled !== false ? getInboxPrefsFromState(state.prefs) : undefined,
+        inbox: state.sidebarLayout.useInbox ? getInboxPrefsFromState(state.prefs) : undefined,
         inboxCompactExpanded: state.expandedInboxCompact,
         nowMs: Date.now(),
         t,
@@ -6516,9 +6642,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
       applyRevealOpsAndRender(plan);
       const finalIdx = state.lastPrefixItems.length + plan.virtualIndex;
-      const scrolled = await scrollToListIndexAndFlash(finalIdx, [...state.lastPrefixItems, ...plan.items], seq);
+      const scrolled = await scrollToListIndexAndFlash(finalIdx, [...state.lastPrefixItems, ...plan.items], seq, open && targetId);
       const msg = plan.trail.length ? `${t.revealLocated}${plan.trail.join(' › ')}` : `${t.revealLocated}OK`;
-      showSidebarToast(msg);
+      if (!open) showSidebarToast(msg);
       return { ok: scrolled, location: 'custom', index: finalIdx, trail: plan.trail };
     }
 
@@ -6532,7 +6658,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const nativeIdx = (state.lastNativeItems || []).findIndex(it => it?.type === 'row' && (it.cascadeId === targetId || it.id === targetId));
     if (nativeIdx >= 0) {
       const scrolled = await scrollToListIndexAndFlash(nativeIdx, state.lastNativeItems, seq);
-      showSidebarToast(`${t.revealLocated}Conversations`);
+      showSidebarToast(`${t.revealLocated}${t.conversations}`);
       return { ok: scrolled, location: 'native', index: nativeIdx };
     }
     showSidebarToast(t.revealNotFound);
@@ -6540,6 +6666,31 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   }
 
   const REVEAL_BTN_CLASS = 'agy-button inline-flex items-center justify-center font-medium transition-colors select-none outline-none cursor-pointer h-7 px-2 shrink-0 rounded-lg bg-transparent text-secondary-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary text-xs';
+
+  function syncAttentionButton(list, t) {
+    const host = list?.closest('.bg-sidebar')?.firstElementChild;
+    const attention = state.attention;
+    let button = document.getElementById(ATTENTION_BTN_ID);
+    if (!host || !attention) {
+      button?.remove();
+      return;
+    }
+    if (!button) {
+      button = el('button');
+      button.id = ATTENTION_BTN_ID;
+      button.type = 'button';
+      button.addEventListener('click', () => {
+        const ids = state.attention?.ids;
+        if (!ids) return;
+        const next = (ids.indexOf(currentChatId()) + 1) % ids.length;
+        void revealConversation(ids[next], true);
+      });
+    }
+    const label = (attention.kind === 'waiting' ? t.attentionWaiting : t.attentionUnread).replace('{n}', attention.ids.length);
+    button.setAttribute('data-kind', attention.kind);
+    if (button.textContent !== label) button.textContent = label;
+    if (button.parentElement !== host) host.appendChild(button);
+  }
 
   function syncViewToggleButton() {
     const host = document.querySelector('.agy-layout-vars');
@@ -6710,6 +6861,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     closeMoveTopicPopover();
     closeTopicHeaderMenu();
     mo.disconnect();
+    syncSidebarLanguage(null);
     for (const ev of INTERCEPT_EVENTS) {
       window.removeEventListener(ev, onWindowMenuEvent, true);
     }
@@ -6725,6 +6877,11 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     window.removeEventListener('popstate', onRouteChange);
     delete window.__agyProjectSidebarReveal;
     delete window.__agyProjectSidebarDiag;
+    document.getElementById(ATTENTION_BTN_ID)?.remove();
+    for (const status of document.querySelectorAll('[data-agy-state-label]')) {
+      status.removeAttribute('data-agy-state-label');
+      status.removeAttribute('data-agy-waiting');
+    }
     document.getElementById(REVEAL_BTN_ID)?.remove();
     document.getElementById(VIEW_TOGGLE_BTN_ID)?.remove();
     document.getElementById(MENU_OPT_ID)?.remove();

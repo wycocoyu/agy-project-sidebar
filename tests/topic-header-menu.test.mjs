@@ -871,6 +871,32 @@ test('a frameless topic header keeps no permanent fill, no inset frame and no ta
   assert.equal(countOf('ICON_PATHS[item._agyIconName]'), 1, 'top-header must keep resolving its icon dynamically');
 });
 
+test('pinned topic activity and reveal stay accurate through both collapsed levels', () => {
+  const topic = { key: 'TOPIC:one', label: 'One' };
+  const convs = ['blocked', 'in_progress', 'idle'].map((statusGroup, i) => ({
+    id: 'c' + i, title: 'Task', statusGroup, isUnread: i === 2, updatedAtMs: NOW - i * HR,
+  }));
+  const dims = ['status', 'topic'];
+  const opts = {
+    t: createI18n('zh-CN'), pinnedTopics: [topic.key], explicitTopicsOnly: true,
+    topicOverrides: Object.fromEntries(convs.map(c => [c.id, topic])),
+    collapsedKeys: ['col:pinned-topics', 'col:topic:TOPIC:one'],
+  };
+  const items = api.buildVirtualItemsForDims(convs, dims, opts);
+  assert.equal(items.length, 1);
+  assert.deepEqual([items[0]._agyBlocked, items[0]._agyRunning, items[0]._agyUnread], [1, 1, 1]);
+  const plan = api.resolveRevealPlan(convs, dims, 'c0', opts);
+  assert.equal(plan.found, true);
+  assert.deepEqual(plan.toggleOps, [
+    { toggleKey: 'col:pinned-topics', action: 'delete' },
+    { toggleKey: 'col:topic:TOPIC:one', action: 'delete' },
+    { toggleKey: 'exp:topic:TOPIC:one', action: 'add' },
+  ]);
+  const header = plan.items.find(x => x._agyTopicKey === topic.key);
+  assert.deepEqual([header._agyBlocked, header._agyRunning, header._agyTotal], [1, 1, 3]);
+  assert.equal(plan.items[plan.virtualIndex].cascadeId, 'c0');
+});
+
 test('topic statistics remain visible with shortcuts and distinguish active, blocked and unread chats', () => {
   const t = createI18n('zh-CN');
   const item = {
@@ -881,10 +907,14 @@ test('topic statistics remain visible with shortcuts and distinguish active, blo
   assert.equal(stats.children.at(-1).props.children, '20 条');
   assert.equal(stats['aria-haspopup'], 'menu');
   assert.match(stats.title, /整组空闲 · 1h/);
-  const busy = api.makeTopicStats({
-    ...item, isCollapsed: true, _agyRunning: 3, _agyBlocked: 1, _agyUnreadIds: ['a', 'b'],
-  }, t, 'held').props;
-  assert.match(busy.title, /20 条 · 2 条运行中 · 1 条待处理 · 2 条未读 · held/);
+  const mixed = { ...item, isCollapsed: true, _agyRunning: 2, _agyBlocked: 1, _agyUnreadIds: ['a', 'b'] };
+  const busy = api.makeTopicStats(mixed, t, 'held').props;
+  assert.match(busy.title, /20 条 · 2 条处理中 · 1 条待处理 · 2 条未读 · held/);
+  assert.equal(busy.children[1].props.children, '1 条待处理');
+  const working = api.makeTopicStats({ ...mixed, _agyBlocked: 0 }, t).props;
+  assert.equal(working.children[1].props.children, '2 条处理中');
+  const expanded = api.makeTopicStats({ ...mixed, isCollapsed: false }, t).props;
+  assert.deepEqual(expanded.children.filter(Boolean).map(x => x.props.children), ['20 条']);
   assert.ok(busy.children.some(node => node?.props?.className === 'agy-native-unread'));
   assert.equal(busy.children.at(-1).props.children, '20 条');
   assert.equal(api.makeTopicStats({ ...item, _agyTopicKey: api.PENDING_TOPIC_KEY }, t), null);
