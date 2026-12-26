@@ -18,11 +18,62 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }, createSe
     }
   }
 
+  let pendingJump;
+
   function findStepNavigator() {
+    let navigator;
     for (let f = fiber(viewport); f; f = f.return) {
       const p = f.memoizedProps;
-      if (p?.conversationId === session && p.navigateTo) return p.navigateTo;
+      const nav = p?.value;
+      if (nav?.jumpTo && nav.getViewport?.() === viewport) navigator = nav;
+      if (p?.conversationId !== session || !p.navigateTo) continue;
+      return item => {
+        pendingJump?.abort();
+        const index = navigator?.turns.findIndex(turn => turn.startStepIndex === item.step) ?? -1;
+        if (index < 0 || !navigator.jumpTo(index)) p.navigateTo(item.step);
+        if (item.kind === 'inputs' && p.sections) alignTurn(p.sections, item.step);
+      };
     }
+  }
+
+  function alignTurn(registry, step) {
+    const controller = new AbortController();
+    pendingJump = controller;
+    const { signal } = controller;
+    const stop = () => controller.abort();
+    for (const type of ['wheel', 'pointerdown', 'touchstart', 'keydown']) {
+      viewport.addEventListener(type, stop, { signal, passive: true });
+    }
+    const deadline = performance.now() + 5000;
+    let stableSince, highlighted;
+    function settle(now) {
+      if (signal.aborted || !active() || now > deadline) return stop();
+      for (const [key, section] of registry.sections) {
+        if (section.startStepIndex !== step || registry.pendingDetach.has(key) || !viewport.contains(section.element)) continue;
+        const node = section.element;
+        const box = node.getBoundingClientRect();
+        if (!box.height) continue;
+        const offset = box.top - viewport.getBoundingClientRect().top - 16;
+        const target = Math.max(0, Math.min(viewport.scrollTop + offset, viewport.scrollHeight - viewport.clientHeight));
+        if (Math.abs(viewport.scrollTop - target) > 1) {
+          viewport.scrollTo({ top: target, behavior: 'instant' });
+          stableSince = now;
+        }
+        if (highlighted !== node) {
+          highlighted = node;
+          stableSince = now;
+          const input = node.querySelector('[data-testid="user-input-step"]') || node;
+          if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            input.animate([{ backgroundColor: 'color-mix(in srgb, var(--link) 16%, transparent)' },
+              { backgroundColor: 'transparent' }], { duration: 1400 });
+          }
+        }
+        if (now - stableSince > 550) return stop();
+        break;
+      }
+      requestAnimationFrame(settle);
+    }
+    requestAnimationFrame(settle);
   }
 
   function readImages(api, steps) {
@@ -96,6 +147,7 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }, createSe
   });
 
   function dispose() {
+    pendingJump?.abort();
     assets.dispose();
     observer.disconnect();
     viewport?.removeEventListener('load', onLoad, true);

@@ -62,7 +62,8 @@ export function createSessionAssets({
     #agy-assets .round:before { content:''; position:absolute; left:-4px; top:5px; border-radius:50%; background:var(--link); width:7px; height:7px }
     #agy-assets .round .row { align-items:flex-start; padding-left:3px }
     #agy-assets .round .row[data-kind=inputs] .clip { white-space:pre-wrap; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:4 }
-    #agy-assets .round strong { font-weight:600 }
+    #agy-assets .round strong, #agy-assets .round .turn-title { font-weight:600 }
+    #agy-assets .round .turn-title { padding:0 3px; min-height:22px; color:var(--link) }
     #agy-assets .notice { text-align:center; padding:14px 4px; color:var(--muted-foreground); font-size:12px }
     #agy-asset-preview { position:absolute; inset:0; z-index:3; padding:16px; gap:12px; background:var(--background) }
     #agy-asset-preview.wide { z-index:5 }
@@ -73,7 +74,28 @@ export function createSessionAssets({
     #agy-asset-preview iframe { width:100%; height:100%; border:none }
     #agy-asset-preview img { max-width:100%; max-height:100%; cursor:zoom-in; object-fit:contain }
     #agy-asset-preview img.zoom { max-width:none; max-height:none; place-self:start; cursor:zoom-out }
-    #agy-asset-preview pre { place-self:start stretch; padding:18px; white-space:pre-wrap; overflow-wrap:anywhere; font-family:inherit; font-size:14px; line-height:1.8; user-select:text }
+    #agy-asset-preview .media > pre { place-self:start stretch; padding:18px; white-space:pre-wrap; overflow-wrap:anywhere; font-family:inherit; font-size:14px; line-height:1.8; user-select:text }
+    #agy-asset-preview .markdown { align-self:start; width:100%; max-width:880px; min-width:0; box-sizing:border-box;
+      padding:clamp(16px,3vw,38px); font-size:14px; line-height:1.75; user-select:text; overflow-wrap:anywhere }
+    #agy-asset-preview .markdown :is(h1,h2,h3,h4,h5,h6) { margin:1.4em 0 .55em; font-weight:650; line-height:1.35 }
+    #agy-asset-preview .markdown h1 { font-size:1.75em }
+    #agy-asset-preview .markdown h2 { font-size:1.45em; border-bottom:1px solid var(--border); padding-bottom:.4em }
+    #agy-asset-preview .markdown h3 { font-size:1.22em }
+    #agy-asset-preview .markdown > :first-child { margin-top:0 }
+    #agy-asset-preview .markdown :is(p,ul,ol,pre,blockquote,table,details,hr) { margin:0 0 1em }
+    #agy-asset-preview .markdown :is(ul,ol) { padding-left:1.55em; list-style:revert }
+    #agy-asset-preview .markdown li :is(ul,ol,p) { margin:0 }
+    #agy-asset-preview .markdown blockquote { padding-left:1em; border-left:3px solid var(--border); color:var(--muted-foreground) }
+    #agy-asset-preview .markdown code { font: .91em/1.6 ui-monospace,monospace; padding:.14em .33em; background:var(--muted); border-radius:4px }
+    #agy-asset-preview .markdown pre { padding:14px; background:var(--muted); border-radius:9px; white-space:pre; overflow-x:auto }
+    #agy-asset-preview .markdown pre code { padding:0 }
+    #agy-asset-preview .markdown table { display:block; overflow-x:auto; border-collapse:collapse; max-width:100%; font-size:13px; font-variant-numeric:tabular-nums }
+    #agy-asset-preview .markdown :is(th,td) { padding:7px 11px; border:1px solid var(--border); vertical-align:top; min-width:4em }
+    #agy-asset-preview .markdown th { background:var(--muted); font-weight:600 }
+    #agy-asset-preview .markdown :is(th,td)[align=right] { text-align:right }
+    #agy-asset-preview .markdown details { padding:10px 14px; border-radius:8px; border:1px solid var(--border) }
+    #agy-asset-preview .markdown summary { cursor:pointer; font-weight:500 }
+    #agy-asset-preview .markdown details[open] summary { margin-bottom:.8em }
     #agy-asset-preview footer { flex-wrap:wrap; font-size:12px }
     #agy-asset-preview .action { color:var(--link); border:1px solid var(--border); padding:6px 10px }
   `);
@@ -135,7 +157,7 @@ export function createSessionAssets({
   const limits = { inputs: 4, html: 2, brain: 4, images: 4 };
   let t, gallery, viewport, session, view, host, opened = false, timer;
   let model, selection, tab = 'types', ticket = 0, loading = false, warnings = [];
-  let length, fallback, older, folder, filter = 'all';
+  let length, fallback, older, folder, markdownRoot, filter = 'all';
   const folderEntries = new Map();
   const resize = new ResizeObserver(layout);
   const thumbs = new IntersectionObserver(changes => {
@@ -215,7 +237,13 @@ export function createSessionAssets({
     render();
   }
 
+  function clearDocument() {
+    markdownRoot?.unmount();
+    markdownRoot = null;
+  }
+
   function closePreview() {
+    clearDocument();
     preview.remove();
     preview.replaceChildren();
     preview.classList.remove('wide');
@@ -241,7 +269,7 @@ export function createSessionAssets({
     closePreview();
     if (rail.classList.contains('overlay')) toggle(false);
     else highlight(item);
-    navigate(item.step);
+    navigate(item);
   }
 
   function highlight(item) {
@@ -315,6 +343,26 @@ export function createSessionAssets({
     return parent;
   }
 
+  function renderDocument(target, item, source) {
+    // boundary: only enable raw Markdown extensions with the host's sanitizer present.
+    const plugins = ['react-markdown', 'remark-gfm', 'rehype-raw', 'rehype-sanitize'].map(key => window[key]?.default);
+    if (!/\.(md|markdown)$/i.test(item.name) || !plugins.every(Boolean)) {
+      target.replaceChildren(el('pre', '', source));
+      return;
+    }
+    const [Markdown, gfm, raw, sanitize] = plugins;
+    const article = el('article', 'markdown');
+    target.replaceChildren(article);
+    markdownRoot = window.ReactDOM.createRoot(article);
+    markdownRoot.render(window.React.createElement(Markdown, {
+      remarkPlugins: [gfm], rehypePlugins: [raw, sanitize],
+      allowedElements: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'br', 'hr', 'em', 'strong', 'del', 'blockquote',
+        'ul', 'ol', 'li', 'pre', 'code', 'kbd', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'details', 'summary',
+        'span', 'div', 'sup', 'sub', 'b', 'i', 's', 'ins', 'dl', 'dt', 'dd'],
+      unwrapDisallowed: true,
+    }, source));
+  }
+
   async function showFile(target, item, small = false) {
     const id = session;
     try {
@@ -324,7 +372,8 @@ export function createSessionAssets({
       if (!target.isConnected || session !== id || !active()) return;
       if (truncated || content.length > 4 * 1024 * 1024) throw new Error('Preview too large');
       const source = new TextDecoder().decode(content);
-      target.replaceChildren(item.kind === 'html' ? fileFrame(source, item, small) : el('pre', '', source));
+      if (item.kind === 'html') target.replaceChildren(fileFrame(source, item, small));
+      else renderDocument(target, item, source);
     } catch {
       if (target.isConnected && session === id) target.textContent = t.unavailable;
     }
@@ -381,6 +430,7 @@ export function createSessionAssets({
       }
       return;
     }
+    clearDocument();
     highlight(item);
     const header = el('header');
     const title = el('span', 'clip', item.name);
@@ -495,7 +545,7 @@ export function createSessionAssets({
 
   function round({ input, items }) {
     const group = el('div', 'round');
-    group.append(el('strong', '', input ? t.turn.replace('{n}', input.round) : t.unlinked));
+    group.append(input ? button(t.turn.replace('{n}', input.round), () => jump(input), 'turn-title') : el('strong', '', t.unlinked));
     if (input) group.append(row(input));
     group.append(...items.map(item => row(item)));
     return group;

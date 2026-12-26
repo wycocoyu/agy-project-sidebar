@@ -213,7 +213,8 @@ plugin does not rebuild an Inbox. It adds these actions to the native list:
 Click **Assets** in the conversation title bar to toggle the right panel. Open the gallery under **Images** to filter by uploader.
 
 - **Type** groups inputs, HTML, Brain documents, and images. Expand a group or search across inputs and filenames to find older items.
-- **Turns** connects prompts with their attachments and results. **Recent** orders items by message step. Click an input or use **Go to message** in a preview to revisit its source.
+- **Turns** connects prompts with their attachments and results. Click a turn number or input to load and highlight its message using the native navigator. **Recent** orders items by message step.
+- Brain uses the Markdown renderer bundled with AGY for headings, tables, code blocks and collapsible details. It disables external images and document scripts. Text files and hosts without the renderer show plain text.
 - The local conversation’s Brain folder supplies top-level HTML, Markdown, and plain text files, plus nested files explicitly linked in replies. Each file appears once, linked to the latest matching response or file edit. Files without a known message appear under **Unlinked**.
 - HTML previews are sandboxed and static. Scripts and remote resources stay disabled. Return to the original message for interactive embeds. Click images to zoom or browse. **Add to chat** appends a file link to the draft without sending it.
 

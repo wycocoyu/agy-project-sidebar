@@ -5,6 +5,7 @@
   :root { --card:white; --background:white; --muted:#eee; --border:#ddd; --link:#046; --foreground:#222 }
   [data-testid=overview-panel-host] { position:relative;display:flex;width:970px;height:750px }
   [data-testid=conversation-view] { flex:1 }
+  [data-testid=autoscroll-viewport] { height:400px; overflow:auto; overflow-anchor:none }
 </style>
 <button id="anchor">Menu</button>
 <div data-testid="overview-panel-host">
@@ -58,8 +59,32 @@
     readFile: async ({ uri }) => ({ content: new TextEncoder().encode(uri === file ?
       '<script>parent.bad = true<\/script><meta http-equiv="refresh" content="0;url=/"><div>result</div>' : '# Plan') }),
   };
+  const space = el('div'), message = el('div'), tail = el('div');
+  space.style.height = tail.style.height = '850px';
+  message.dataset.testid = 'user-input-step';
+  message.textContent = 'next';
+  viewport.append(space, tail);
+  const sections = new Map();
+  let nativeIndex;
+  const turns = [{ startStepIndex: 0 }, { startStepIndex: 2 }];
+  const nav = {
+    turns, getViewport: () => viewport,
+    jumpTo(index) {
+      nativeIndex = index;
+      setTimeout(() => {
+        tail.before(message);
+        sections.set(message, { element: message, startStepIndex: turns[index].startStepIndex });
+        viewport.scrollTop = 834;
+        setTimeout(() => { space.style.height = '1250px'; }, 60);
+      }, 40);
+      return true;
+    },
+  };
   viewport.__reactFiber$test = { dependencies: { firstContext: { memoizedValue: api } },
-    memoizedProps: { conversationId: 'b', navigateTo: step => { jumped = step; } } };
+    memoizedProps: { value: nav }, return: { memoizedProps: {
+      conversationId: 'b', sections: { sections, pendingDetach: new Set() },
+      navigateTo: step => { jumped = step; },
+    } } };
   try {
     sync();
     sync();
@@ -77,7 +102,14 @@
     find('[data-tab=turns]').click();
     check(all('.round').length === 2 && find('.round [data-kind=html]'), 'latest turn');
     find('.round [data-kind=inputs]').click();
-    check(jumped === 2, 'input jump');
+    check(nativeIndex === 1 && jumped === 3, 'input jump must use the native turn index, not the raw history loader');
+    await wait(() => space.offsetHeight === 1250 && Math.abs(message.getBoundingClientRect().top -
+      viewport.getBoundingClientRect().top - 16) < 2, 'target visible after late message layout');
+    check(find('.round [data-kind=inputs]').getAttribute('aria-current') === 'true', 'selected turn');
+    viewport.dispatchEvent(new WheelEvent('wheel'));
+    viewport.scrollTop = 75;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    check(Math.abs(viewport.scrollTop - 75) < 2, 'manual scrolling cancels alignment');
     find('[data-tab=recent]').click();
     check(find('.shelf .row').dataset.kind === 'html', 'recent sort');
     find('[data-kind=images]').click();
@@ -89,7 +121,7 @@
     search.dispatchEvent(new Event('input'));
     check(all('.shelf .row').length === 1, 'filter');
     find('[data-kind=brain]').click();
-    await wait(() => find('.media pre')?.textContent === '# Plan', 'Brain preview');
+    await wait(() => find('.media > pre')?.textContent === '# Plan', 'plain text fallback outside the AGY renderer');
     check(find('[data-kind=brain]').title === 'scratch/plan.md', 'nested Brain reference');
     api.readFile = () => new Promise(resolve => { finishRead = resolve; });
     find('[data-kind=brain]').click();
