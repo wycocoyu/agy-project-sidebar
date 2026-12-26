@@ -796,6 +796,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
       classList: { add() {}, remove() {} },
       setAttribute(k, v) { this.attrs[k] = String(v); },
       getAttribute(k) { return this.attrs[k] ?? null; },
+      hasAttribute(k) { return Object.hasOwn(this.attrs, k); },
       removeAttribute(k) { delete this.attrs[k]; },
       appendChild(c) { this.children.push(c); return c; },
       insertBefore(c) { this.children.unshift(c); return c; },
@@ -855,6 +856,9 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     };
     const fakeWin = {
       location: { pathname: '/c/r-1' },
+      CSS: { highlights: new Map() },
+      Highlight: Set,
+      StaticRange: class { constructor(range) { Object.assign(this, range); } },
       getComputedStyle: () => ({ overflowY: 'auto' }),
       __agyProjectSidebarI18nFactory: require('../compat/i18n.cjs'),
       innerWidth: 1200,
@@ -962,6 +966,28 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(customOut.props.items[1].id, 'pin-1');
     const customRow = customOut.props.items.find(x => x.type === 'row' && x.cascadeId === 'u-3');
     assert.equal(customRow.pullRequestOverflow, '+2');
+    assert.equal(customOut.props.subtitleContext.setting, 'off');
+    const row = makeFakeNode('div');
+    const title = makeFakeNode('span');
+    const link = makeFakeNode('a');
+    const original = '1225 | 分析 | 回执 | 二次检查';
+    title.textContent = original;
+    title.firstChild = { data: original };
+    row.setAttribute('data-cascade-id', 'u-3');
+    row.querySelector = sel => ({ 'span.truncate.text-left': title, 'a[href]': link })[sel] || null;
+    listDomEl.querySelectorAll = sel => sel.includes('conversation-row-sidebar') ? [row] : [];
+    sync();
+    assert.equal(title.getAttribute('data-agy-subject'), null);
+    assert.equal(title.textContent, original);
+    assert.equal(link.title, original);
+    const [prefix] = fakeWin.CSS.highlights.get('agy-session-prefix');
+    assert.equal(prefix.startContainer, title.firstChild);
+    assert.equal(original.slice(prefix.startOffset, prefix.endOffset), '1225 | 分析 | ');
+    title.firstChild.data = title.textContent = '手动命名的会话';
+    sync();
+    assert.equal(fakeWin.CSS.highlights.get('agy-session-prefix').size, 0);
+    assert.equal(title.textContent, '手动命名的会话');
+    listDomEl.querySelectorAll = oldQuery;
     const customHdr = customOut.props.items.find(x => x.id === 'header-status-idle');
     const hdrEl = customOut.props.customHeaderRenderer(customHdr);
     const actionsWrap = hdrEl.props.children.find(c => typeof c?.props?.className === 'string' && c.props.className.includes('agy-group-header-actions'));
@@ -984,6 +1010,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     const yieldedProps = { ...listFiber.memoizedProps, subtitleContext: { setting: 'on', groupBy: 'status' } };
     // Reset to native single-dim via dispose + remount with null groupByDimensions
     fakeWin.__agyProjectSidebarDispose?.();
+    assert.equal(fakeWin.CSS.highlights.has('agy-session-prefix'), false);
     widgetMount({ updateConversationAnnotations: ctxObj.updateConversationAnnotations });
     await new Promise(resolve => setTimeout(resolve, 10));
     const nativeOut = listFiber.type(yieldedProps);

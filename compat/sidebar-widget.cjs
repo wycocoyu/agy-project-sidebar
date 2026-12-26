@@ -2961,6 +2961,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   window.__agyProjectSidebarInstalled = true;
 
   const STYLE_ID = 'agy-project-sidebar-style';
+  const PREFIX_HIGHLIGHT = 'agy-session-prefix';
+  const sessionPrefixes = window.CSS?.highlights && new window.Highlight();
   const MANAGED_GROUP_CLASS = 'agy-req-submenu-managed';
   const TOPIC_HEADER_MENU_ID = 'agy-topic-header-menu';
   const CTX_MENU_ANCHOR_TESTIDS = ['conversation-mark-read-menu-item', 'conversation-rename-menu-item', 'conversation-archive-menu-item', 'conversation-delete-menu-item'];
@@ -3535,33 +3537,25 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   color: var(--muted-foreground, #71717a);
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
-[data-agy-subject] {
-  font-size: 0;
-  line-height: 0;
+::highlight(${PREFIX_HIGHLIGHT}) {
+  color: color-mix(in srgb, var(--foreground) 61%, var(--sidebar));
 }
-[data-agy-subject]::after,
-[data-agy-preview]::before {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-agy-subject]::after {
-  content: attr(data-agy-subject);
-  font-size: 14px;
-  line-height: 20px;
-}
-[data-agy-preview]::before {
-  content: attr(data-agy-preview);
-  font-size: 14px;
-  font-weight: 550;
-  line-height: 20px;
-}
-[data-agy-preview]::after {
+[data-agy-preview] {
   font-size: 12.5px;
   font-weight: 400;
   line-height: 18px;
   color: var(--muted-foreground);
+}
+[data-agy-preview]::before {
+  content: attr(data-agy-preview);
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 20px;
+  color: var(--secondary-foreground);
 }
 .agy-inbox-btn[data-agy-action="expand-topic"] {
   position: relative;
@@ -4867,9 +4861,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const title = row.querySelector('span.truncate.text-left');
     const link = row.querySelector('a[href]');
     const button = row.querySelector('[data-agy-action="expand-topic"]');
-    const parsed = compact && title && parseSessionTitle(title.textContent);
-    if (!parsed || !link || (!preview && !parsed.hasStandardFormat)) {
-      title?.removeAttribute('data-agy-subject');
+    const raw = compact && title?.textContent;
+    const match = raw && raw.match(SESSION_NAME_RE);
+    if (!raw || !link || (!preview && !match)) {
       title?.removeAttribute('data-agy-preview');
       if (link?.hasAttribute('data-agy-tooltip')) {
         link.removeAttribute('title');
@@ -4878,9 +4872,15 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       button?.remove();
       return;
     }
-    title.setAttribute('data-agy-subject', parsed.subject);
+    const text = title.firstChild;
+    if (sessionPrefixes && match && text?.data === raw) {
+      sessionPrefixes.add(new window.StaticRange({
+        startContainer: text, startOffset: 0,
+        endContainer: text, endOffset: raw.length - match[3].length,
+      }));
+    }
     if (!link.title || link.hasAttribute('data-agy-tooltip')) {
-      link.title = parsed.raw;
+      link.title = raw;
       link.setAttribute('data-agy-tooltip', '');
     }
     if (!preview) {
@@ -4939,6 +4939,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   }
 
   function syncRowInboxControls() {
+    sessionPrefixes?.clear();
     const grouped = shouldRenderCustomGrouping();
     const enabled = grouped && state.prefs.inboxEnabled !== false && !state.prefs.showArchived;
     const dims = getEffectiveDims();
@@ -6880,6 +6881,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   window.addEventListener('popstate', onRouteChange);
 
   const pollTimer = setInterval(() => void pollTree(false), 4000);
+  if (sessionPrefixes) window.CSS.highlights.set(PREFIX_HIGHLIGHT, sessionPrefixes);
   ensureStyle();
   markActiveChatViewed();
   ensureNativeListPatched();
@@ -6898,6 +6900,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     closeMoveTopicPopover();
     closeTopicHeaderMenu();
     mo.disconnect();
+    window.CSS?.highlights?.delete(PREFIX_HIGHLIGHT);
     syncSidebarLanguage(null);
     for (const ev of INTERCEPT_EVENTS) {
       window.removeEventListener(ev, onWindowMenuEvent, true);
