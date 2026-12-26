@@ -65,6 +65,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       showArchived: false,
       inboxEnabled: true,
       inboxEnabledAtMs: 0,
+      inboxUnreadSinceMs: 0,
       inboxAutoRetireHours: 24,
       inboxSettled: {},
       inboxFollowUp: {},
@@ -116,6 +117,35 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
     assert.equal(invalid.groupByDimensions, null);
     assert.deepEqual(invalid.collapsedGroupKeys, []);
     assert.equal(invalid.inboxAutoRetireHours, 48);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('upgrading preserves existing unread items past the read deadline without backfilling older history', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-unread-'));
+  try {
+    const file = join(dir, 'preferences.json');
+    const store = new PreferencesStore(file);
+    const now = 1_800_000_000_000;
+    const hr = 3600000;
+    await store.set({ inboxEnabledAtMs: now - 72 * hr });
+    await store.initializeInbox(now);
+    await new PreferencesStore(file).initializeInbox(now + 48 * hr);
+    const prefs = await store.get();
+    assert.equal(prefs.inboxUnreadSinceMs, now - 24 * hr);
+    const { buildVirtualItemsForDims } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+    const chats = [
+      { id: 'older', updatedAtMs: now - 25 * hr, isUnread: true },
+      { id: 'pending', updatedAtMs: now - 23 * hr, isUnread: true },
+      { id: 'manual', updatedAtMs: now - 90 * hr, markedAsUnread: true },
+      { id: 'read', updatedAtMs: now - 23 * hr },
+    ];
+    const inbox = { enabledAtMs: prefs.inboxEnabledAtMs, unreadSinceMs: prefs.inboxUnreadSinceMs };
+    const render = () => buildVirtualItemsForDims(chats, ['status'], { inbox, nowMs: now + 48 * hr });
+    assert.deepEqual(render().find(i => i.id === 'header-inbox')._agyUnreadIds.sort(), ['manual', 'pending']);
+    chats[1].isUnread = false;
+    assert.deepEqual(render().find(i => i.id === 'header-inbox')._agySettleableIds, ['manual']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

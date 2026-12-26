@@ -16,6 +16,7 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   showArchived: false,
   inboxEnabled: true,
   inboxEnabledAtMs: 0,
+  inboxUnreadSinceMs: 0,
   inboxAutoRetireHours: 24,
   inboxSettled: Object.freeze({}),
   inboxFollowUp: Object.freeze({}),
@@ -203,6 +204,7 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     showArchived,
     inboxEnabled,
     inboxEnabledAtMs,
+    inboxUnreadSinceMs: toNonNegInt(raw.inboxUnreadSinceMs, base.inboxUnreadSinceMs || 0),
     inboxAutoRetireHours,
     inboxSettled,
     inboxFollowUp,
@@ -242,6 +244,17 @@ export class PreferencesStore {
     } catch {
       return normalizePreferences({}, DEFAULT_PREFERENCES);
     }
+  }
+
+  async initializeInbox(now = Date.now()) {
+    const prefs = await this.get();
+    if (!prefs.inboxEnabled || prefs.inboxUnreadSinceMs) return;
+    const enabled = prefs.inboxEnabledAtMs || now;
+    // Preserve the previous retirement cutoff once, without reviving retired unread history.
+    await this.set({
+      inboxEnabledAtMs: enabled,
+      inboxUnreadSinceMs: Math.max(enabled, now - prefs.inboxAutoRetireHours * 3600000),
+    });
   }
 
   async set(patch) {

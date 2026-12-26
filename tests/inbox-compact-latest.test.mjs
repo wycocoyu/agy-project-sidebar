@@ -256,7 +256,7 @@ const headerButtons = element => {
 
 const ACTION_T = {
   markGroupRead: '全部标为已读',
-  settleAllInbox: '全部归档',
+  settleReadInbox: '收起已读',
   inboxCompactToggle: '精简模式：仅保留最新 1 条',
   topicMenuMore: '话题操作',
 };
@@ -416,8 +416,10 @@ test('the inbox header button mirrors the compact switch and disappears when the
   assert.equal(on.className.includes('agy-inbox-compact-toggle-btn'), true, 'the stylesheet needs this hook to press the button');
   assert.equal(on.className.includes('bg-sidebar'), true, 'the button must inherit the surface class or it floats on one of the two surfaces');
   assert.equal(typeof on.onClick, 'function');
-  const settleable = actionsFor(header, true).find(p => p['data-testid'] === 'agy-inbox-settle-all');
-  assert.ok(settleable, 'settle-all must stay next to the toggle');
+  const actions = actionsFor(header, true);
+  const settleable = actions.find(p => p['data-testid'] === 'agy-inbox-settle-read');
+  assert.equal(settleable.title, '收起已读 · 2');
+  assert.ok(!actions.some(p => p['data-testid'] === 'agy-inbox-settle-all'));
   assert.ok(iconPathOf(on), 'the toggle must render a glyph, an empty path draws a blank button');
   assert.notEqual(iconPathOf(on), iconPathOf(settleable), 'the toggle needs its own glyph or the two buttons are indistinguishable');
 });
