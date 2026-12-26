@@ -1,4 +1,4 @@
-module.exports = function mountProjectSidebarWidget(testEnv) {
+module.exports = function mountProjectSidebarWidget(testEnv, createSessionGallery) {
   const TECH_ID_RE = /^(?:GPT|UTF|SHA|ISO|HTTP|HTTPS|CVE|NODE|PR|V\d+)-\d+$/i;
   const SESSION_NAME_RE = /^(\d{4})\s*\|\s*([^|]+?)\s*\|\s*(.+)$/;
   const PREFIX_ISSUE_RE = /^(#[1-9]\d*|Issue\s*#?\s*[1-9]\d*|PR\s*#?\s*[1-9]\d*|[Qq]\d+|[A-Za-z][A-Za-z0-9]{1,9}-\d+)\b[\s|:：\-]*(.*)$/i;
@@ -6954,6 +6954,21 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     }
   };
 
+  let gallery;
+  let disposed = false;
+  function syncGallery() {
+    if (disposed) return;
+    const anchor = document.querySelector('[data-testid="titlebar-more-actions"]');
+    if (!anchor) {
+      gallery?.dispose();
+      gallery = null;
+      return;
+    }
+    gallery ??= createSessionGallery({ currentChatId, el, svgDomIcon });
+    const t = getI18n(state.prefs.language);
+    gallery.sync(anchor, t.gallery);
+  }
+
   const scheduleSync = () => {
     if (syncScheduled) return;
     syncScheduled = true;
@@ -6965,6 +6980,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       runSyncStep('syncRowTopicMenu', syncRowTopicMenu);
       runSyncStep('syncViewToggleButton', syncViewToggleButton);
       runSyncStep('syncRevealButton', syncRevealButton);
+      runSyncStep('sessionGallery', syncGallery);
     });
   };
 
@@ -6976,6 +6992,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       syncRowTopicMenu();
       syncViewToggleButton();
       syncRevealButton();
+      syncGallery();
     });
   };
 
@@ -6997,6 +7014,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   syncRowTopicMenu();
   syncViewToggleButton();
   syncRevealButton();
+  runSyncStep('sessionGallery', syncGallery);
   void pollTree(true);
 
   window.__agyProjectSidebarDispose = () => {
@@ -7007,6 +7025,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     closeMoveTopicPopover();
     closeTopicHeaderMenu();
     mo.disconnect();
+    gallery?.dispose();
+    disposed = true;
     window.CSS?.highlights?.delete(PREFIX_HIGHLIGHT);
     syncSidebarLanguage(null);
     for (const ev of INTERCEPT_EVENTS) {

@@ -93,6 +93,11 @@ module.exports = function createI18n(lang = 'zh-CN') {
       collapseReadIdle: '收起 ⌄',
       collapseTopic: '收纳',
       ungroupedTitle: '未分组',
+      gallery: {
+        title: '会话相册', all: '全部', user: '我上传的', agent: 'Agent', close: '关闭',
+        jump: '回到消息', older: '加载更早的消息', empty: '已加载的消息中没有这类图片',
+        preview: '预览', unavailable: '图片未加载', loaded: '仅显示已加载消息中的图片',
+      },
       revealLabel: '定位',
       revealTooltip: '在左侧边栏定位当前会话',
       revealLocated: '已定位：',
@@ -193,6 +198,11 @@ module.exports = function createI18n(lang = 'zh-CN') {
       collapseReadIdle: 'Hide ⌄',
       collapseTopic: 'Show less',
       ungroupedTitle: 'Ungrouped',
+      gallery: {
+        title: 'Conversation gallery', all: 'All', user: 'My uploads', agent: 'Agent', close: 'Close',
+        jump: 'Go to message', older: 'Load earlier messages', empty: 'No matching images in loaded messages',
+        preview: 'Preview', unavailable: 'Image not loaded', loaded: 'Showing images from loaded messages only',
+      },
       revealLabel: 'Locate',
       revealTooltip: 'Locate in Sidebar',
       revealLocated: 'Located: ',
