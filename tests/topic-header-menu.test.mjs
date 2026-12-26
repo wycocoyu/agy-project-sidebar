@@ -706,13 +706,18 @@ test('topic child rows keep the d1/d2/d3 prefixes and gain a 38/52/66 indent lad
   for (const depth of ['d1', 'd2', 'd3']) {
     const token = `"agy-nested-${depth}:"`;
     assert.equal(widgetSrc.includes(token), true, `${token} is the groupId prefix existing tests and rows depend on`);
-    const paddings = ruleWith(token, r => /padding-left\s*:\s*\d+px/.test(r.body))
+    const paddings = ruleWith(token, r => !r.selector.includes(':has(.agy-topic-row-pin)') && /padding-left\s*:\s*\d+px/.test(r.body))
       .map(r => Number(r.body.match(/padding-left\s*:\s*(\d+)px/)[1]));
     const unique = [...new Set(paddings)];
     assert.equal(unique.length, 1, `${depth} declares competing paddings: ${unique.join('/')}`);
     ladder[depth] = unique[0];
   }
   assert.deepEqual(ladder, { d1: 38, d2: 52, d3: 66 }, 'the indent has to grow 14px per depth from 38px for a clear step past standalone rows');
+  const [pinned] = ruleWith('"agy-nested-d1:"', r => r.selector.includes(':has(.agy-topic-row-pin)'));
+  const [pin] = ruleWith('.agy-topic-row-pin', r => r.selector === '.agy-topic-row-pin');
+  const px = (rule, name) => parseFloat(declsOf(rule.body).find(d => d.startsWith(name + ':')).split(':')[1]);
+  assert.equal(px(pinned, 'padding-left') + px(pin, 'width') + px(pin, 'margin-right'), ladder.d1);
+  assert.ok(cssRules('.agy-topic-row-pin').every(r => !declsOf(r.body).includes('position:absolute')), 'keep the pin in the row flex layout and inside its hit area');
 });
 
 // the two rules that paint a spine must both exclude the rows that terminate their own branch, or the

@@ -3051,6 +3051,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   padding-left: 38px;
   box-sizing: border-box;
 }
+[data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d1:"]:has(.agy-topic-row-pin) {
+  padding-left: 20px;
+}
 [data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d2:"],
 [data-testid="conversation-list-history"] [data-sidebar-section-id^="agy-nested-d2:"] {
   padding-left: 52px;
@@ -3404,12 +3407,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   flex-shrink: 0;
   color: var(--muted-foreground, #71717a);
   pointer-events: none;
-}
-[data-sidebar-section-id^="agy-nested-d1:"] .agy-topic-row-pin {
-  position: absolute;
-  left: -9px;
-  inset-block: 0 3px;
-  margin: auto 0;
+  transform: translateY(-1px);
   z-index: 1;
 }
 .agy-inbox-controls {
