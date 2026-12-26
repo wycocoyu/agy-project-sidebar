@@ -78,8 +78,12 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       inboxCompactLatest: false,
       compactSingleLine: true,
       attentionShortcut: 'Alt+Shift+J',
+      mermaidRenderEnabled: true,
     });
+    await store.set({ mermaidRenderEnabled: false });
     await store.set({ attentionShortcut: 'Ctrl+Shift+Y' });
+    assert.equal((await store.get()).mermaidRenderEnabled, false);
+    await store.set({ mermaidRenderEnabled: true });
     assert.equal((await store.get()).attentionShortcut, 'Ctrl+Shift+Y');
     assert.equal((await store.set({ attentionShortcut: 'J' })).attentionShortcut, 'Ctrl+Shift+Y');
     assert.equal((await store.set({ attentionShortcut: '' })).attentionShortcut, '');
