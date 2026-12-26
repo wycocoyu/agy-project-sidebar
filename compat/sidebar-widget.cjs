@@ -1118,6 +1118,26 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return false;
   }
 
+  function resolveTopicCollapse(cluster, toggleKey, defaultCollapsed, opts) {
+    const { reqKey, items } = cluster;
+    if (isPendingTopicKey(reqKey) || opts.renamingToggleKey === toggleKey) return false;
+    const openKey = `exp:topic:${reqKey}`;
+    const closedKey = `col:topic:${reqKey}`;
+    if (opts.collapsedSet.has(openKey)) return false;
+    if (opts.collapsedSet.has(closedKey)) {
+      if (resolveHeaderCollapse(items, closedKey, false, opts)) return true;
+      opts._revealOut.toggleOps.push({ toggleKey: openKey, action: 'add' });
+      return false;
+    }
+    if (items.some(c => c.id === opts.activeChatId)) return false;
+    return resolveHeaderCollapse(items, toggleKey, defaultCollapsed, opts);
+  }
+
+  function topicFoldKey(pathKey) {
+    const start = pathKey.indexOf('/req:');
+    return start < 0 ? pathKey : pathKey.slice(start + 1);
+  }
+
   function sliceWithReveal(list, baseLimit, pageKey, matcherFn, opts) {
     const rawLimit = !opts.isHistory ? (opts.expandedLimits[pageKey] || baseLimit) : list.length;
     const head = list.slice(0, rawLimit);
@@ -1251,7 +1271,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       pushRows(visibleNow, 0, visibleNow.length);
       return;
     }
-    let foldExpanded = expandedReadIdleGroups.has(gPathKey);
+    let foldExpanded = expandedReadIdleGroups.has(topicFoldKey(gPathKey));
     if (!foldExpanded && opts?._revealOut && foldedReadIdle.some(opts._revealMatchFn)) {
       opts._revealOut.readIdleKeys.push(gPathKey);
       expandedReadIdleGroups.add(gPathKey);
@@ -1279,9 +1299,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const pinned = !isHistory && opts.pinnedTopics.includes(cluster.reqKey);
     const defaultCollapsed = bucketKey === 'idle' && !pinned;
     const toggleKey = defaultCollapsed ? `exp:${gPathKey}` : `col:${gPathKey}`;
-    const isCollapsed = isPendingTopicKey(cluster.reqKey)
-      ? false
-      : resolveHeaderCollapse(cluster.items, toggleKey, defaultCollapsed, opts);
+    const isCollapsed = resolveTopicCollapse(cluster, toggleKey, defaultCollapsed, opts);
 
     const headerItem = {
       type: 'header',
@@ -1305,7 +1323,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     if (isCollapsed) return;
 
-    appendClusterRows(out, cluster.items, gPathKey, depth, opts, !defaultCollapsed && !isHistory, headerItem);
+    const foldHistory = !isHistory && (!defaultCollapsed || Boolean(opts.inboxMetaById));
+    appendClusterRows(out, cluster.items, gPathKey, depth, opts, foldHistory, headerItem);
   }
 
   const EPS_MS = 1000;
@@ -1470,7 +1489,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const topicPinnedIds = Array.isArray(opts.topicPinnedIds) ? opts.topicPinnedIds : [];
     const topicPinnedSet = new Set(topicPinnedIds);
     const { clusters } = buildReqClusters(visible.map(e => e.conv), sortBy, topicPinnedIds);
-    const clusterByKey = new Map(clusters.map(c => [c.reqKey, c]));
+    const clusterByKey = new Map(clusters.map(c => [c.reqKey, opts.mixedTopics?.get(c.reqKey) || c]));
     const entryById = new Map(visible.map(e => [e.conv.id, e]));
     const pinnedKeys = Array.isArray(opts.pinnedTopics) ? opts.pinnedTopics : [];
     const expandedGroups = opts.expandedReadIdleGroups instanceof Set ? opts.expandedReadIdleGroups : null;
@@ -1504,10 +1523,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       emittedTopicCount += 1;
       const gPathKey = `inbox/req:${reqKey}`;
       const isPending = isPendingTopicKey(reqKey);
-      const preview = opts.compactSingleLine && !isPending && !opts._inboxCompactSingle;
+      const mixed = opts.mixedTopics?.has(reqKey);
+      const preview = opts.compactSingleLine && !mixed && !isPending && !opts._inboxCompactSingle;
       const toggleKey = preview ? `exp:inbox/preview:${reqKey}` : `col:${gPathKey}`;
-      const forceExpanded = isPending || opts.renamingToggleKey === toggleKey || opts._inboxCompactSingle || (!preview && cluster.items.some(it => it.id === opts.activeChatId));
-      const isCollapsed = !forceExpanded && resolveHeaderCollapse(cluster.items, toggleKey, preview, opts);
+      const isCollapsed = !opts._inboxCompactSingle && resolveTopicCollapse(cluster, toggleKey, preview, opts);
       if (preview && isCollapsed) {
         const latest = latestConversation(cluster.items);
         const hidden = cluster.items.filter(it => it !== latest).map(it => entryById.get(it.id));
@@ -1526,6 +1545,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       out.push(headerItem);
       if (isCollapsed) return;
       const childGroupId = `agy-nested-d1:${gPathKey}`;
+      if (mixed && opts._inboxCompactSingle) {
+        const id = visible[0].conv.id;
+        out.push({ type: 'row', id, cascadeId: id, isIndented: true, groupId: markNestedGroupPos(childGroupId, 0, 1) });
+        return;
+      }
       if (preview || isPending) {
         const nestedTotal = cluster.items.length;
         cluster.items.forEach((it, idx) => {
@@ -1543,7 +1567,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         const isPinnedOrActive = Boolean(cls?.isFollowUp) || topicPinnedSet.has(it.id) || Boolean(opts.activeChatId && it.id === opts.activeChatId);
         if (isUnreadItem || isPinnedOrActive) {
           visibleNow.push(it);
-        } else if (pendingReadShown < TOPIC_PENDING_READ_LIMIT) {
+        } else if (cls && pendingReadShown < TOPIC_PENDING_READ_LIMIT) {
           visibleNow.push(it);
           pendingReadShown += 1;
         } else {
@@ -1551,7 +1575,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         }
       }
 
-      let foldExpanded = Boolean(expandedGroups && expandedGroups.has(gPathKey));
+      let foldExpanded = Boolean(expandedGroups && (expandedGroups.has(gPathKey) || expandedGroups.has(topicFoldKey(gPathKey))));
       if (!foldExpanded && foldedRead.length > 0 && opts?._revealOut && foldedRead.some(opts._revealMatchFn)) {
         opts._revealOut.readIdleKeys.push(gPathKey);
         if (expandedGroups) expandedGroups.add(gPathKey);
@@ -1689,7 +1713,11 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const out = [];
 
     const inboxToggleKey = 'col:inbox';
-    const isInboxCollapsed = resolveHeaderCollapse(inboxEntries.map(e => e.conv), inboxToggleKey, false, opts);
+    const revealTopic = opts._revealOut && opts.mixedTopics
+      ? [...opts.mixedTopics.values()].find(group => group.items.some(opts._revealMatchFn))
+      : null;
+    const inboxOpts = revealTopic ? { ...opts, _revealMatchFn: c => c.reqKey === revealTopic.reqKey } : opts;
+    const isInboxCollapsed = resolveHeaderCollapse(inboxEntries.map(e => e.conv), inboxToggleKey, false, inboxOpts);
     const inboxUnreadIds = inboxEntries
       .filter(e => Boolean(e.conv.isUnread) || Boolean(e.cls.isManualUnread))
       .map(e => e.conv.id)
@@ -1720,16 +1748,21 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       const compactEligible = opts.inboxCompactLatest === true && inboxEntries.length > 1;
       let compactCollapsed = compactEligible && opts.inboxCompactExpanded !== true;
       if (compactCollapsed && opts?._revealOut && typeof opts._revealMatchFn === 'function'
-        && inboxEntries.slice(1).some(e => opts._revealMatchFn(e.conv))) {
+        && !opts._revealMatchFn(inboxEntries[0].conv) && inboxEntries.some(e => inboxOpts._revealMatchFn(e.conv))) {
         // boundary: 定位目标落在被精简隐藏的条目里时本轮按展开渲染，否则 reveal 会被误判成 not-in-list
         compactCollapsed = false;
         opts._revealOut.inboxCompactExpand = true;
       }
       const bodyEntries = compactCollapsed ? inboxEntries.slice(0, 1) : inboxEntries;
-      const visible = sliceWithReveal(bodyEntries, 40, 'inbox:list', e => opts?._revealMatchFn?.(e.conv), opts);
+      const visible = sliceWithReveal(bodyEntries, 40, 'inbox:list', e => inboxOpts._revealMatchFn(e.conv), opts);
       if (opts.groupInboxByTopic) {
-        if (opts.compactSingleLine && visible.length < bodyEntries.length) {
+        if (visible.length < bodyEntries.length) {
           const topics = new Set(visible.filter(isInboxClusterEntry).map(e => e.conv.reqKey));
+          if (opts.activeChatId && opts.mixedTopics) {
+            for (const group of opts.mixedTopics.values()) {
+              if (group.items.some(c => c.id === opts.activeChatId)) topics.add(group.reqKey);
+            }
+          }
           visible.push(...bodyEntries.slice(visible.length).filter(e => topics.has(e.conv.reqKey)));
         }
         out.push(...buildInboxTopicGroupedItems(visible, compactCollapsed ? { ...opts, _inboxCompactSingle: true } : opts));
@@ -1983,7 +2016,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return out;
   }
 
-  function partitionByDimension(items, dim, t, sortBy = 'last_updated') {
+  function partitionByDimension(items, dim, t, sortBy = 'last_updated', topicLeaders) {
     if (dim === 'status') {
       const buckets = {
         blocked: { key: 'status:blocked', nativeId: 'status-blocked', label: t.statusBlocked, iconName: 'error', items: [], isFallback: false },
@@ -2003,13 +2036,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         cloud: { key: 'loc:cloud', nativeId: 'loc-cloud', label: t.envCloud, iconName: 'cloud', items: [], isFallback: false },
       };
       for (const c of items) {
-        (c.envKind === 'cloud' ? buckets.cloud : buckets.local).items.push(c);
+        const leader = topicLeaders?.get(c.reqKey) || c;
+        (leader.envKind === 'cloud' ? buckets.cloud : buckets.local).items.push(c);
       }
       return [buckets.local, buckets.cloud].filter(b => b.items.length > 0);
     }
 
     const map = new Map();
     for (const c of items) {
+      const leader = topicLeaders?.get(c.reqKey) || c;
       let rawKey;
       let label;
       let iconName;
@@ -2021,12 +2056,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         label = isFallback ? (t.topicStandalone || t.standalone) : (c.reqLabel || c.reqKey);
         iconName = isFallback ? 'folder' : 'sell';
       } else if (dim === 'project') {
-        isFallback = Boolean(c.isUnassigned);
-        rawKey = `proj:${isFallback ? '__unassigned__' : c.projectKey}`;
-        label = isFallback ? t.standalone : (c.projectName || c.projectKey);
+        isFallback = Boolean(leader.isUnassigned);
+        rawKey = `proj:${isFallback ? '__unassigned__' : leader.projectKey}`;
+        label = isFallback ? t.standalone : (leader.projectName || leader.projectKey);
         iconName = 'folder';
       } else {
-        const repo = c.repoName || '';
+        const repo = leader.repoName || '';
         isFallback = !repo;
         rawKey = `repo:${repo || '__standalone__'}`;
         label = isFallback ? t.standalone : repo;
@@ -2124,7 +2159,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         return buildStatusRequirementItems(convs, prefixPath, depth, opts);
       }
       const [headDim, ...tailOuter] = outerDims;
-      const buckets = partitionByDimension(convs, headDim, t, sortBy);
+      const buckets = partitionByDimension(convs, headDim, t, sortBy, opts.topicLeaders);
       const out = [];
       for (const b of buckets) {
         const pathKey = prefixPath ? `${prefixPath}/${b.key}` : b.key;
@@ -2166,9 +2201,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         const gPathKey = prefixPath ? `${prefixPath}/req:${cluster.reqKey}` : `req:${cluster.reqKey}`;
         const defaultCollapsed = cluster.highestStatus === 'idle';
         const toggleKey = defaultCollapsed ? `exp:${gPathKey}` : `col:${gPathKey}`;
-        const isCollapsed = isPendingTopicKey(cluster.reqKey)
-          ? false
-          : resolveHeaderCollapse(cluster.items, toggleKey, defaultCollapsed, opts);
+        const isCollapsed = resolveTopicCollapse(cluster, toggleKey, defaultCollapsed, opts);
         out.push(makeReqClusterHeader(cluster, gPathKey, depth, isCollapsed, toggleKey));
         if (!isCollapsed) {
           out.push(...emitGenericDims(cluster.items, restDims, gPathKey, depth + 1, opts));
@@ -2192,7 +2225,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       return out;
     }
 
-    const buckets = partitionByDimension(convs, headDim, t, sortBy);
+    const buckets = partitionByDimension(convs, headDim, t, sortBy, reqIdx > 0 ? opts.topicLeaders : undefined);
     const out = [];
     const inboxInsert = depth === 0 && headDim === 'status' && Array.isArray(opts._inboxItemsBeforeIdle) && opts._inboxItemsBeforeIdle.length > 0
       ? opts._inboxItemsBeforeIdle
@@ -2316,7 +2349,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       for (const c of scoped) opts.outScopedById.set(c.id, c);
     }
     const collapsedSet = opts.collapsedSet instanceof Set ? opts.collapsedSet : new Set(opts.collapsedKeys || []);
-    const expandedReadIdleGroups = opts.expandedReadIdleGroups instanceof Set ? opts.expandedReadIdleGroups : new Set(opts.expandedReadIdleKeys || []);
+    const expandedReadIdleGroups = new Set(Array.from(opts.expandedReadIdleGroups || opts.expandedReadIdleKeys || [], topicFoldKey));
     const expandedLimits = opts.expandedLimits || {};
     const activeChatId = opts.activeChatId || null;
     const isHistory = Boolean(opts.isHistory);
@@ -2332,18 +2365,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     if (stickyTopics) {
       const { clusters } = buildReqClusters(scoped, sortBy, topicPinnedIds);
       stickyClusters = clusters;
-      const anchors = opts.groupIdleAtMs && typeof opts.groupIdleAtMs === 'object' ? opts.groupIdleAtMs : {};
       for (const cluster of stickyClusters) {
         const allIdle = cluster.highestStatus === 'idle';
         topicGroups.push({ topicKey: cluster.reqKey, allIdle, total: cluster.items.length });
-        const groupIdleAtMs = Number(anchors[cluster.reqKey] || 0);
-        if (allIdle && groupIdleAtMs > 0) {
-          for (const it of cluster.items) groupCtxById.set(it.id, { groupIdleAtMs });
-        } else {
-          for (const id of cluster.heldDoneIds) {
-            topicHeldById.set(id, cluster.reqKey);
-            groupCtxById.set(id, { heldDone: true });
-          }
+        for (const id of cluster.heldDoneIds) {
+          topicHeldById.set(id, cluster.reqKey);
+          groupCtxById.set(id, { heldDone: true });
         }
       }
     }
@@ -2365,6 +2392,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       sortBy,
       t,
       groupInboxByTopic: dimList.includes('topic'),
+      topicLeaders: stickyTopics && dimList.some(dim => dim !== 'topic' && dim !== 'status')
+        ? new Map(stickyClusters.map(group => [group.reqKey, group.items[0]]))
+        : undefined,
       renamingToggleKey: opts.renamingToggleKey,
       compactSingleLine: inboxPrefs?.compactSingleLine === true,
       pinnedTopics: Array.isArray(opts.pinnedTopics) ? opts.pinnedTopics : [],
@@ -2409,14 +2439,23 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       for (const [k, v] of metaById.entries()) opts.outMetaById.set(k, v);
     }
 
-    const optsWithMeta = { ...sharedOpts, inboxMetaById: metaById };
+    // Inbox owns the whole topic for display, but only pending members contribute to inbox actions and counts.
+    const inboxKeys = new Set(inboxEntries.filter(isInboxClusterEntry).map(e => e.conv.reqKey));
+    const mixedTopics = new Map();
+    for (const cluster of stickyClusters) {
+      if (inboxKeys.has(cluster.reqKey) && cluster.items.some(c => metaById.get(c.id).bucket === 'idle')) {
+        mixedTopics.set(cluster.reqKey, cluster);
+      }
+    }
+    const otherConvs = mixedTopics.size ? remainingConvs.filter(c => !mixedTopics.has(c.reqKey)) : remainingConvs;
+    const optsWithMeta = { ...sharedOpts, inboxMetaById: metaById, mixedTopics };
     const pinnedItems = pinnedClusters.length > 0 ? buildPinnedTopicsItems(pinnedClusters, optsWithMeta) : [];
     const inboxItems = buildInboxSectionItems(inboxEntries, optsWithMeta);
 
-    if (dimList[0] === 'status') {
+    if (dimList[0] === 'status' && (!stickyTopics || dimList.length === 2)) {
       return [
         ...pinnedItems,
-        ...emitGenericDims(remainingConvs, dimList, '', 0, {
+        ...emitGenericDims(otherConvs, dimList, '', 0, {
           ...optsWithMeta,
           _inboxItemsBeforeIdle: inboxItems,
         }),
@@ -2426,7 +2465,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return [
       ...pinnedItems,
       ...inboxItems,
-      ...emitGenericDims(remainingConvs, dimList, '', 0, optsWithMeta),
+      ...emitGenericDims(otherConvs, dimList, '', 0, optsWithMeta),
     ];
   }
 
@@ -4293,7 +4332,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       if (!c.reqKind || c.reqKind === 'inbox') continue;
       const meta = state.inboxMetaById.get(c.id) || classifyInboxConversation(
         c, getInboxPrefsFromState(), Date.now(),
-        state.topicHeldById.has(c.id) ? { heldDone: true } : { groupIdleAtMs: state.prefs.groupIdleAtMs[key] },
+        state.topicHeldById.has(c.id) ? { heldDone: true } : null,
       );
       out.push({
         id: c.id,
@@ -4769,7 +4808,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     button?.remove();
     const expand = makeHoverBtn({
       iconPath: ICON_PATHS.chevron, title: label, action: 'expand-topic',
-      onClick: () => toggleCollapseGroup(preview.toggleKey),
+      onClick: () => setTopicExpanded(preview.topicKey, true),
     });
     expand.dataset.toggleKey = preview.toggleKey;
     expand.setAttribute('aria-expanded', 'false');
@@ -5064,6 +5103,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     } catch { /* ignore optimistic fallback */ }
   }
 
+  function setTopicExpanded(topicKey, expanded) {
+    const keys = new Set(state.prefs.collapsedGroupKeys);
+    keys.delete(`${expanded ? 'col' : 'exp'}:topic:${topicKey}`);
+    keys.add(`${expanded ? 'exp' : 'col'}:topic:${topicKey}`);
+    void updatePrefs({ collapsedGroupKeys: [...keys] });
+  }
+
   function toggleCollapseGroup(toggleKey) {
     const set = new Set(state.prefs.collapsedGroupKeys || []);
     if (set.has(toggleKey)) set.delete(toggleKey);
@@ -5073,8 +5119,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
   function toggleReadIdleFold(pathKey) {
     if (!pathKey) return;
-    if (state.expandedReadIdleGroups.has(pathKey)) state.expandedReadIdleGroups.delete(pathKey);
-    else state.expandedReadIdleGroups.add(pathKey);
+    const key = topicFoldKey(pathKey);
+    if (state.expandedReadIdleGroups.has(key)) state.expandedReadIdleGroups.delete(key);
+    else state.expandedReadIdleGroups.add(key);
     requestReactRefresh();
   }
 
@@ -5759,7 +5806,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
             style: { paddingLeft: `${padLeft}px` },
             onClick: ev => {
               ev.stopPropagation();
-              toggleCollapseGroup(item._agyToggleKey);
+              setTopicExpanded(item._agyTopicKey, item.isCollapsed);
             },
             className: `agy-native-req-btn ${item.isCollapsed ? 'is-collapsed ' : ''}flex items-center pr-2.5 py-1.5 rounded-lg select-none cursor-pointer w-full border-none outline-none text-left text-muted-foreground hover:bg-muted hover:text-secondary-foreground ${bgCls}`,
           },
@@ -6001,7 +6048,6 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         topicOverrides: effectiveTopicOverrides(),
         pinnedTopics: state.prefs.pinnedTopics || [],
         topicPinnedIds: state.prefs.topicPinnedIds || [],
-        groupIdleAtMs: state.prefs.groupIdleAtMs,
         outTopicHeldById,
         outTopicGroups,
         explicitTopicsOnly: state.prefs.explicitTopicsOnly !== false,
@@ -6396,7 +6442,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       state.expandedLimits[k] = Math.max(state.expandedLimits[k] || 0, v);
     }
     for (const key of plan.readIdleKeys || []) {
-      state.expandedReadIdleGroups.add(key);
+      state.expandedReadIdleGroups.add(topicFoldKey(key));
     }
     if (plan.toggleOps?.length) {
       const nextSet = new Set(state.prefs.collapsedGroupKeys || []);
@@ -6448,6 +6494,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         activeChatId: targetId,
         isHistory: false,
         topicOverrides: effectiveTopicOverrides(),
+        explicitTopicsOnly: state.prefs.explicitTopicsOnly !== false,
         pinnedTopics: state.prefs.pinnedTopics || [],
         topicPinnedIds: state.prefs.topicPinnedIds || [],
         inbox: state.prefs.inboxEnabled !== false ? getInboxPrefsFromState(state.prefs) : undefined,
