@@ -29,7 +29,6 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   inboxCompactLatest: false,
   compactSingleLine: true,
   attentionShortcut: 'Alt+Shift+J',
-  mermaidRenderEnabled: true,
 });
 
 function toNonNegInt(value, fallback = 0) {
@@ -193,10 +192,6 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     || /^(?=(?:[A-Za-z]+\+){2})(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:Meta\+)?[A-Z]$/.test(shortcut))
     ? shortcut : base.attentionShortcut ?? DEFAULT_PREFERENCES.attentionShortcut;
 
-  const mermaidRenderEnabled = typeof raw.mermaidRenderEnabled === 'boolean'
-    ? raw.mermaidRenderEnabled
-    : (typeof base.mermaidRenderEnabled === 'boolean' ? base.mermaidRenderEnabled : DEFAULT_PREFERENCES.mermaidRenderEnabled);
-
   let rawOverrides = base.topicOverrides;
   if ('topicOverrides' in raw) {
     rawOverrides = raw.topicOverrides;
@@ -228,7 +223,6 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     inboxCompactLatest,
     compactSingleLine,
     attentionShortcut,
-    mermaidRenderEnabled,
   };
 }
 
