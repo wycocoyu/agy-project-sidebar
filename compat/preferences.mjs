@@ -28,6 +28,7 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   groupIdleAtMs: Object.freeze({}),
   inboxCompactLatest: false,
   compactSingleLine: true,
+  attentionShortcut: 'Alt+Shift+J',
 });
 
 function toNonNegInt(value, fallback = 0) {
@@ -186,6 +187,11 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     ? raw.compactSingleLine
     : (typeof base.compactSingleLine === 'boolean' ? base.compactSingleLine : DEFAULT_PREFERENCES.compactSingleLine);
 
+  const shortcut = raw.attentionShortcut;
+  const attentionShortcut = typeof shortcut === 'string' && (shortcut === ''
+    || /^(?=(?:[A-Za-z]+\+){2})(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:Meta\+)?[A-Z]$/.test(shortcut))
+    ? shortcut : base.attentionShortcut ?? DEFAULT_PREFERENCES.attentionShortcut;
+
   let rawOverrides = base.topicOverrides;
   if ('topicOverrides' in raw) {
     rawOverrides = raw.topicOverrides;
@@ -216,6 +222,7 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     groupIdleAtMs,
     inboxCompactLatest,
     compactSingleLine,
+    attentionShortcut,
   };
 }
 

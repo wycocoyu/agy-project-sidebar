@@ -593,11 +593,10 @@ test('the compact toggle button and both fold group ids are wired at their click
   assert.ok(countOf("'agy-inbox-compact:expand'") >= 2, 'the expand group id must be emitted and handled');
   assert.ok(countOf("'agy-inbox-compact:collapse'") >= 2, 'the collapse group id must be emitted and handled');
 
-  // the click and reveal sites are not reachable cold, so this is the one wiring left scanned: both have to
-  // drive the shared toggle, and it must stay the only writer of the temporary state
-  assert.equal(countOf('state.expandedInboxCompact = '), 1, 'every write must route through toggleInboxCompactExpand or the three entry points drift apart');
-  assert.ok(/toggleInboxCompactExpand\(state, groupId === 'agy-inbox-compact:expand'\)/.test(widgetSrc), 'the fold click must drive the shared entry point');
-  assert.ok(/if \(plan\.inboxCompactExpand === true\) toggleInboxCompactExpand\(state, true\)/.test(widgetSrc), 'a reveal onto a hidden row must expand it through the same entry point');
+  // Explicit clicks own the expansion preference. Location previews are a render-only overlay.
+  assert.equal(countOf('state.expandedInboxCompact = '), 1);
+  assert.ok(/toggleInboxCompactExpand\(state, groupId === 'agy-inbox-compact:expand'\)/.test(widgetSrc));
+  assert.ok(widgetSrc.includes('layout.inboxCompactExpanded ||= plan.inboxCompactExpand'));
   assert.equal(widgetSrc.includes('expandedInboxCompact: prefs'), false, 'a temporary state must not leak into the persisted preferences');
 });
 

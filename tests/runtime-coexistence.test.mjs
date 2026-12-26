@@ -77,7 +77,12 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       groupIdleAtMs: {},
       inboxCompactLatest: false,
       compactSingleLine: true,
+      attentionShortcut: 'Alt+Shift+J',
     });
+    await store.set({ attentionShortcut: 'Ctrl+Shift+Y' });
+    assert.equal((await store.get()).attentionShortcut, 'Ctrl+Shift+Y');
+    assert.equal((await store.set({ attentionShortcut: 'J' })).attentionShortcut, 'Ctrl+Shift+Y');
+    assert.equal((await store.set({ attentionShortcut: '' })).attentionShortcut, '');
 
     const updated = await store.set({
       language: 'en',
@@ -988,6 +993,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     const attentionHost = makeFakeNode('div');
     const viewport = { clientHeight: 400, scrollHeight: 1000, scrollTop: 600 };
     const windowEvents = new Map();
+    const prefWrites = [];
     const topicOverrides = {};
     let focused = false;
     listDomEl.getBoundingClientRect = () => ({ width: 360 });
@@ -1037,7 +1043,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
           conversations: convs,
           preferences: { groupByDimensions: ['status', 'requirement'], inboxEnabled: false, collapsedGroupKeys: [], topicOverrides },
         }),
-        setPreferences: async p => p,
+        setPreferences: async p => { prefWrites.push(p); return p; },
       },
     };
     fakeWin.window = fakeWin;
@@ -1101,16 +1107,40 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
       getAttribute: () => id,
       querySelector: selector => selector === 'a[href]' ? { ...makeFakeNode('a'), closest: () => wrap, click: () => opened.push(id) } : null,
     })) : [];
+    listDomEl.scrollTop = 49;
     waiting.click();
     await new Promise(resolve => setImmediate(resolve));
     unread.click();
     await new Promise(resolve => setImmediate(resolve));
-    listDomEl.querySelectorAll = oldQuery;
     assert.deepEqual(opened, ['u-1', 'u-3']);
     const revealed = listFiber.type(listFiber.memoizedProps).props;
     const revealedHistory = revealed.items.find(x => x.id === 'header-status-idle');
     assert.equal(revealedHistory.isCollapsed, false);
+    const go = id => {
+      fakeWin.location.pathname = '/c/' + id;
+      windowEvents.get('popstate')();
+    };
+    go('u-3');
+    go('r-1');
+    assert.equal(listDomEl.scrollTop, 49);
+    const afterLeave = listFiber.type(listFiber.memoizedProps).props;
+    assert.equal(afterLeave.items.find(x => x.id === 'header-status-idle').isCollapsed, true);
+    assert.deepEqual(prefWrites, [], 'navigating never saves temporary fold keys');
+    const shortcut = windowEvents.get('keydown');
+    const key = { altKey: true, shiftKey: true, code: 'KeyJ', preventDefault() {}, stopPropagation() {} };
+    shortcut({ ...key, target: { isContentEditable: true }, preventDefault: assert.fail });
+    shortcut(key);
+    await new Promise(resolve => setImmediate(resolve));
+    go('u-1');
+    shortcut(key);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(opened, ['u-1', 'u-3', 'u-1', 'u-3']);
+    go('u-3');
     revealed.customHeaderRenderer(revealedHistory).props.children[0].props.onClick({ stopPropagation() {} });
+    go('r-1');
+    assert.equal(listFiber.type(listFiber.memoizedProps).props.items.find(x => x.id === 'header-status-idle').isCollapsed, true);
+    assert.deepEqual(prefWrites, []);
+    listDomEl.querySelectorAll = oldQuery;
     assert.equal(waiting.textContent, '1 条等你');
     assert.equal(busy.items.find(x => x.id === 'header-status-blocked').label, '待处理');
     assert.equal(busy.items.find(x => x.id === 'header-status-in-progress').label, '处理中');
