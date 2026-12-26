@@ -153,9 +153,9 @@ test('session reminders survive reload, suppress attention until due and yield t
     assert.deepEqual(reveal.toggleOps, [{ toggleKey: 'exp:reminders', action: 'add' }]);
     opts.nowMs = due;
     const delivered = items();
-    assert.equal(delivered[0].id, 'header-inbox');
-    assert.equal(delivered[0]._agyUnread, 0);
-    assert.equal(delivered[1].id, 'a');
+    assert.deepEqual(delivered.map(x => x.id), ['header-status-in-progress', 'running', 'header-inbox', 'a', 'header-agy:reminders']);
+    assert.equal(delivered[2]._agyUnread, 0);
+    assert.deepEqual(delivered[2]._agyDueIds, ['a']);
     assert.equal(opts.outMetaById.get('a').reminderDue, true);
     convs[2].statusGroup = 'blocked';
     const urgent = items();
@@ -169,22 +169,76 @@ test('session reminders survive reload, suppress attention until due and yield t
   }
 });
 
-test('unread results lift Inbox above running work until read, without moving pinned topics', () => {
+test('reading an Inbox result keeps pinned, waiting, running, Inbox and history in place', () => {
   const { buildVirtualItemsForDims } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
   const nowMs = 1_800_000_000_000;
   const convs = ['pin', 'blocked', 'running', 'result'].map(id => ({ id, updatedAtMs: nowMs, statusGroup: 'idle' }));
   convs[1].statusGroup = 'blocked';
   convs[2].statusGroup = 'in_progress';
   convs[3].isUnread = true;
+  convs.push({ id: 'old', statusGroup: 'idle', updatedAtMs: nowMs - 3600000 });
   const headers = () => buildVirtualItemsForDims(convs, ['status', 'topic'], {
     inbox: { enabled: true, enabledAtMs: nowMs - 60000 }, nowMs, pinnedTopics: ['TOPIC:pin'],
     topicOverrides: { pin: { key: 'TOPIC:pin', label: 'Pinned' } },
   }).filter(x => x._agyKind === 'top-header').map(x => x.id);
   const before = headers();
-  assert.deepEqual(before.slice(1), ['header-status-blocked', 'header-inbox', 'header-status-in-progress']);
+  assert.deepEqual(before.slice(1), ['header-status-blocked', 'header-status-in-progress', 'header-inbox', 'header-status-idle']);
   assert.match(before[0], /pinned/);
   convs[3].isUnread = false;
-  assert.deepEqual(headers(), [before[0], 'header-status-blocked', 'header-status-in-progress', 'header-inbox']);
+  assert.deepEqual(headers(), before);
+});
+
+test('due targets survive Inbox compaction, collapse and paging without changing unread or settle-all', () => {
+  const { buildVirtualItemsForDims, resolveRevealPlan } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+  const nowMs = 1_800_000_000_000;
+  const fresh = Array.from({ length: 41 }, (_, i) => ({
+    id: 'new-' + i, isUnread: true, statusGroup: 'idle', updatedAtMs: nowMs - i,
+  }));
+  const convs = [...fresh, ...['a', 'b'].map(id => ({ id, statusGroup: 'idle', updatedAtMs: nowMs - 10000 }))];
+  const dims = ['status', 'topic'];
+  const topic = { key: 'TOPIC:due', label: 'Review' };
+  const opts = {
+    nowMs, inbox: { enabled: true, enabledAtMs: nowMs - 60000, reminders: { a: nowMs - 1000, b: nowMs - 2000 }, compactSingleLine: true },
+    topicOverrides: { a: topic, b: topic }, inboxCompactLatest: true,
+  };
+  const unread = fresh.map(c => c.id);
+  for (const collapsedKeys of [[], ['col:inbox']]) {
+    const layout = { ...opts, collapsedKeys };
+    const items = buildVirtualItemsForDims(convs, dims, layout);
+    const header = items.find(x => x.id === 'header-inbox');
+    assert.deepEqual(header._agyDueIds, ['a', 'b']);
+    assert.deepEqual(header._agyUnreadIds, unread);
+    assert.deepEqual(header._agySettleableIds, unread);
+    assert.deepEqual(items.filter(x => x.type === 'row').map(x => x.id), collapsedKeys.length ? [] : ['new-0']);
+    for (const id of header._agyDueIds) {
+      const plan = resolveRevealPlan(convs, dims, id, layout);
+      assert.equal(plan.inboxCompactExpand, true);
+      assert.equal(plan.items[plan.virtualIndex].cascadeId, id);
+      assert.equal(plan.items.filter(x => x.cascadeId === id).length, 1);
+    }
+  }
+});
+
+test('a due session kept in an active or pinned topic has one shortcut in its own section', () => {
+  const { buildVirtualItemsForDims, resolveRevealPlan } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+  const nowMs = 1_800_000_000_000;
+  const convs = [{ id: 'run', statusGroup: 'in_progress' }, { id: 'due', statusGroup: 'idle' }];
+  const topic = { key: 'TOPIC:shared', label: 'Shared' };
+  const dims = ['status', 'topic'];
+  for (const pinned of [false, true]) {
+    const opts = {
+      nowMs, inbox: { enabled: true, reminders: { due: nowMs } }, topicOverrides: { run: topic, due: topic },
+      pinnedTopics: pinned ? [topic.key] : [], collapsedKeys: ['col:pinned-topics', 'col:status:in_progress'],
+    };
+    const items = buildVirtualItemsForDims(convs, dims, opts);
+    const targets = items.filter(x => x._agyDueIds);
+    assert.deepEqual(targets.map(x => x.id), [pinned ? 'header-agy:pinned-topics' : 'header-status-in-progress']);
+    assert.deepEqual(targets[0]._agyDueIds, ['due']);
+    assert.equal(items.find(x => x.id === 'header-inbox').count, 0);
+    const plan = resolveRevealPlan(convs, dims, 'due', opts);
+    assert.equal(plan.items[plan.virtualIndex].cascadeId, 'due');
+    assert.equal(plan.items.filter(x => x.cascadeId === 'due').length, 1);
+  }
 });
 
 test('RuntimeUi handles attach, tree RPC, and detach without errors', async () => {
