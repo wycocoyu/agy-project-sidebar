@@ -820,18 +820,17 @@ const pinTailOpts = extra => tailOpts({
   ...extra,
 });
 
-test('a pinned idle cluster stays folded while the live standalone tail beside it stays open', () => {
-  const items = api.buildVirtualItemsForDims(PIN_TAIL(), ['topic', 'status'], pinTailOpts());
-  assert.deepEqual(project(items), [
-    '{"_agyDepth":0,"_agyIconName":"push_pin","_agyKind":"top-header","_agyToggleKey":"col:pinned-topics","_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy:pinned-topics","isCollapsed":false,"label":"置顶话题","type":"header"}',
-    '{"_agyBlocked":0,"_agyDepth":1,"_agyHeldDone":0,"_agyKind":"req-header","_agyLatestMs":1700018000000,"_agyRunning":0,"_agyToggleKey":"exp:pinned-topics/req:TOPIC:pin","_agyTopicKey":"TOPIC:pin","_agyTotal":2,"_agyUnread":0,"_agyUnreadIds":[],"count":2,"id":"header-agy-req:pinned-topics/req:TOPIC:pin","isCollapsed":true,"label":"PIN","type":"header"}',
-    '{"_agyDepth":0,"_agyIconName":"inbox","_agyInboxKind":"inbox","_agyKind":"top-header","_agySettleableIds":["i1","i2"],"_agyToggleKey":"col:inbox","_agyUnread":0,"_agyUnreadIds":[],"count":2,"id":"header-inbox","isCollapsed":false,"label":"收件箱","type":"header"}',
-    '{"cascadeId":"i1","groupId":"inbox","id":"i1","isIndented":true,"type":"row"}',
-    '{"cascadeId":"i2","groupId":"inbox","id":"i2","isIndented":true,"type":"row"}',
-    '{"_agyDepth":0,"_agyIconName":"folder","_agyKind":"top-header","_agyRunning":1,"_agyToggleKey":"col:req:INBOX","_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy:req:INBOX","isCollapsed":false,"label":"独立会话","type":"header"}',
-    '{"_agyDepth":1,"_agyIconName":"schedule","_agyKind":"top-header","_agyToggleKey":"col:req:INBOX/status:in_progress","_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-agy:req:INBOX/status:in_progress","isCollapsed":false,"label":"In Progress","type":"header"}',
-    '{"cascadeId":"r1","groupId":"agy-nested-d1:req:INBOX/status:in_progress::pos=only","id":"r1","isIndented":true,"type":"row"}',
-  ], 'the cluster folds on its bucket status and the tail opens on its live count, independently');
+test('a pinned topic shows its latest chat and expands independently of the live standalone tail', () => {
+  const render = extra => api.buildVirtualItemsForDims(PIN_TAIL(), ['topic', 'status'], pinTailOpts(extra));
+  const items = render();
+  const header = items.find(it => it._agyTopicKey === 'TOPIC:pin');
+  assert.equal(header.isCollapsed, false);
+  assert.equal(header._agyFoldLabel, '另 1 条 ▸');
+  assert.deepEqual(items.filter(it => it.type === 'row').map(it => it.id), ['p1', 'i1', 'i2', 'r1']);
+
+  const expanded = render({ expandedReadIdleGroups: new Set([header._agyFoldKey]) });
+  assert.equal(expanded.find(it => it._agyTopicKey === 'TOPIC:pin')._agyFoldLabel, '收纳');
+  assert.deepEqual(expanded.filter(it => it.type === 'row').map(it => it.id), ['p1', 'p2', 'i1', 'i2', 'r1']);
 
   assert.deepEqual(
     api.buildVirtualItemsForDims(PIN_TAIL(), ['topic'], pinTailOpts()).filter(it => it.id === 'header-agy:pinned-topics').map(it => it.id),
@@ -840,20 +839,17 @@ test('a pinned idle cluster stays folded while the live standalone tail beside i
   );
 });
 
-test('revealing inside a collapsed pinned section lifts the section and the cluster but never the live tail', () => {
+test('revealing a tucked away chat opens the pinned section, topic and history', () => {
+  const key = 'pinned-topics/req:TOPIC:pin';
   const plan = api.resolveRevealPlan(PIN_TAIL(), ['topic', 'status'], 'p2', pinTailOpts({
-    collapsedSet: new Set(['col:pinned-topics']),
+    collapsedSet: new Set(['col:pinned-topics', 'col:' + key]),
   }));
-  assert.equal(plan.found, true, `a pinned row behind two folds is still in the list: ${JSON.stringify(plan.reason)}`);
+  assert.equal(plan.found, true);
   assert.deepEqual(plan.toggleOps, [
     { toggleKey: 'col:pinned-topics', action: 'delete' },
-    { toggleKey: 'exp:pinned-topics/req:TOPIC:pin', action: 'add' },
-  ], 'the reveal has to lift the hand-collapsed section first, then the idle cluster inside it');
-  assert.deepEqual(plan.readIdleKeys, [], 'the tail is not read-idle folded in this view, so no fold key may leak into the plan');
-
-  const tailHeader = plan.items.find(it => it.id === 'header-agy:req:INBOX');
-  assert.equal(tailHeader.isCollapsed, false, 'the live tail stays open on its own merit, not because the reveal patched it');
-  assert.deepEqual(plan.toggleOps.map(op => op.toggleKey), ['col:pinned-topics', 'exp:pinned-topics/req:TOPIC:pin'], 'col:req:INBOX may never appear in the ops');
+    { toggleKey: 'col:' + key, action: 'delete' },
+  ]);
+  assert.deepEqual(plan.readIdleKeys, [key]);
   assert.deepEqual(plan.items.filter(it => it.type === 'row').map(it => it.id), ['p1', 'p2', 'i1', 'i2', 'r1']);
 
   const control = api.resolveRevealPlan(PIN_TAIL(), ['topic', 'status'], 'p2', pinTailOpts({

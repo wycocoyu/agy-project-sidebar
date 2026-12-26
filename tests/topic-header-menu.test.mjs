@@ -388,6 +388,7 @@ test('a pinned topic is lifted into the global pinned section and disappears fro
   assert.deepEqual(shape(pinnedGamma), [
     'header:header-agy:pinned-topics',
     'header:TOPIC:gamma',
+    'row:p-gamma/p-gamma',
     'header:header-status-in-progress',
     'header:TOPIC:alpha',
     'row:p-run/p-run',
@@ -399,7 +400,6 @@ test('a pinned topic is lifted into the global pinned section and disappears fro
   const pos = position(pinnedGamma);
   assert.ok(pos['header-agy:pinned-topics'] < pos['header-status-in-progress'], 'the pinned section sits above every status section');
   assert.equal(pinnedGamma.filter(it => it._agyTopicKey === 'TOPIC:gamma').length, 1, 'the cluster is emitted once, never in the pinned section and the inbox both');
-  assert.equal(pinnedGamma.some(it => it.cascadeId === 'p-gamma'), false, 'a pinned idle cluster opens collapsed, its rows stay behind the header');
   assert.ok(pinnedGamma.some(it => it.cascadeId === 'p-run') && pinnedGamma.some(it => it._agyTopicKey === 'TOPIC:beta'), 'pinning one topic may not hide the clusters that stay behind');
 
   const gammaHeader = pinnedGamma.find(it => it._agyTopicKey === 'TOPIC:gamma');
@@ -409,7 +409,8 @@ test('a pinned topic is lifted into the global pinned section and disappears fro
   assert.equal(section._agyIconName, 'push_pin', 'the section needs its own glyph or it reads as another status bucket');
   assert.equal(section._agyToggleKey, 'col:pinned-topics');
   assert.equal(section.count, 1, 'the section badge counts pinned clusters, not conversations');
-  assert.equal(section.isCollapsed, false, 'the section itself is open by default, only an idle cluster inside it folds');
+  assert.equal(section.isCollapsed, false);
+  assert.equal(gammaHeader._agyFoldKey, undefined, 'a single conversation needs no history button');
 
   // #167 裁定 3: every topic in the shared fixture holds exactly one conversation, so the assertion above
   // cannot tell clusters from conversations. A pinned cluster of two must still badge as 1.
@@ -419,17 +420,17 @@ test('a pinned topic is lifted into the global pinned section and disappears fro
   });
   const pairSection = twoInGamma.find(it => it.id === 'header-agy:pinned-topics');
   assert.ok(pairSection, 'a pinned cluster of two still owns the pinned section');
-  assert.equal(twoInGamma.filter(it => it.cascadeId === 'p-gamma' || it.cascadeId === 'p-beta').length, 0, 'both members stay behind the collapsed header, neither leaks out');
+  assert.deepEqual(twoInGamma.filter(it => it.type === 'row').map(it => it.id), ['p-beta', 'p-run']);
   assert.equal(twoInGamma.filter(it => it._agyTopicKey === 'TOPIC:gamma').length, 1, 'the borrowed row joins the cluster instead of starting a second one');
   assert.equal(pairSection.count, 1, 'the badge counts the pinned cluster, never the conversations inside it');
 
-  const opened = layout(['status', 'topic'], {
+  const rows = pinnedGamma.filter(it => it.cascadeId === 'p-gamma');
+  assert.deepEqual(rows.map(it => it.groupId), ['agy-nested-d1:pinned-topics/req:TOPIC:gamma::pos=only']);
+  const closed = layout(['status', 'topic'], {
     pinnedTopics: ['TOPIC:gamma'],
-    collapsedKeys: ['exp:pinned-topics/req:TOPIC:gamma'],
+    collapsedKeys: [gammaHeader._agyToggleKey],
   });
-  const rows = opened.filter(it => it.cascadeId === 'p-gamma');
-  assert.deepEqual(rows.map(it => it.groupId), ['agy-nested-d1:pinned-topics/req:TOPIC:gamma::pos=only'], 'an expanded pinned cluster nests under the pinned path, not under the section it came from');
-  assert.ok(position(opened)['header-agy:pinned-topics'] < position(opened)['header-inbox'], 'the opened cluster still sits above the inbox');
+  assert.equal(closed.some(it => it.cascadeId === 'p-gamma'), false);
 
   const folded = layout(['status', 'topic'], {
     pinnedTopics: ['TOPIC:gamma'],
@@ -1041,74 +1042,41 @@ test('Antigravity 2.43.1 Redux store supplies live summaries and blue-dot unread
     notFullyIdle: true,
   }, { id: 'c-blue' });
   assert.equal(runningNotUnread.isUnread, false, 'notFullyIdle matches native $fd and never shows an idle blue dot');
+});
 
-  // Topic-inbox triage inside a running topic: blue-dot + up to 3 read-but-unsettled stay visible;
-  // settled, >24h retired, and 4th+ overflow fold behind inline '+N 条已归档' chip.
-  const superConvs = [
-    { id: 'c-run', title: '运行中线程', statusGroup: 'in_progress', isUnread: false, updatedAtMs: NOW - 10_000, projectKey: 'p1' },
-    { id: 'c-blue', title: '带蓝点完成线程', statusGroup: 'idle', isUnread: true, updatedAtMs: NOW - 20_000, projectKey: 'p1' },
-    { id: 'c-p1', title: '刚看完未回1', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 30_000, projectKey: 'p1' },
-    { id: 'c-p2', title: '刚看完未回2', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 40_000, projectKey: 'p1' },
-    { id: 'c-p3', title: '刚看完未回3', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 50_000, projectKey: 'p1' },
-    { id: 'c-p4', title: '未回第4条溢出', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 60_000, projectKey: 'p1' },
-    { id: 'c-settled', title: '已点完成线程', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 70_000, projectKey: 'p1' },
-    { id: 'c-old', title: '超24h旧线程', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 36 * HR, projectKey: 'p1' },
-  ];
-  const superOverrides = Object.fromEntries(superConvs.map(c => [c.id, { key: 'TOPIC:super', label: 'Super 常驻线程' }]));
-  const superInbox = { ...INBOX_PREFS, settled: { 'c-settled': { atMs: NOW - 5_000, updatedMs: NOW - 70_000 } } };
+test('pinned and active topics retain the latest, unread and active chats until selection moves', () => {
+  const chats = [
+    { id: 'run', statusGroup: 'in_progress', updatedAtMs: NOW - 20_000 },
+    { id: 'blocked', statusGroup: 'blocked', updatedAtMs: NOW - 40_000 },
+    { id: 'newest', updatedAtMs: NOW - 10_000 },
+    { id: 'blue', isUnread: true, updatedAtMs: NOW - 30_000 },
+    { id: 'pending', updatedAtMs: NOW - 50_000 },
+    { id: 'settled', updatedAtMs: NOW - 70_000 },
+    { id: 'old', updatedAtMs: NOW - 36 * HR },
+  ].map(c => ({ title: c.id, projectKey: 'p1', statusGroup: 'idle', ...c }));
   const outMeta = new Map();
-  const items = api.buildVirtualItemsForDims(superConvs, ['status', 'topic'], {
-    inbox: superInbox,
+  const render = (pinned, activeChatId) => api.buildVirtualItemsForDims(chats, ['status', 'topic'], {
+    inbox: { ...INBOX_PREFS, settled: { settled: { atMs: NOW - 5_000, updatedMs: NOW - 70_000 } } },
     nowMs: NOW,
-    topicOverrides: superOverrides,
-    pinnedTopics: ['TOPIC:super'],
+    topicOverrides: Object.fromEntries(chats.map(c => [c.id, { key: 'TOPIC:super', label: 'Super' }])),
+    pinnedTopics: pinned ? ['TOPIC:super'] : [],
+    activeChatId,
     explicitTopicsOnly: true,
     outMetaById: outMeta,
     t: createI18n('zh-CN'),
   });
-  const superRows = items.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:pinned-topics/req:TOPIC:super'));
-  assert.deepEqual(
-    superRows.map(it => it.cascadeId),
-    ['c-run', 'c-blue', 'c-p1', 'c-p2', 'c-p3'],
-    'pinned running topic keeps running + blue-dot + 3 newest read-but-unsettled members visible',
-  );
-  const superHdr = items.find(it => it.id === 'header-agy-req:pinned-topics/req:TOPIC:super');
-  assert.equal(superHdr._agyFoldLabel, '另 3 条 ▸', '4th overflow + settled + >24h retired fold into inline more chip');
-  assert.equal(outMeta.get('c-p1')?.heldBucket, 'inbox', 'pinned topic_held pending member carries heldBucket=inbox for hover settle button');
-  assert.equal(outMeta.get('c-settled')?.heldBucket, 'idle', 'settled topic_held member flips to heldBucket=idle');
+  const visible = items => items.filter(it => it.type === 'row').map(it => it.id).sort();
+  const items = render(true);
+  assert.deepEqual(visible(items), ['blocked', 'blue', 'newest', 'run']);
+  assert.equal(items.find(it => it._agyTopicKey === 'TOPIC:super')._agyFoldLabel, '另 3 条 ▸');
+  assert.equal(outMeta.get('pending')?.heldBucket, 'inbox');
+  assert.equal(outMeta.get('settled')?.heldBucket, 'idle');
 
-  // Settling c-p1 immediately moves it into the fold and promotes c-p4 into the 3rd pending slot;
-  // settling a second pending item shrinks visible rows and raises the more chip count to 4.
-  const settledOne = api.buildVirtualItemsForDims(superConvs, ['status', 'topic'], {
-    inbox: { ...superInbox, settled: { ...superInbox.settled, 'c-p1': { atMs: NOW - 1_000, updatedMs: NOW - 30_000 } } },
-    nowMs: NOW,
-    topicOverrides: superOverrides,
-    pinnedTopics: ['TOPIC:super'],
-    explicitTopicsOnly: true,
-    t: createI18n('zh-CN'),
-  });
-  const afterSettleOne = settledOne.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:pinned-topics/req:TOPIC:super'));
-  assert.deepEqual(afterSettleOne.map(it => it.cascadeId), ['c-run', 'c-blue', 'c-p2', 'c-p3', 'c-p4']);
-  assert.equal(settledOne.find(it => it.id === 'header-agy-req:pinned-topics/req:TOPIC:super')._agyFoldLabel, '另 3 条 ▸');
-
-  const settledTwo = api.buildVirtualItemsForDims(superConvs, ['status', 'topic'], {
-    inbox: {
-      ...superInbox,
-      settled: {
-        ...superInbox.settled,
-        'c-p1': { atMs: NOW - 1_000, updatedMs: NOW - 30_000 },
-        'c-p2': { atMs: NOW - 1_000, updatedMs: NOW - 40_000 },
-      },
-    },
-    nowMs: NOW,
-    topicOverrides: superOverrides,
-    pinnedTopics: ['TOPIC:super'],
-    explicitTopicsOnly: true,
-    t: createI18n('zh-CN'),
-  });
-  const afterSettleTwo = settledTwo.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:pinned-topics/req:TOPIC:super'));
-  assert.deepEqual(afterSettleTwo.map(it => it.cascadeId), ['c-run', 'c-blue', 'c-p3', 'c-p4']);
-  assert.equal(settledTwo.find(it => it.id === 'header-agy-req:pinned-topics/req:TOPIC:super')._agyFoldLabel, '另 4 条 ▸');
+  chats.find(c => c.id === 'old').markedAsUnread = true;
+  assert.deepEqual(visible(render(false)), ['blocked', 'blue', 'newest', 'old', 'run']);
+  chats.find(c => c.id === 'blue').isUnread = false;
+  assert.deepEqual(visible(render(false, 'blue')), ['blocked', 'blue', 'newest', 'old', 'run']);
+  assert.deepEqual(visible(render(false, 'run')), ['blocked', 'newest', 'old', 'run']);
 
   // Hover controls seam: syncRowInboxControls derives effectiveBucket from heldBucket for topic_held rows
   const syncBody = fnBody('syncRowInboxControls');

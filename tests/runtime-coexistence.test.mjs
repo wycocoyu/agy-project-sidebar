@@ -262,7 +262,7 @@ test('Requirement, Status + Requirement, and Requirement + Status produce distin
   });
   assert.ok(expandedItems.some(x => x.type === 'row' && x.cascadeId === 'r12-old1'));
   assert.ok(expandedItems.some(x => x.type === 'row' && x.cascadeId === 'r12-old2'));
-  assert.ok(expandedItems.some(x => x._agyKind === 'req-header' && x._agyFoldKey === foldKey && x._agyFoldLabel.includes('收起')));
+  assert.ok(expandedItems.some(x => x._agyKind === 'req-header' && x._agyFoldKey === foldKey && x._agyFoldLabel === '收纳'));
 
   // Idle section: collapsed req headers interleave with unwrapped untagged rows in isUnread -> latestMs order
   const idleSlice = itemsSR.slice(idleIdx + 1);
