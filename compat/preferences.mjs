@@ -24,6 +24,7 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   pinnedTopics: [],
   groupIdleAtMs: Object.freeze({}),
   inboxCompactLatest: false,
+  compactSingleLine: true,
 });
 
 function toNonNegInt(value, fallback = 0) {
@@ -160,6 +161,10 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     ? raw.inboxCompactLatest
     : (typeof base.inboxCompactLatest === 'boolean' ? base.inboxCompactLatest : DEFAULT_PREFERENCES.inboxCompactLatest);
 
+  const compactSingleLine = typeof raw.compactSingleLine === 'boolean'
+    ? raw.compactSingleLine
+    : (typeof base.compactSingleLine === 'boolean' ? base.compactSingleLine : DEFAULT_PREFERENCES.compactSingleLine);
+
   let rawOverrides = base.topicOverrides;
   if ('topicOverrides' in raw) {
     rawOverrides = raw.topicOverrides;
@@ -186,6 +191,7 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     pinnedTopics,
     groupIdleAtMs,
     inboxCompactLatest,
+    compactSingleLine,
   };
 }
 
