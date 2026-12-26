@@ -431,6 +431,104 @@ test('a one-entry inbox gets no toggle when compact is off and still gets one wh
   assert.equal(compactToggleOf(soloOn)['data-agy-active'], '1', 'with compact on this button is the only way back out of the mode, so it has to stay');
 });
 
+test('a topic moves as one unit while inbox counts, actions and row controls target only pending chats', () => {
+  const topic = { key: 'TOPIC:support', label: 'Support' };
+  const chats = Array.from({ length: 20 }, (_, i) => idleConv('m' + i, i ? 48 + i : 1));
+  const opts = {
+    inbox: { ...INBOX_PREFS, compactSingleLine: true },
+    groupIdleAtMs: { [topic.key]: NOW - 1000 },
+    topicOverrides: Object.fromEntries(chats.map(c => [c.id, topic])),
+    nowMs: NOW, explicitTopicsOnly: true, outMetaById: new Map(),
+  };
+  const render = extra => api.buildVirtualItemsForDims(chats, ['status', 'topic'], { ...opts, ...extra });
+  const check = (items, path, count) => {
+    const groups = items.filter(i => i._agyTopicKey === topic.key || i._agyPreview?.topicKey === topic.key);
+    assert.equal(groups.length, 1);
+    const [group] = groups;
+    assert.equal(group.id, 'header-agy-req:' + path + '/req:' + topic.key);
+    assert.equal(group._agyTotal, 20);
+    assert.equal(items.find(i => i.id === 'header-inbox').count, count);
+    return group;
+  };
+  const items = render();
+  const header = check(items, 'inbox', 1);
+  assert.equal(header._agyFoldCount, 19);
+  assert.deepEqual(items.filter(i => i.type === 'row').map(i => i.id), ['m0']);
+  assert.deepEqual(items.find(i => i.id === 'header-inbox')._agySettleableIds, ['m0']);
+  assert.equal(opts.outMetaById.get('m1').bucket, 'idle');
+  const expanded = render({ expandedReadIdleKeys: [header._agyFoldKey] });
+  assert.deepEqual(expanded.filter(i => i.type === 'row').map(i => i.id), chats.map(c => c.id));
+
+  chats[3].isUnread = true;
+  const signals = render({ topicPinnedIds: ['m4'], activeChatId: 'm5' });
+  check(signals, 'inbox', 1);
+  assert.deepEqual(signals.filter(i => i.type === 'row').map(i => i.id).sort(), ['m0', 'm3', 'm4', 'm5']);
+  assert.deepEqual(signals.find(i => i.id === 'header-inbox')._agyUnreadIds, []);
+
+  chats[1].statusGroup = 'in_progress';
+  check(render(), 'status:in_progress', 0);
+  chats[2].statusGroup = 'blocked';
+  check(render(), 'status:blocked', 0);
+  check(render({ pinnedTopics: [topic.key] }), 'pinned-topics', 0);
+  chats[1].statusGroup = chats[2].statusGroup = 'idle';
+  check(render(), 'inbox', 1);
+  const settled = { m0: { updatedMs: chats[0].updatedAtMs, atMs: NOW } };
+  const idle = render({ inbox: { ...opts.inbox, settled }, activeChatId: 'm5' });
+  check(idle, 'status:idle', 0);
+  assert.ok(idle.some(i => i.cascadeId === 'm5'));
+  check(render({ inbox: { ...opts.inbox, settled, followUp: { m2: NOW } } }), 'inbox', 1);
+});
+
+test('one topic keeps its placement and expansion through project and status changes', () => {
+  const topic = { key: 'TOPIC:one', label: 'One' };
+  const chats = ['blocked', 'in_progress', 'idle'].map((statusGroup, i) =>
+    idleConv('c' + i, i ? 48 : 1, { statusGroup, projectKey: 'p' + i, repoName: 'r' + i, envKind: i ? 'cloud' : 'local' }));
+  const opts = {
+    inbox: { ...INBOX_PREFS, compactSingleLine: true }, nowMs: NOW, explicitTopicsOnly: true,
+    topicOverrides: Object.fromEntries(chats.map(c => [c.id, topic])),
+  };
+  const render = (dims, extra = {}) => api.buildVirtualItemsForDims(chats, dims, { ...opts, ...extra });
+  for (const dim of ['project', 'repo', 'location']) {
+    const items = render([dim, 'status', 'topic']);
+    const groups = items.filter(i => i._agyTopicKey === topic.key);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0]._agyTotal, 3);
+    assert.match(groups[0].id, /status:blocked/);
+  }
+  const dims = ['status', 'topic'];
+  const show = { collapsedKeys: ['exp:topic:TOPIC:one'] };
+  const running = render(dims, show).find(i => i._agyTopicKey === topic.key);
+  chats.forEach(c => { c.statusGroup = 'idle'; });
+  const inbox = render(dims, { ...show, expandedReadIdleKeys: [running._agyFoldKey] });
+  assert.equal(inbox.filter(i => i.type === 'row').length, 3);
+  const hide = { collapsedKeys: ['col:topic:TOPIC:one'] };
+  assert.equal(render(dims, hide).filter(i => i.type === 'row').length, 0);
+  const plan = api.resolveRevealPlan(chats, dims, 'c2', { ...opts, ...hide });
+  assert.equal(plan.found, true);
+  const idle = render(dims, { ...show, nowMs: NOW + 25 * HR, expandedReadIdleKeys: plan.readIdleKeys });
+  assert.equal(idle.find(i => i.id === 'header-inbox').count, 0);
+  assert.equal(idle.filter(i => i.type === 'row').length, 3);
+});
+
+test('reveal finds folded topic history behind inbox collapse, compact mode and paging', () => {
+  const rows = Array.from({ length: 42 }, (_, i) => idleConv('recent' + i, (i + 1) / 100));
+  rows.push(idleConv('older', 60));
+  const topic = { key: 'TOPIC:later', label: 'Later' };
+  const opts = {
+    inbox: { ...INBOX_PREFS, inboxCompactLatest: true, compactSingleLine: true },
+    topicOverrides: { recent41: topic, older: topic }, nowMs: NOW,
+    explicitTopicsOnly: true, collapsedKeys: ['col:inbox'],
+  };
+  const plan = api.resolveRevealPlan(rows, ['status', 'topic'], 'older', opts);
+  assert.equal(plan.found, true);
+  assert.equal(plan.inboxCompactExpand, true);
+  assert.ok(plan.limitPatches['inbox:list'] >= 42);
+  assert.deepEqual(plan.toggleOps, [{ toggleKey: 'col:inbox', action: 'delete' }]);
+  assert.ok(plan.readIdleKeys.includes('inbox/req:TOPIC:later'));
+  assert.equal(plan.items.filter(i => i._agyTopicKey === topic.key).length, 1);
+  assert.equal(plan.items.filter(i => i.id === 'older').length, 1);
+});
+
 test('removing a topic from inbox preserves unread state, other topics and memberships, and restores bookmarks on undo', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-topic-inbox-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
