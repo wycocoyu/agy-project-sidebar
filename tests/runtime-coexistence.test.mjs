@@ -711,7 +711,7 @@ test('2.35.0 additive mode yields to native single-dim/None, respects subtitleCo
   assert.ok(idxMul10Upd > 0 && idxMul20Upd > idxMul10Upd);
 });
 
-test('per-group Mark all as read collects _agyUnreadIds, invokes native batch updateConversationAnnotations with Undo, and patches 2.35.0 surface Fiber cleanly', async () => {
+test('per-group Mark all as read collects _agyUnreadIds, invokes native batch updateConversationAnnotations with Undo, and patches 2.35.0 surface Fiber cleanly', async t => {
   const widgetMount = require('../compat/sidebar-widget.cjs');
   const {
     buildVirtualItemsForDims,
@@ -835,6 +835,9 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     };
     const topbarHostEl = makeFakeNode('div');
     const attentionHost = makeFakeNode('div');
+    const viewport = { clientHeight: 400, scrollHeight: 1000, scrollTop: 600 };
+    const windowEvents = new Map();
+    let focused = false;
     listDomEl.getBoundingClientRect = () => ({ width: 360 });
     listDomEl.scrollHeight = listDomEl.clientHeight = 400;
     listDomEl.closest = sel => sel === '.bg-sidebar' ? { firstElementChild: attentionHost, querySelectorAll: () => [] } : null;
@@ -844,7 +847,10 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
       createElement: tag => makeFakeNode(tag),
       createElementNS: (_ns, tag) => makeFakeNode(tag),
       getElementById: id => attentionHost.children.find(c => c.id === id),
+      visibilityState: 'visible',
+      hasFocus: () => focused,
       querySelector: sel => {
+        if (sel.includes('autoscroll-viewport')) return viewport;
         if (sel === '[data-testid="conversation-list-sidebar"]') return listDomEl;
         if (sel === '.agy-layout-vars') return topbarHostEl;
         return null;
@@ -863,8 +869,8 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
       __agyProjectSidebarI18nFactory: require('../compat/i18n.cjs'),
       innerWidth: 1200,
       innerHeight: 800,
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(name, fn) { windowEvents.set(name, fn); },
+      removeEventListener(name, fn) { if (windowEvents.get(name) === fn) windowEvents.delete(name); },
       __agyProjectSidebarHost: {
         getTree: async () => ({
           projects: [{ id: 'p1', name: 'Alpha' }],
@@ -912,36 +918,50 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(history.isCollapsed, true);
     assert.equal(history.count, 4);
     sync();
-    const attention = attentionHost.children.find(c => c.id === 'agy-sidebar-attention');
-    assert.equal(attention.textContent, '3 条未读');
+    const group = attentionHost.children.find(c => c.id === 'agy-sidebar-attention');
+    const [waiting, unread] = group.children;
+    assert.equal(waiting.hidden, true);
+    assert.equal(unread.hidden, false);
+    assert.equal(unread.textContent, '3 条未读');
     convs[0].statusGroup = 'blocked';
     convs[1].statusGroup = 'in_progress';
     const busy = listFiber.type(listFiber.memoizedProps).props;
     sync();
-    assert.equal(attention.textContent, '1 条等你');
-    assert.equal(attention.attrs['aria-label'], '1 条等你');
-    assert.equal(attention.attrs['data-count'], '1');
+    assert.equal(waiting.textContent, '1 条等你');
+    assert.equal(waiting.attrs['aria-label'], '1 条等你');
+    assert.equal(waiting.attrs['data-count'], '1');
+    assert.equal(unread.textContent, '1 条未读');
+    assert.equal(group.attrs['data-dual'], 'true');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const opened = [];
     const wrap = { ...makeFakeNode('div'), scrollIntoView() {} };
     const oldQuery = listDomEl.querySelectorAll;
     listDomEl.querySelectorAll = sel => sel.includes('conversation-row-sidebar') ? ['u-3', 'u-1'].map(id => ({
+      ...makeFakeNode('div'),
       getAttribute: () => id,
-      querySelector: () => ({ closest: () => wrap, click: () => opened.push(id) }),
+      querySelector: selector => selector === 'a[href]' ? { ...makeFakeNode('a'), closest: () => wrap, click: () => opened.push(id) } : null,
     })) : [];
-    attention.click();
+    waiting.click();
+    await new Promise(resolve => setImmediate(resolve));
+    unread.click();
     await new Promise(resolve => setImmediate(resolve));
     listDomEl.querySelectorAll = oldQuery;
-    assert.deepEqual(opened, ['u-1']);
-    assert.equal(attention.textContent, '1 条等你');
+    assert.deepEqual(opened, ['u-1', 'u-3']);
+    const revealed = listFiber.type(listFiber.memoizedProps).props;
+    const revealedHistory = revealed.items.find(x => x.id === 'header-status-idle');
+    assert.equal(revealedHistory.isCollapsed, false);
+    revealed.customHeaderRenderer(revealedHistory).props.children[0].props.onClick({ stopPropagation() {} });
+    assert.equal(waiting.textContent, '1 条等你');
     assert.equal(busy.items.find(x => x.id === 'header-status-blocked').label, '待处理');
     assert.equal(busy.items.find(x => x.id === 'header-status-in-progress').label, '处理中');
     convs[0].statusGroup = convs[1].statusGroup = 'idle';
     listFiber.type(listFiber.memoizedProps);
     sync();
-    assert.equal(attention.textContent, '3 条未读');
-    assert.equal(attention.attrs['data-count'], '3');
+    assert.equal(unread.textContent, '3 条未读');
+    assert.equal(unread.attrs['data-count'], '3');
+    assert.equal(waiting.hidden, true);
     let removed = false;
-    attention.remove = () => { removed = true; };
+    group.remove = () => { removed = true; };
     const read = convs.map(c => c.isUnread);
     convs.forEach(c => { c.isUnread = false; });
     listFiber.type(listFiber.memoizedProps);
@@ -997,6 +1017,58 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(calls.length, 3);
     assert.deepEqual(calls[2].ids, ['u-1', 'u-2', 'u-3']);
 
+    // The open chat can finish while AGY is unfocused, even if the native view timestamp advances.
+    const summary = { status: 2, stepCount: 1, lastModifiedTime: { seconds: 1000 } };
+    const summaries = {
+      'r-1': summary,
+      'u-3': { status: 1, lastModifiedTime: { seconds: 1000 }, annotations: { lastUserViewTime: { seconds: 1001 } } },
+      other: { status: 1, lastModifiedTime: { seconds: 1001 } },
+    };
+    const context = listFiber.dependencies.firstContext;
+    context.next = { memoizedValue: { store: { getState: () => ({ trajectorySummaries: { summaries } }) } } };
+    const refresh = () => {
+      listFiber.type(listFiber.memoizedProps);
+      sync();
+    };
+    refresh();
+    assert.equal(unread.textContent, '1 条未读');
+    Object.assign(summary, { status: 1, stepCount: 2, lastModifiedTime: { seconds: 1002 },
+      annotations: { lastUserViewTime: { seconds: 1003 } } });
+    refresh();
+    t.mock.timers.tick(2000);
+    refresh();
+    assert.equal(unread.textContent, '2 条未读');
+    focused = true;
+    windowEvents.get('focus')();
+    t.mock.timers.tick(300);
+    focused = false;
+    windowEvents.get('blur')();
+    t.mock.timers.tick(2000);
+    focused = true;
+    viewport.scrollTop = 10;
+    windowEvents.get('focus')();
+    t.mock.timers.tick(2000);
+    refresh();
+    assert.equal(unread.textContent, '2 条未读');
+    viewport.scrollTop = 600;
+    windowEvents.get('scroll')({ target: { matches: () => true } });
+    t.mock.timers.tick(1000);
+    refresh();
+    assert.equal(unread.textContent, '1 条未读');
+    summary.waitingSteps = [{}];
+    refresh();
+    t.mock.timers.tick(2000);
+    refresh();
+    assert.equal(waiting.hidden, false);
+    assert.equal(waiting.textContent, '1 条等你');
+    assert.equal(unread.textContent, '1 条未读');
+    summary.waitingSteps = [];
+    summary.status = 2;
+    refresh();
+    assert.equal(waiting.hidden, true);
+    context.next = null;
+    t.mock.timers.reset();
+
     // 2) History surface ('background') is detected cleanly
     const histOut = listFiber.type({ ...listFiber.memoizedProps, surface: 'background' });
     assert.ok(histOut.props.items.every(x => x.id !== 'section-pinned'));
@@ -1011,6 +1083,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     // Reset to native single-dim via dispose + remount with null groupByDimensions
     fakeWin.__agyProjectSidebarDispose?.();
     assert.equal(fakeWin.CSS.highlights.has('agy-session-prefix'), false);
+    assert.equal(windowEvents.size, 0);
     widgetMount({ updateConversationAnnotations: ctxObj.updateConversationAnnotations });
     await new Promise(resolve => setTimeout(resolve, 10));
     const nativeOut = listFiber.type(yieldedProps);
