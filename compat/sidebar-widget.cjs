@@ -3343,11 +3343,14 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
     width: 6px;
     height: 6px;
   }
+  .agy-native-hdr-btn > span:first-child {
+    gap: 2px;
+  }
   .agy-native-hdr-btn > span > :has(.agy-native-glyph) {
     width: 16px;
   }
   .agy-due-btn {
-    margin-inline: 3px 1px;
+    margin-inline: 4px 1px;
     padding-inline: 3px;
     font-size: 11px;
   }
