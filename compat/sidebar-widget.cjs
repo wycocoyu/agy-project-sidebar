@@ -489,12 +489,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       showNewTopic: true,
       showMoveSubmenu: items.length > 0,
       showMore: sorted.length > limit,
+      showPinInTopic: Boolean(input.inTopic),
+      isPinnedInTopic: Boolean(input.isPinnedInTopic),
       showRemove: Boolean(input.hasTopicOverride) && !Boolean(input.alreadyUnassigned),
     };
   }
 
   const NATIVE_CTX_NEW_TOPIC_ID = 'agy-ctx-new-topic';
   const NATIVE_CTX_MOVE_TOPIC_ID = 'agy-ctx-move-topic';
+  const NATIVE_CTX_PIN_IN_TOPIC_ID = 'agy-ctx-pin-in-topic';
   const NATIVE_CTX_REMOVE_TOPIC_ID = 'agy-ctx-remove-topic';
   const NATIVE_MENU_MAX_TOPICS = 50;
   const CONVERSATION_MENU_ANCHOR_IDS = ['rename', 'pin', 'delete', 'archive', 'mark-read'];
@@ -555,6 +558,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const handlers = input.handlers instanceof Map ? input.handlers : new Map();
     const onNewTopic = input.onNewTopic || (id => startTopicNaming(id));
     const onMove = input.onMove || ((id, topic) => moveConversationToTopic(id, topic));
+    const onTogglePinInTopic = input.onTogglePinInTopic || (id => togglePinConversationInTopic(id));
     const onRemove = input.onRemove || (id => removeConversationFromTopic(id));
     const register = (id, onClick) => {
       handlers.set(id, onClick);
@@ -584,6 +588,15 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         type: 'submenu',
         label: labels.ctxMoveToTopic,
         items: subItems,
+      });
+    }
+    if (spec.showPinInTopic) {
+      actions.push({
+        id: NATIVE_CTX_PIN_IN_TOPIC_ID,
+        label: spec.isPinnedInTopic
+          ? (labels.ctxUnpinInTopic || 'Unpin from topic')
+          : (labels.ctxPinInTopic || 'Pin in topic'),
+        onClick: register(NATIVE_CTX_PIN_IN_TOPIC_ID, () => onTogglePinInTopic(convId)),
       });
     }
     if (spec.showRemove) {
@@ -752,6 +765,30 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     };
   }
 
+  function toggleTopicPinnedConversation(topicPinnedIds, convId) {
+    const current = (Array.isArray(topicPinnedIds) ? topicPinnedIds : [])
+      .map(id => (typeof id === 'string' ? id.trim() : ''))
+      .filter(Boolean);
+    const id = typeof convId === 'string' ? convId.trim() : '';
+    if (!id) return { next: current, pinned: false, changed: false };
+    const isPinned = current.includes(id);
+    return {
+      next: isPinned ? current.filter(x => x !== id) : [id, ...current],
+      pinned: !isPinned,
+      changed: true,
+    };
+  }
+
+  function removeTopicPinnedConversations(topicPinnedIds, convIds) {
+    const current = (Array.isArray(topicPinnedIds) ? topicPinnedIds : [])
+      .map(id => (typeof id === 'string' ? id.trim() : ''))
+      .filter(Boolean);
+    const drop = new Set((Array.isArray(convIds) ? convIds : []).map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean));
+    if (drop.size === 0 || current.length === 0) return { next: current, changed: false };
+    const next = current.filter(id => !drop.has(id));
+    return { next, changed: next.length !== current.length };
+  }
+
   function buildTopicHeaderMenuActions(input = {}) {
     const t = input.t || {};
     return [
@@ -886,22 +923,33 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return `${d.getMonth() + 1}/${d.getDate()}`;
   }
 
-  function compareInternalRows(a, b, sortBy = 'last_updated') {
+  function compareInternalRows(a, b, sortBy = 'last_updated', pinRank = null) {
     const rank = c => {
       const sg = getStatusGroup(c);
       if (sg === 'blocked') return 0;
       if (sg === 'in_progress') return 1;
-      return c.isUnread ? 2 : 3;
+      if (pinRank && pinRank.has(c.id)) return 2;
+      return c.isUnread ? 3 : 4;
     };
     const ra = rank(a);
     const rb = rank(b);
     if (ra !== rb) return ra - rb;
+    if (ra === 2 && pinRank) {
+      return pinRank.get(a.id) - pinRank.get(b.id);
+    }
     return getSortTimestampMs(b, sortBy) - getSortTimestampMs(a, sortBy);
   }
 
-  function buildReqClusters(convs, sortBy = 'last_updated') {
+  function buildReqClusters(convs, sortBy = 'last_updated', topicPinnedIds = null) {
     const byReq = new Map();
     const standaloneRows = [];
+    let pinRank = null;
+    if (Array.isArray(topicPinnedIds) && topicPinnedIds.length > 0) {
+      pinRank = new Map();
+      topicPinnedIds.forEach((id, idx) => {
+        if (typeof id === 'string' && id && !pinRank.has(id)) pinRank.set(id, idx);
+      });
+    }
     for (const c of convs) {
       if (c.reqKind && c.reqKind !== 'inbox' && c.reqKey && c.reqKey !== 'INBOX') {
         if (!byReq.has(c.reqKey)) byReq.set(c.reqKey, []);
@@ -914,7 +962,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const clusters = [];
     for (const [reqKey, groupItems] of byReq.entries()) {
       if (!groupItems.length) continue;
-      const sorted = [...groupItems].sort((a, b) => compareInternalRows(a, b, sortBy));
+      const sorted = [...groupItems].sort((a, b) => compareInternalRows(a, b, sortBy, pinRank));
       let blockedCount = 0;
       let runningCount = 0;
       let unreadCount = 0;
@@ -1155,6 +1203,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     const { expandedReadIdleGroups, activeChatId, t = {} } = opts;
     const metaById = opts.inboxMetaById instanceof Map ? opts.inboxMetaById : null;
+    const topicPinnedSet = new Set(Array.isArray(opts.topicPinnedIds) ? opts.topicPinnedIds : []);
     const latest = headerTarget ? latestConversation(items) : null;
     const visibleNow = [];
     const foldedReadIdle = [];
@@ -1162,7 +1211,8 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     for (const it of items) {
       const meta = metaById ? metaById.get(it.id) : null;
       const isUnread = Boolean(it.isUnread || it.markedAsUnread || meta?.isManualUnread);
-      const keepVisible = headerTarget ? it === latest : meta?.isFollowUp;
+      const isPinnedInTopic = topicPinnedSet.has(it.id);
+      const keepVisible = headerTarget ? (it === latest || isPinnedInTopic) : (Boolean(meta?.isFollowUp) || isPinnedInTopic);
       if (isActiveConv(it) || isUnread || it.id === activeChatId || keepVisible) {
         visibleNow.push(it);
         continue;
@@ -1395,7 +1445,9 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
   function buildInboxTopicGroupedItems(visible, opts) {
     const sortBy = opts.sortBy || 'last_updated';
-    const { clusters } = buildReqClusters(visible.map(e => e.conv), sortBy);
+    const topicPinnedIds = Array.isArray(opts.topicPinnedIds) ? opts.topicPinnedIds : [];
+    const topicPinnedSet = new Set(topicPinnedIds);
+    const { clusters } = buildReqClusters(visible.map(e => e.conv), sortBy, topicPinnedIds);
     const clusterByKey = new Map(clusters.map(c => [c.reqKey, c]));
     const entryById = new Map(visible.map(e => [e.conv.id, e]));
     const pinnedKeys = Array.isArray(opts.pinnedTopics) ? opts.pinnedTopics : [];
@@ -1443,6 +1495,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
             toggleKey, label: cluster.label, count: cluster.items.length,
             unread: hidden.some(e => e.conv.isUnread || e.conv.markedAsUnread || e.cls.isManualUnread),
             followUp: hidden.some(e => e.cls.isFollowUp),
+            pinned: cluster.items.some(it => topicPinnedSet.has(it.id)),
           },
         });
         return;
@@ -1465,7 +1518,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       for (const it of cluster.items) {
         const cls = entryById.get(it.id)?.cls;
         const isUnreadItem = Boolean(it.isUnread || it.markedAsUnread || cls?.isManualUnread);
-        const isPinnedOrActive = Boolean(cls?.isFollowUp) || Boolean(opts.activeChatId && it.id === opts.activeChatId);
+        const isPinnedOrActive = Boolean(cls?.isFollowUp) || topicPinnedSet.has(it.id) || Boolean(opts.activeChatId && it.id === opts.activeChatId);
         if (isUnreadItem || isPinnedOrActive) {
           visibleNow.push(it);
         } else if (pendingReadShown < TOPIC_PENDING_READ_LIMIT) {
@@ -1706,7 +1759,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   function buildStatusRequirementItems(convs, prefixPath, depth, opts) {
     const { t, isHistory } = opts;
     const sortBy = opts.sortBy || 'last_updated';
-    const { clusters, standaloneRows } = buildReqClusters(convs, sortBy);
+    const { clusters, standaloneRows } = buildReqClusters(convs, sortBy, opts.topicPinnedIds);
 
     const buckets = {
       blocked: { key: 'blocked', nativeId: 'status-blocked', label: t.statusBlocked, iconName: 'error', entries: [], rawCount: 0 },
@@ -1853,7 +1906,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   function buildRequirementOnlyItems(convs, prefixPath, depth, opts) {
     const { t } = opts;
     const sortBy = opts.sortBy || 'last_updated';
-    const { clusters, standaloneRows } = buildReqClusters(convs, sortBy);
+    const { clusters, standaloneRows } = buildReqClusters(convs, sortBy, opts.topicPinnedIds);
     const sortedClusters = orderByPinnedTopics(sortReqClusters(clusters), opts.pinnedTopics);
 
     const pageKey = prefixPath || 'root:requirement';
@@ -2082,7 +2135,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 
     const [headDim, ...restDims] = dims;
     if (headDim === 'topic') {
-      const { clusters, standaloneRows } = buildReqClusters(convs, sortBy);
+      const { clusters, standaloneRows } = buildReqClusters(convs, sortBy, opts.topicPinnedIds);
       const sortedClusters = orderByPinnedTopics(sortReqClusters(clusters), opts.pinnedTopics);
       const pageKey = prefixPath ? `${prefixPath}/req:groups` : 'root:requirement';
       const visible = sliceWithReveal(sortedClusters, 40, pageKey, c => c.items.some(opts?._revealMatchFn || (() => false)), opts);
@@ -2249,12 +2302,13 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     const dimList = normalizeDims(dims);
 
     const stickyTopics = dimList.includes('topic') && !isHistory;
+    const topicPinnedIds = Array.isArray(opts.topicPinnedIds) ? opts.topicPinnedIds : [];
     const topicGroups = [];
     const topicHeldById = new Map();
     const groupCtxById = new Map();
     let stickyClusters = [];
     if (stickyTopics) {
-      const { clusters } = buildReqClusters(scoped, sortBy);
+      const { clusters } = buildReqClusters(scoped, sortBy, topicPinnedIds);
       stickyClusters = clusters;
       const anchors = opts.groupIdleAtMs && typeof opts.groupIdleAtMs === 'object' ? opts.groupIdleAtMs : {};
       for (const cluster of stickyClusters) {
@@ -2291,6 +2345,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       groupInboxByTopic: dimList.includes('topic'),
       compactSingleLine: inboxPrefs?.compactSingleLine === true,
       pinnedTopics: Array.isArray(opts.pinnedTopics) ? opts.pinnedTopics : [],
+      topicPinnedIds,
       inboxCompactLatest: opts.inboxCompactLatest === true || (Boolean(inboxPrefs) && inboxPrefs.inboxCompactLatest === true),
       inboxCompactExpanded: opts.inboxCompactExpanded === true,
       _revealMatchFn: opts._revealMatchFn,
@@ -2668,6 +2723,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   const OVERLAY_MENU_ITEM_CLS = 'agy-overlay-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground justify-between';
   const CTX_NEW_TOPIC_TESTID = 'conversation-new-topic-menu-item';
   const CTX_MOVE_TOPIC_TESTID = 'conversation-move-topic-submenu';
+  const CTX_PIN_IN_TOPIC_TESTID = 'conversation-pin-in-topic-menu-item';
   const CTX_REMOVE_TOPIC_TESTID = 'conversation-remove-topic-menu-item';
   const CTX_MOVE_MORE_TESTID = 'conversation-move-topic-more-menu-item';
   const MOVE_TOPIC_POPOVER_ID = 'agy-move-topic-popover';
@@ -2689,6 +2745,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       explicitTopicsOnly: true,
       topicOverrides: {},
       pinnedTopics: [],
+      topicPinnedIds: [],
       groupIdleAtMs: {},
       inboxCompactLatest: false,
       compactSingleLine: true,
@@ -2776,6 +2833,10 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       markGroupConversationsAsRead,
       orderByPinnedTopics,
       togglePinnedTopic,
+      toggleTopicPinnedConversation,
+      removeTopicPinnedConversations,
+      CTX_PIN_IN_TOPIC_TESTID,
+      NATIVE_CTX_PIN_IN_TOPIC_ID,
       topicMemberId,
       buildTopicHeaderMenuActions,
       topicDeltaFromPrev,
@@ -2858,7 +2919,12 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       ctxNewTopic: raw.ctxNewTopic || 'New topic & assign',
       ctxMoveToTopic: raw.ctxMoveToTopic || 'Move to topic',
       ctxMoreTopics: raw.ctxMoreTopics || 'More…',
+      ctxPinInTopic: raw.ctxPinInTopic || 'Pin in topic',
+      ctxUnpinInTopic: raw.ctxUnpinInTopic || 'Unpin from topic',
       ctxRemoveFromTopic: raw.ctxRemoveFromTopic || 'Remove from topic',
+      topicRowPinnedBadge: raw.topicRowPinnedBadge || 'Pinned in topic',
+      toastPinnedInTopic: raw.toastPinnedInTopic || 'Pinned in topic',
+      toastUnpinnedInTopic: raw.toastUnpinnedInTopic || 'Unpinned from topic',
       ctxTopicInlinePlaceholder: raw.ctxTopicInlinePlaceholder || 'New topic name',
       ctxTopicExists: raw.ctxTopicExists || 'Existing topic, assigning to it',
       ctxBridgeUnavailable: raw.ctxBridgeUnavailable || 'Topic write unavailable',
@@ -3309,6 +3375,19 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   top: 0;
   width: 6px;
   height: 6px;
+}
+.agy-topic-row-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 6px;
+  margin-right: -4px;
+  flex-shrink: 0;
+  color: var(--primary, #2563eb);
+  opacity: 0.82;
+  pointer-events: none;
 }
 .agy-inbox-controls {
   display: inline-flex;
@@ -3868,6 +3947,20 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     return Boolean(ov && String(ov.key || '').toUpperCase() !== 'INBOX');
   }
 
+  function conversationIsInTopic(convId) {
+    const scoped = state.scopedById.get(convId);
+    if (scoped) {
+      return Boolean(scoped.reqKind && scoped.reqKind !== 'inbox' && scoped.reqKey && scoped.reqKey !== 'INBOX' && !isPendingTopicKey(scoped.reqKey));
+    }
+    const ov = conversationTopicOverride(convId);
+    return Boolean(ov && String(ov.key || '').toUpperCase() !== 'INBOX' && !isPendingTopicKey(ov.key));
+  }
+
+  function conversationIsPinnedInTopic(convId) {
+    const list = Array.isArray(state.prefs.topicPinnedIds) ? state.prefs.topicPinnedIds : [];
+    return list.includes(convId);
+  }
+
   function effectiveTopicOverrides() {
     const base = state.prefs.topicOverrides && typeof state.prefs.topicOverrides === 'object'
       ? state.prefs.topicOverrides
@@ -4023,14 +4116,38 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
   function moveConversationToTopic(convId, topic) {
     if (!convId || !topic?.key) return;
+    const prevEntry = conversationTopicOverride(convId);
+    const prevPinnedIds = Array.isArray(state.prefs.topicPinnedIds) ? [...state.prefs.topicPinnedIds] : [];
+    const sameTopic = Boolean(prevEntry && prevEntry.key.toLowerCase() === topic.key.toLowerCase());
     applyTopicEffect({
       type: 'assign',
       convId,
       key: topic.key,
       label: topic.label,
       merged: false,
-      previousEntry: conversationTopicOverride(convId),
+      previousEntry: prevEntry,
     });
+    if (!sameTopic) {
+      const pruned = removeTopicPinnedConversations(prevPinnedIds, [convId]);
+      if (pruned.changed) void updatePrefs({ topicPinnedIds: pruned.next });
+    }
+    closeMoveTopicPopover();
+    closeOpenOverlayMenus();
+  }
+
+  function togglePinConversationInTopic(convId, deps = null) {
+    if (!convId) return;
+    const t = getI18n(state.prefs.language);
+    const prev = Array.isArray(state.prefs.topicPinnedIds) ? [...state.prefs.topicPinnedIds] : [];
+    const res = toggleTopicPinnedConversation(prev, convId);
+    if (!res.changed) return;
+    const applyPrefs = deps?.updatePrefs || updatePrefs;
+    void applyPrefs({ topicPinnedIds: res.next });
+    (deps?.showUndoToast || showUndoToast)(
+      res.pinned ? (t.toastPinnedInTopic || 'Pinned in topic') : (t.toastUnpinnedInTopic || 'Unpinned from topic'),
+      () => void applyPrefs({ topicPinnedIds: prev }),
+    );
+    if (deps) return;
     closeMoveTopicPopover();
     closeOpenOverlayMenus();
   }
@@ -4038,10 +4155,16 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   function removeConversationFromTopic(convId, deps = null) {
     if (!convId) return;
     const previous = conversationTopicOverride(convId);
+    const prevPinnedIds = Array.isArray(state.prefs.topicPinnedIds) ? [...state.prefs.topicPinnedIds] : [];
+    const pruned = removeTopicPinnedConversations(prevPinnedIds, [convId]);
     const t = getI18n(state.prefs.language);
     (deps?.applyTopicEffect || applyTopicEffect)({ type: 'unassign', convId });
+    if (pruned.changed) void (deps?.updatePrefs || updatePrefs)({ topicPinnedIds: pruned.next });
     const patch = previous ? { updates: { [convId]: previous }, remove: [] } : null;
-    (deps?.showSidebarToast || showSidebarToast)(t.ctxRemoveFromTopic, patch ? () => void (deps?.writeTopicPatch || writeTopicPatch)(patch) : null);
+    (deps?.showSidebarToast || showSidebarToast)(t.ctxRemoveFromTopic, (patch || pruned.changed) ? () => {
+      if (patch) void (deps?.writeTopicPatch || writeTopicPatch)(patch);
+      if (pruned.changed) void (deps?.updatePrefs || updatePrefs)({ topicPinnedIds: prevPinnedIds });
+    } : null);
     if (deps) return;
     closeMoveTopicPopover();
     closeOpenOverlayMenus();
@@ -4251,19 +4374,28 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   function ungroupTopic(topicKey) {
     const t = getI18n(state.prefs.language);
     const prevPinned = Array.isArray(state.prefs.pinnedTopics) ? [...state.prefs.pinnedTopics] : [];
+    const prevTopicPinnedIds = Array.isArray(state.prefs.topicPinnedIds) ? [...state.prefs.topicPinnedIds] : [];
+    const members = collectTopicMembers(topicKey);
     const plan = planTopicUngroup({
       topicKey,
-      members: collectTopicMembers(topicKey),
+      members,
       pinnedTopics: prevPinned,
       explicitTopicsOnly: state.prefs.explicitTopicsOnly !== false,
     });
     closeMoveTopicPopover();
     if (!plan) return;
+    const prunedRows = removeTopicPinnedConversations(prevTopicPinnedIds, members.map(m => m.id));
     void writeTopicPatch({ updates: plan.updates, remove: plan.remove });
-    if (plan.pinnedChanged) void updatePrefs({ pinnedTopics: plan.nextPinned });
+    const prefPatch = {};
+    if (plan.pinnedChanged) prefPatch.pinnedTopics = plan.nextPinned;
+    if (prunedRows.changed) prefPatch.topicPinnedIds = prunedRows.next;
+    if (Object.keys(prefPatch).length > 0) void updatePrefs(prefPatch);
     showUndoToast(t.topicToastUngrouped || 'Topic ungrouped (chats kept)', () => {
       void writeTopicPatch(plan.undoPatch);
-      if (plan.pinnedChanged) void updatePrefs({ pinnedTopics: prevPinned });
+      const undoPatch = {};
+      if (plan.pinnedChanged) undoPatch.pinnedTopics = prevPinned;
+      if (prunedRows.changed) undoPatch.topicPinnedIds = prevTopicPinnedIds;
+      if (Object.keys(undoPatch).length > 0) void updatePrefs(undoPatch);
     });
   }
 
@@ -4393,6 +4525,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       groupIdleAtMs: state.prefs.groupIdleAtMs,
       hasTopicOverride: conversationHasTopicOverride(convId),
       alreadyUnassigned: conversationAlreadyUnassigned(convId),
+      inTopic: conversationIsInTopic(convId),
+      isPinnedInTopic: conversationIsPinnedInTopic(convId),
     });
     ensureCtxItem(menu, CTX_NEW_TOPIC_TESTID, t.ctxNewTopic, () => {
       closeOpenOverlayMenus();
@@ -4404,6 +4538,17 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     } else {
       menu.querySelector(`[data-testid="${CTX_MOVE_TOPIC_TESTID}"][data-agy-ctx="true"]`)?.remove();
       closeMoveTopicPopover();
+    }
+    if (spec.showPinInTopic) {
+      ensureCtxItem(
+        menu,
+        CTX_PIN_IN_TOPIC_TESTID,
+        spec.isPinnedInTopic ? t.ctxUnpinInTopic : t.ctxPinInTopic,
+        () => togglePinConversationInTopic(convId, deps),
+        false,
+      );
+    } else {
+      menu.querySelector(`[data-testid="${CTX_PIN_IN_TOPIC_TESTID}"][data-agy-ctx="true"]`)?.remove();
     }
     if (spec.showRemove) {
       ensureCtxItem(menu, CTX_REMOVE_TOPIC_TESTID, t.ctxRemoveFromTopic, () => removeConversationFromTopic(convId, deps), false);
@@ -4445,6 +4590,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       limit: NATIVE_MENU_MAX_TOPICS,
       hasTopicOverride: conversationHasTopicOverride(convId),
       alreadyUnassigned: conversationAlreadyUnassigned(convId),
+      inTopic: conversationIsInTopic(convId),
+      isPinnedInTopic: conversationIsPinnedInTopic(convId),
     });
     return {
       convId,
@@ -4554,6 +4701,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const hint = [t.expandTopicPreview.replace('{n}', String(preview.count)), preview.label];
     if (preview.unread) hint.push(t.unreadInTopic);
     if (preview.followUp) hint.push(t.actionFollowUp);
+    if (preview.pinned) hint.push(t.topicRowPinnedBadge);
     const label = hint.join(' · ');
     if (button?.title === label && button.dataset.toggleKey === preview.toggleKey) return;
     button?.remove();
@@ -4564,8 +4712,33 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     expand.dataset.toggleKey = preview.toggleKey;
     expand.setAttribute('aria-expanded', 'false');
     if (preview.unread) expand.appendChild(el('span', 'agy-native-unread'));
-    if (preview.followUp) expand.appendChild(svgDomIcon(ICON_PATHS.push_pin, 12));
+    if (preview.followUp || preview.pinned) expand.appendChild(svgDomIcon(ICON_PATHS.push_pin, 12));
     row.prepend(expand);
+  }
+
+  function syncTopicPinnedRowBadges(listEl, t) {
+    if (!listEl) return;
+    const pinnedSet = new Set(Array.isArray(state.prefs.topicPinnedIds) ? state.prefs.topicPinnedIds : []);
+    const rows = listEl.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
+    for (const row of rows) {
+      const id = row.getAttribute('data-cascade-id');
+      const meta = id ? state.inboxMetaById.get(id) : null;
+      const inTopicDom = Boolean(row.closest('[data-sidebar-section-id^="agy-nested-d"]'));
+      const showPin = Boolean(id && pinnedSet.has(id) && inTopicDom && !meta?.preview);
+      const existing = row.querySelector('.agy-topic-row-pin');
+      if (!showPin) {
+        existing?.remove();
+        continue;
+      }
+      const tip = t.topicRowPinnedBadge || 'Pinned in topic';
+      if (existing && existing.title === tip) continue;
+      existing?.remove();
+      const pin = el('span', 'agy-topic-row-pin');
+      pin.setAttribute('data-testid', 'agy-topic-row-pin');
+      pin.title = tip;
+      pin.appendChild(svgDomIcon(ICON_PATHS.push_pin, 12));
+      row.prepend(pin);
+    }
   }
 
   function syncRowInboxControls() {
@@ -4576,6 +4749,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const listEl = document.querySelector('[data-testid="conversation-list-sidebar"]');
     const i18n = getI18n(state.prefs.language);
     syncTopicHeldBadges(listEl, i18n);
+    syncTopicPinnedRowBadges(listEl, i18n);
     if (!listEl) return;
     const rows = listEl.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
     const compact = grouped && state.prefs.compactSingleLine;
@@ -5792,6 +5966,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         sortBy: nativeSettings.sortBy,
         topicOverrides: effectiveTopicOverrides(),
         pinnedTopics: state.prefs.pinnedTopics || [],
+        topicPinnedIds: state.prefs.topicPinnedIds || [],
         groupIdleAtMs: state.prefs.groupIdleAtMs,
         outTopicHeldById,
         outTopicGroups,
@@ -6240,6 +6415,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         isHistory: false,
         topicOverrides: effectiveTopicOverrides(),
         pinnedTopics: state.prefs.pinnedTopics || [],
+        topicPinnedIds: state.prefs.topicPinnedIds || [],
         inbox: state.prefs.inboxEnabled !== false ? getInboxPrefsFromState(state.prefs) : undefined,
         inboxCompactExpanded: state.expandedInboxCompact,
         nowMs: Date.now(),
@@ -6475,7 +6651,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     document.getElementById(MENU_INBOX_RETIRE_ID)?.remove();
     document.getElementById(MENU_COMPACT_SINGLE_LINE_ID)?.remove();
     for (const row of document.querySelectorAll('[data-testid="conversation-row-sidebar"]')) syncRowCaption(row, false);
-    for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill, .agy-topic-held')) n.remove();
+    for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill, .agy-topic-held, .agy-topic-row-pin')) n.remove();
     for (const n of document.querySelectorAll('[data-agy-req-groupby]')) n.removeAttribute('data-agy-req-groupby');
     for (const n of document.querySelectorAll('[data-agy-checked]')) n.removeAttribute('data-agy-checked');
     for (const n of document.querySelectorAll('[data-agy-order]')) n.removeAttribute('data-agy-order');

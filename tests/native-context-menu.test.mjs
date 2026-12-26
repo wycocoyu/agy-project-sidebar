@@ -892,7 +892,7 @@ test('A successful takeover blocks the Host once and keeps every Host action rea
     assert.equal(h.shown.length, 1, 'exactly one native menu may be requested per right click');
     const payload = h.shown[0];
     assert.deepEqual(payload.map(x => x.id ?? x.type), [
-      'rename', 'pin', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'agy-ctx-remove-topic', 'delete',
+      'rename', 'pin', 'separator', 'mark-read', 'agy-ctx-new-topic', 'agy-ctx-move-topic', 'agy-ctx-pin-in-topic', 'agy-ctx-remove-topic', 'delete',
     ]);
     assert.equal(payload.every(x => x.type !== 'label'), true, 'a label item would make Electron throw and drop the whole menu');
     const move = payload.find(x => x.id === 'agy-ctx-move-topic');

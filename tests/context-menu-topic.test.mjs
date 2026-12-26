@@ -775,10 +775,9 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
     const slots = menu.children.map(n => n.getAttribute('data-testid'));
     assert.equal(slots.indexOf('conversation-new-topic-menu-item') < slots.indexOf('conversation-copy-submenu'), true);
 
-    // #145: the promoted row is a first-level entry in its own right, so the injected block reads
-    // 新建话题 → 移动到话题 → 移出本话题 and still stays ahead of the Host tail it is inserted before.
+    // #145 + topic-inner-pin: the injected block reads 新建话题 → 移动到话题 → 话题内置顶 → 移出本话题
     assert.deepEqual(ids, [
-      'conversation-new-topic-menu-item', 'conversation-move-topic-submenu', 'conversation-remove-topic-menu-item',
+      'conversation-new-topic-menu-item', 'conversation-move-topic-submenu', 'conversation-pin-in-topic-menu-item', 'conversation-remove-topic-menu-item',
     ], 'exactly one of each first-level topic entry, in contract order');
     assert.equal(slots.indexOf('conversation-remove-topic-menu-item') > slots.indexOf('conversation-move-topic-submenu'), true);
     assert.equal(slots.indexOf('conversation-remove-topic-menu-item') < slots.indexOf('conversation-copy-submenu'), true, 'the promoted row may not spill past the Host tail');
@@ -803,7 +802,8 @@ test('Row context menu attaches the injected topic entries to the DOM tree', asy
     assert.equal(popIds.every(id => id.startsWith('conversation-move-topic-item-')), true, `the popover offers move targets only: ${popIds.join(',')}`);
     assert.equal(popIds.filter(id => id === 'conversation-remove-topic-menu-item').length, 0, '移出本话题 must not be re-offered inside the move popover');
 
-    const removeRow = injected[2];
+    const removeRow = injected.find(n => n.getAttribute('data-testid') === 'conversation-remove-topic-menu-item');
+    assert.ok(removeRow, 'remove row must be present in injected menu items');
     for (const fn of removeRow.listeners.get('click') || []) fn({ preventDefault() {}, stopPropagation() {} });
     assert.deepEqual(patches, [{ updates: {}, remove: ['conv-ctx-1'] }], 'the first-level row writes an unassign delta through the bridge');
     assert.equal(body.children.some(n => n.id === 'agy-move-topic-popover'), false, 'the action must close the move popover it left open');
@@ -1098,10 +1098,10 @@ test('Row context menu keeps the remove entry when the pending placeholder leave
     for (let i = 0; i < 8 && !win.__agyProjectSidebarDiag?.().bridgeAvailable; i += 1) await tick();
     assert.equal(win.__agyProjectSidebarDiag().bridgeAvailable, true, 'renderer bridge never came up');
     const before = await openMenu([
-      'conversation-new-topic-menu-item', 'conversation-move-topic-submenu', 'conversation-remove-topic-menu-item',
+      'conversation-new-topic-menu-item', 'conversation-move-topic-submenu', 'conversation-pin-in-topic-menu-item', 'conversation-remove-topic-menu-item',
     ]);
     assert.deepEqual(before, [
-      'conversation-new-topic-menu-item', 'conversation-move-topic-submenu', 'conversation-remove-topic-menu-item',
+      'conversation-new-topic-menu-item', 'conversation-move-topic-submenu', 'conversation-pin-in-topic-menu-item', 'conversation-remove-topic-menu-item',
     ], 'the seeded catalog topic is what makes this a real before/after pair, not a menu that never renders');
 
     win.__agyProjectSidebarDispose();

@@ -1145,3 +1145,108 @@ test('Codex fusion declutter gates expanded topic right-meta, adds collapsible u
   });
   assert.equal(soloInbox.some(it => it._agyKind === 'ungrouped-header'), false);
 });
+
+test('topic-inner pin ranks above unread/idle below running, stays unfolded in smart-fold, and wires native/DOM menus', () => {
+  const toggleTopicPinnedConversation = need('toggleTopicPinnedConversation');
+  const removeTopicPinnedConversations = need('removeTopicPinnedConversations');
+  assert.deepEqual(toggleTopicPinnedConversation([], 'c1'), { next: ['c1'], pinned: true, changed: true });
+  assert.deepEqual(toggleTopicPinnedConversation(['c1'], 'c1'), { next: [], pinned: false, changed: true });
+  assert.deepEqual(toggleTopicPinnedConversation(['c1'], 'c2'), { next: ['c2', 'c1'], pinned: true, changed: true });
+  assert.deepEqual(toggleTopicPinnedConversation(['c1'], '  '), { next: ['c1'], pinned: false, changed: false });
+  assert.deepEqual(removeTopicPinnedConversations(['c2', 'c1', 'c3'], ['c1']), { next: ['c2', 'c3'], changed: true });
+  assert.deepEqual(removeTopicPinnedConversations(['c2'], ['c9']), { next: ['c2'], changed: false });
+
+  // Inside a pinned idle topic (17-row scenario): running stays top, topic-pinned rows stay unfolded above unread & latest
+  const convs = [
+    { id: 'old-pin-2', title: '旧锚点2', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 48 * HR, projectKey: 'p1' },
+    { id: 'old-pin-1', title: '旧锚点1', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 72 * HR, projectKey: 'p1' },
+    { id: 'unread-1', title: '蓝点会话', statusGroup: 'idle', isUnread: true, updatedAtMs: NOW - 5 * HR, projectKey: 'p1' },
+    { id: 'latest-1', title: '最近会话', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 1 * HR, projectKey: 'p1' },
+    { id: 'hist-1', title: '已读历史1', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 20 * HR, projectKey: 'p1' },
+    { id: 'hist-2', title: '已读历史2', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 30 * HR, projectKey: 'p1' },
+  ];
+  const ov = Object.fromEntries(convs.map(c => [c.id, { key: 'TOPIC:kefu', label: '客服' }]));
+  const items = api.buildVirtualItemsForDims(convs, ['status', 'topic'], {
+    inbox: INBOX_PREFS,
+    nowMs: NOW,
+    topicOverrides: ov,
+    pinnedTopics: ['TOPIC:kefu'],
+    topicPinnedIds: ['old-pin-1', 'old-pin-2'],
+    explicitTopicsOnly: true,
+    t: createI18n('zh-CN'),
+  });
+  const kefuRows = items.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:pinned-topics/req:TOPIC:kefu'));
+  assert.deepEqual(
+    kefuRows.map(it => it.cascadeId),
+    ['old-pin-1', 'old-pin-2', 'unread-1', 'latest-1'],
+    'topic-pinned rows stay at the top in pin order and are never folded behind smart-fold',
+  );
+  const kefuHdr = items.find(it => it.id === 'header-agy-req:pinned-topics/req:TOPIC:kefu');
+  assert.equal(kefuHdr._agyFoldCount, 2, 'only hist-1 and hist-2 are folded');
+  assert.equal(kefuHdr._agyFoldLabel, '另 2 条 ▸');
+
+  // Running row still outranks topic-pinned rows
+  const withRun = [
+    ...convs,
+    { id: 'run-1', title: '运行中', statusGroup: 'in_progress', isUnread: false, updatedAtMs: NOW - 2 * HR, projectKey: 'p1' },
+  ];
+  const ovRun = { ...ov, 'run-1': { key: 'TOPIC:kefu', label: '客服' } };
+  const runItems = api.buildVirtualItemsForDims(withRun, ['status', 'topic'], {
+    inbox: INBOX_PREFS,
+    nowMs: NOW,
+    topicOverrides: ovRun,
+    pinnedTopics: ['TOPIC:kefu'],
+    topicPinnedIds: ['old-pin-1'],
+    explicitTopicsOnly: true,
+    t: createI18n('zh-CN'),
+  });
+  const runRows = runItems.filter(it => it.type === 'row' && String(it.groupId).startsWith('agy-nested-d1:pinned-topics/req:TOPIC:kefu'));
+  assert.equal(runRows[0].cascadeId, 'run-1', 'running row stays above topic-pinned rows');
+  assert.equal(runRows[1].cascadeId, 'old-pin-1', 'topic-pinned row sits right below running row');
+
+  // Compact Inbox preview carries pinned: true when any member is topic-pinned
+  const inboxPreview = api.buildVirtualItemsForDims(
+    [
+      { id: 'in-pin', title: '话题内置顶收件箱', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 4 * HR, projectKey: 'p1' },
+      { id: 'in-new', title: '话题最新收件箱', statusGroup: 'idle', isUnread: false, updatedAtMs: NOW - 1 * HR, projectKey: 'p1' },
+    ],
+    ['status', 'topic'],
+    {
+      inbox: { ...INBOX_PREFS, compactSingleLine: true },
+      nowMs: NOW,
+      topicOverrides: {
+        'in-pin': { key: 'TOPIC:alpha', label: 'Alpha' },
+        'in-new': { key: 'TOPIC:alpha', label: 'Alpha' },
+      },
+      topicPinnedIds: ['in-pin'],
+      explicitTopicsOnly: true,
+      t: createI18n('zh-CN'),
+    },
+  );
+  const previewRow = inboxPreview.find(it => it.type === 'row' && it._agyPreview);
+  assert.ok(previewRow && previewRow._agyPreview.pinned === true, 'compact inbox preview exposes pinned indicator');
+
+  // Menu spec and native injection flip between Pin in topic / Unpin from topic and hide on standalone
+  const zh = createI18n('zh-CN');
+  const pinSpec = api.buildTopicMenuItems({ topics: [], inTopic: true, isPinnedInTopic: false });
+  assert.equal(pinSpec.showPinInTopic, true);
+  assert.equal(pinSpec.isPinnedInTopic, false);
+  const unpinSpec = api.buildTopicMenuItems({ topics: [], inTopic: true, isPinnedInTopic: true });
+  assert.equal(unpinSpec.isPinnedInTopic, true);
+  assert.equal(api.buildTopicMenuItems({ topics: [], inTopic: false }).showPinInTopic, false);
+
+  const handlers = new Map();
+  let toggledId = null;
+  const nativeMenu = api.injectTopicActions([{ id: 'mark-read', label: 'Mark Read' }], {
+    convId: 'old-pin-1',
+    spec: unpinSpec,
+    labels: zh,
+    topics: [],
+    handlers,
+    onTogglePinInTopic: id => { toggledId = id; },
+  });
+  const pinItem = nativeMenu.find(x => x.id === api.NATIVE_CTX_PIN_IN_TOPIC_ID);
+  assert.ok(pinItem && pinItem.label === zh.ctxUnpinInTopic);
+  handlers.get(api.NATIVE_CTX_PIN_IN_TOPIC_ID)();
+  assert.equal(toggledId, 'old-pin-1');
+});

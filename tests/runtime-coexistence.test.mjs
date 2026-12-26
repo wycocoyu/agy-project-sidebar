@@ -71,6 +71,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       explicitTopicsOnly: true,
       topicOverrides: {},
       pinnedTopics: [],
+      topicPinnedIds: [],
       groupIdleAtMs: {},
       inboxCompactLatest: false,
       compactSingleLine: true,
