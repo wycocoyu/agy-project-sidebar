@@ -803,17 +803,25 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     return { next, changed: next.length !== current.length };
   }
 
-  function buildTopicHeaderMenuActions(input = {}) {
-    const t = input.t || {};
+  function buildTopicHeaderMenuActions({ t = {}, pinned, members = [] } = {}) {
+    const inboxIds = members.filter(m => m.inInbox).map(m => m.id);
     return [
       {
         id: 'pin',
         testid: 'agy-topic-act-pin',
-        label: input.pinned ? (t.topicMenuUnpin || 'Unpin topic') : (t.topicMenuPin || 'Pin topic'),
+        label: pinned ? (t.topicMenuUnpin || 'Unpin topic') : (t.topicMenuPin || 'Pin topic'),
       },
-      { id: 'complete', testid: 'agy-topic-act-complete', label: t.topicMenuComplete || 'Complete topic' },
-      { id: 'separator', separator: true },
       { id: 'edit', testid: 'agy-topic-act-edit', label: t.topicMenuEdit || 'Rename topic' },
+      {
+        id: 'remove-inbox', testid: 'agy-topic-act-remove-inbox',
+        label: t.topicMenuRemoveInbox || 'Remove from inbox',
+        ids: inboxIds, disabled: !inboxIds.length,
+      },
+      {
+        id: 'complete', testid: 'agy-topic-act-complete', label: t.topicMenuComplete || 'Complete topic',
+        disabled: !members.some(m => m.isUnread || (m.inInbox && !m.followUp)),
+      },
+      { id: 'separator', separator: true },
       { id: 'ungroup', testid: 'agy-topic-act-ungroup', label: t.topicMenuUngroup || 'Ungroup topic', danger: true },
     ];
   }
@@ -1498,7 +1506,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       const isPending = isPendingTopicKey(reqKey);
       const preview = opts.compactSingleLine && !isPending && !opts._inboxCompactSingle;
       const toggleKey = preview ? `exp:inbox/preview:${reqKey}` : `col:${gPathKey}`;
-      const forceExpanded = isPending || opts._inboxCompactSingle || (!preview && cluster.items.some(it => it.id === opts.activeChatId));
+      const forceExpanded = isPending || opts.renamingToggleKey === toggleKey || opts._inboxCompactSingle || (!preview && cluster.items.some(it => it.id === opts.activeChatId));
       const isCollapsed = !forceExpanded && resolveHeaderCollapse(cluster.items, toggleKey, preview, opts);
       if (preview && isCollapsed) {
         const latest = latestConversation(cluster.items);
@@ -1506,7 +1514,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
         out.push({
           type: 'row', id: latest.id, cascadeId: latest.id, isIndented: false, groupId: 'inbox',
           _agyPreview: {
-            toggleKey, label: cluster.label, count: cluster.items.length,
+            toggleKey, topicKey: reqKey, label: cluster.label, count: cluster.items.length,
             unread: hidden.some(e => e.conv.isUnread || e.conv.markedAsUnread || e.cls.isManualUnread),
             followUp: cluster.items.some(it => entryById.get(it.id).cls.isFollowUp),
             pinned: cluster.items.some(it => topicPinnedSet.has(it.id)),
@@ -2357,6 +2365,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       sortBy,
       t,
       groupInboxByTopic: dimList.includes('topic'),
+      renamingToggleKey: opts.renamingToggleKey,
       compactSingleLine: inboxPrefs?.compactSingleLine === true,
       pinnedTopics: Array.isArray(opts.pinnedTopics) ? opts.pinnedTopics : [],
       topicPinnedIds,
@@ -2727,7 +2736,6 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
     check: 'M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z',
     done_all: 'M268-240 42-466l57-56 170 170 56 56-57 56Zm226 0L268-466l56-57 170 170 368-368 56 57-424 424Zm0-226-57-56 198-198 57 56-198 198Z',
     push_pin: 'M240-880h480v80h-60v260l100 110v80H520v220l-40 50-40-50v-220H200v-80l100-110v-260h-60ZM380-800v290l-72 80h344l-72-80v-290Z',
-    more_horiz: 'M240-400q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Zm240 0q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Zm240 0q-50 0-85-35t-35-85q0-50 35-85t85-35q50 0 85 35t35 85q0 50-35 85t-85 35Z',
   };
 
   const TOPIC_HEADER_MENU_BTN_TESTID = 'agy-topic-header-menu-btn';
@@ -2855,6 +2863,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       NATIVE_CTX_PIN_IN_TOPIC_ID,
       topicMemberId,
       buildTopicHeaderMenuActions,
+      collectTopicMembers,
       topicDeltaFromPrev,
       collectTopicDeltaMembers,
       planTopicRename,
@@ -2869,6 +2878,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       toggleInboxCompactExpand,
       buildPinnedTopicsItems,
       makeHeaderActions,
+      makeTopicStats,
       ensureCtxItem,
       syncRowTopicMenu,
       openMoveTopicPopover,
@@ -2917,6 +2927,7 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
       ? window.__agyProjectSidebarI18nFactory(lang)
       : {};
     return {
+      ...raw,
       labels: {
         project: 'Project',
         topic: 'Topics',
@@ -3181,17 +3192,39 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   font-weight: 600;
   color: color-mix(in srgb, var(--foreground, inherit) 88%, transparent);
 }
-.agy-group-header:has(> .agy-header-fold-btn) {
+.agy-topic-header {
+  container-type: inline-size;
   display: flex;
   align-items: center;
 }
-.agy-group-header:has(> .agy-header-fold-btn) > .agy-native-req-btn {
+.agy-topic-header > .agy-native-req-btn {
   flex: 1;
   min-width: 0;
 }
-.agy-group-header:has(> .agy-header-fold-btn) > .agy-group-header-actions {
+.agy-topic-header > .agy-group-header-actions {
   position: static;
   transform: none;
+}
+.agy-topic-stats {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 5px;
+  min-height: 24px;
+  margin-right: 4px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground, #71717a);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.agy-topic-stats .agy-native-unread {
+  width: 6px;
+  height: 6px;
 }
 .agy-header-fold-btn {
   flex-shrink: 0;
@@ -3210,6 +3243,23 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   white-space: nowrap;
   transition: background-color 120ms ease, color 120ms ease;
 }
+@container (max-width: 310px) {
+  .agy-topic-header .agy-group-topic-pin-btn {
+    display: none;
+  }
+  .agy-topic-header .agy-native-req-btn {
+    padding-right: 2px;
+  }
+  .agy-topic-header .agy-header-fold-btn,
+  .agy-topic-stats {
+    min-width: 0;
+    gap: 2px;
+    margin-right: 0;
+    padding-inline: 2px;
+  }
+}
+.agy-topic-stats:hover,
+.agy-topic-stats:focus-visible,
 .agy-header-fold-btn:hover,
 .agy-header-fold-btn:focus-visible {
   color: var(--foreground, inherit);
@@ -3246,10 +3296,10 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   margin: 4px 6px;
   background: var(--border, rgba(127,127,127,0.22));
 }
-.agy-topic-act-danger {
+.agy-inbox-pop-item.agy-topic-act-danger {
   color: var(--destructive, #dc2626);
 }
-.agy-topic-act-danger:hover {
+.agy-inbox-pop-item.agy-topic-act-danger:not(:disabled):hover {
   background: color-mix(in srgb, var(--destructive, #dc2626) 12%, transparent);
 }
 .agy-native-hdr-btn .agy-native-chev {
@@ -3389,6 +3439,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   z-index: 1;
   width: auto;
   min-width: 24px;
+  font-size: 12px;
   gap: 2px;
   padding: 0 4px;
   margin: 0 1px 0 5px;
@@ -3479,6 +3530,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+#${TOPIC_HEADER_MENU_ID},
 #${MOVE_TOPIC_POPOVER_ID} {
   position: fixed;
   z-index: 99999;
@@ -3526,7 +3578,11 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   text-align: left;
   font-size: 12.5px;
 }
-.agy-inbox-pop-item:hover {
+.agy-inbox-pop-item:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.agy-inbox-pop-item:not(:disabled):hover {
   background: var(--secondary, rgba(10,10,12,0.07));
 }
 .agy-inbox-pop-time {
@@ -3844,28 +3900,16 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   }
 
   function settleConversation(id) {
-    if (!id) return;
-    const prevSettled = state.prefs.inboxSettled?.[id];
-    const prevFollow = state.prefs.inboxFollowUp?.[id];
-    const conv = state.convById.get(id);
-    const nowMs = Date.now();
-    const entry = {
-      atMs: nowMs,
-      updatedMs: Number(conv?.updatedAtMs || 0),
-      ...(conv?.markedAsUnread ? { settledMarkedUnread: true } : {}),
-    };
-    closeMoveTopicPopover();
     const t = getI18n(state.prefs.language);
-    showUndoToast(t.toastSettled, () => {
-      void applyInboxDelta({
-        ...(prevSettled ? { settle: { [id]: prevSettled } } : { unsettle: [id] }),
-        ...(prevFollow ? { followUp: { [id]: prevFollow } } : {}),
-      });
-    });
-    void applyInboxDelta({
-      settle: { [id]: entry },
-      unfollowUp: [id],
-    });
+    settleConversations([id], t.toastSettled);
+  }
+
+  function settleConversations(ids, message) {
+    const plan = buildInboxSettlePlan(ids, { clearFollowUp: true });
+    if (!plan) return;
+    closeMoveTopicPopover();
+    showUndoToast(message, () => void applyInboxDelta(plan.undoDelta));
+    void applyInboxDelta(plan.delta);
   }
 
   function settleAllInboxConversations(ids = []) {
@@ -3879,7 +3923,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     void applyInboxDelta(plan.delta);
   }
 
-  function buildInboxSettlePlan(ids = []) {
+  function buildInboxSettlePlan(ids = [], { clearFollowUp = false } = {}) {
     const cleanIds = [...new Set((ids || []).filter(Boolean))];
     if (!cleanIds.length) return null;
     const nowMs = Date.now();
@@ -3896,11 +3940,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       if (state.prefs.inboxSettled?.[id]) restoreSettled[id] = state.prefs.inboxSettled[id];
       else unsettleOnUndo.push(id);
     }
-    return {
-      ids: cleanIds,
-      delta: { settle: settleMap },
-      undoDelta: { settle: restoreSettled, unsettle: unsettleOnUndo },
-    };
+    const delta = { settle: settleMap };
+    const undoDelta = { settle: restoreSettled, unsettle: unsettleOnUndo };
+    if (clearFollowUp) {
+      delta.unfollowUp = cleanIds.filter(id => state.prefs.inboxFollowUp[id]);
+      undoDelta.followUp = Object.fromEntries(delta.unfollowUp.map(id => [id, state.prefs.inboxFollowUp[id]]));
+    }
+    return { ids: cleanIds, delta, undoDelta };
   }
 
   function toggleFollowUpConversation(id, forceValue = null) {
@@ -4218,8 +4264,10 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     positionPopoverAt(anchorEl, pop);
   }
 
-  function positionPopoverAt(anchorEl, pop) {
-    const anchorRect = anchorEl.getBoundingClientRect();
+  function positionPopoverAt(anchorEl, pop, point) {
+    const anchorRect = point
+      ? { left: point.clientX, right: point.clientX, top: point.clientY }
+      : anchorEl.getBoundingClientRect();
     const popRect = pop.getBoundingClientRect();
     const flipLeft = anchorRect.right + popRect.width > window.innerWidth - 8;
     const left = flipLeft
@@ -4243,13 +4291,16 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       if (!c || c.id == null) continue;
       if (String(c.reqKey) !== key) continue;
       if (!c.reqKind || c.reqKind === 'inbox') continue;
-      const meta = state.inboxMetaById.get(c.id);
+      const meta = state.inboxMetaById.get(c.id) || classifyInboxConversation(
+        c, getInboxPrefsFromState(), Date.now(),
+        state.topicHeldById.has(c.id) ? { heldDone: true } : { groupIdleAtMs: state.prefs.groupIdleAtMs[key] },
+      );
       out.push({
         id: c.id,
         override: conversationTopicOverride(c.id),
         isUnread: Boolean(c.isUnread || c.markedAsUnread),
-        followUp: Boolean(meta?.isFollowUp),
-        inInbox: meta?.bucket === 'inbox' || meta?.heldBucket === 'inbox',
+        followUp: Boolean(meta.isFollowUp),
+        inInbox: meta.bucket === 'inbox' || meta.heldBucket === 'inbox',
       });
     }
     return out;
@@ -4266,20 +4317,23 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     document.removeEventListener('keydown', onTopicHeaderMenuKeydown, true);
   }
 
-  function toggleTopicHeaderMenu(anchorEl, topicKey, topicLabel) {
+  function toggleTopicHeaderMenu(anchorEl, item) {
     const open = document.getElementById(TOPIC_HEADER_MENU_ID);
-    const openKey = open?.getAttribute('data-agy-topic-key');
-    closeTopicHeaderMenu();
-    if (openKey === String(topicKey || '')) return;
-    openTopicHeaderMenu(anchorEl, topicKey, topicLabel);
+    if (open?.dataset.toggleKey === item._agyToggleKey) {
+      closeTopicHeaderMenu();
+      return;
+    }
+    openTopicHeaderMenu(anchorEl, item._agyTopicKey, item.label, item._agyToggleKey);
   }
 
-  function openTopicHeaderMenu(anchorEl, topicKey, topicLabel) {
+  function openTopicHeaderMenu(anchorEl, topicKey, topicLabel, toggleKey, point) {
     if (!anchorEl || !topicKey || isPendingTopicKey(topicKey)) return;
     closeTopicHeaderMenu();
     const t = getI18n(state.prefs.language);
     const pop = el('div', '');
     pop.id = TOPIC_HEADER_MENU_ID;
+    pop.setAttribute('aria-label', topicLabel);
+    pop.dataset.toggleKey = toggleKey;
     pop.setAttribute('role', 'menu');
     pop.setAttribute('data-agy-topic-key', topicKey);
     const stopEv = ev => ev.stopPropagation();
@@ -4288,31 +4342,38 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 
     const run = action => {
       closeTopicHeaderMenu();
-      if (action === 'pin') pinTopicGroup(topicKey);
-      else if (action === 'complete') completeTopicGroup(topicKey);
-      else if (action === 'edit') startTopicRenaming(topicKey, topicLabel);
-      else ungroupTopic(topicKey);
+      if (action.id === 'pin') pinTopicGroup(topicKey);
+      else if (action.id === 'edit') startTopicRenaming(topicKey, topicLabel, toggleKey);
+      else if (action.id === 'remove-inbox') {
+        const toast = (t.topicToastRemovedInbox || 'Removed from inbox · {n}').replace('{n}', action.ids.length);
+        settleConversations(action.ids, toast);
+      } else if (action.id === 'complete') completeTopicGroup(topicKey);
+      else if (action.id === 'ungroup') ungroupTopic(topicKey);
     };
 
-    for (const action of buildTopicHeaderMenuActions({ t, pinned: isTopicPinned(topicKey) })) {
+    const members = collectTopicMembers(topicKey);
+    for (const action of buildTopicHeaderMenuActions({ t, pinned: isTopicPinned(topicKey), members })) {
       if (action.separator) {
         pop.appendChild(el('div', 'agy-inbox-pop-sep'));
         continue;
       }
       const btn = el('button', action.danger ? 'agy-inbox-pop-item agy-topic-act-danger' : 'agy-inbox-pop-item');
       btn.type = 'button';
+      btn.setAttribute('role', 'menuitem');
       btn.setAttribute('data-testid', action.testid);
+      btn.disabled = Boolean(action.disabled);
       btn.appendChild(el('span', 'agy-move-topic-name', action.label));
+      if (action.ids) btn.appendChild(el('span', 'agy-inbox-pop-time', String(action.ids.length)));
       btn.addEventListener('click', ev => {
         ev.preventDefault();
         ev.stopPropagation();
-        run(action.id);
+        run(action);
       });
       pop.appendChild(btn);
     }
 
     document.body.appendChild(pop);
-    positionPopoverAt(anchorEl, pop);
+    positionPopoverAt(anchorEl, pop, point);
     document.addEventListener('keydown', onTopicHeaderMenuKeydown, true);
   }
 
@@ -4389,12 +4450,12 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     });
   }
 
-  function startTopicRenaming(topicKey, topicLabel) {
+  function startTopicRenaming(topicKey, topicLabel, toggleKey) {
     if (!topicKey || isPendingTopicKey(topicKey)) return;
     if (state.topicNaming) cancelTopicNaming();
     closeMoveTopicPopover();
     const label = String(topicLabel || topicKey);
-    state.topicRenaming = { topicKey: String(topicKey), label, draft: label, phase: 'naming' };
+    state.topicRenaming = { topicKey: String(topicKey), toggleKey, label, draft: label, phase: 'naming' };
     requestReactRefresh();
     armTopicNamingFocusGuard();
   }
@@ -4634,8 +4695,19 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const id = resolveCascadeIdFromNode(row);
     if (id) state.contextConvId = id;
     if (ev.type !== 'contextmenu' || trigger || !id) return;
-    if (!nativeBridgePresent()) return;
     if (ev.target?.closest?.(NATIVE_ROW_EDITABLE_SELECTOR)) return;
+    const preview = state.inboxMetaById.get(id)?.preview;
+    if (preview) {
+      const caption = row.querySelector('[data-agy-preview]');
+      const onTitle = caption && ev.clientY < caption.getBoundingClientRect().top + parseFloat(getComputedStyle(caption, '::before').lineHeight);
+      if (ev.target.closest('[data-agy-action="expand-topic"]') || (onTitle && ev.target.closest('a[href]'))) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openTopicHeaderMenu(row, preview.topicKey, preview.label, preview.toggleKey, ev);
+        return;
+      }
+    }
+    if (!nativeBridgePresent()) return;
     takeOverNativeRowMenu(ev, row, id);
   };
 
@@ -4701,6 +4773,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     });
     expand.dataset.toggleKey = preview.toggleKey;
     expand.setAttribute('aria-expanded', 'false');
+    expand.appendChild(el('span', 'tabular-nums', String(preview.count)));
     if (preview.unread) expand.appendChild(el('span', 'agy-native-unread'));
     if (preview.pinned) expand.appendChild(svgDomIcon(ICON_PATHS.push_pin, 14));
     if (preview.followUp) {
@@ -5565,26 +5638,6 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         },
         svgReactIcon(ICON_PATHS.push_pin, 14),
       ));
-      buttons.push(h(
-        'button',
-        {
-          key: 'topic-menu',
-          type: 'button',
-          'data-testid': TOPIC_HEADER_MENU_BTN_TESTID,
-          'data-agy-topic-key': topicKey,
-          title: t.topicMenuMore || 'Topic actions',
-          'aria-label': t.topicMenuMore || 'Topic actions',
-          onPointerDown: ev => ev.stopPropagation(),
-          onMouseDown: ev => ev.stopPropagation(),
-          onClick: ev => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            toggleTopicHeaderMenu(ev.currentTarget, topicKey, item.label);
-          },
-          className: `agy-group-mark-read-btn agy-group-topic-menu-btn ${bgCls}`,
-        },
-        svgReactIcon(ICON_PATHS.more_horiz, 14),
-      ));
     }
     if (!buttons.length) return null;
     return h('span', { className: `agy-group-header-actions ${bgCls}` }, ...buttons);
@@ -5631,6 +5684,44 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     );
   }
 
+  function makeTopicStats(item, t, heldNote) {
+    const key = item._agyTopicKey;
+    if (!key || isPendingTopicKey(key)) return null;
+    const total = (t.topicCount || '{n}').replace('{n}', item._agyTotal);
+    const unread = item._agyUnreadIds.length;
+    const running = item._agyRunning - item._agyBlocked;
+    const details = [
+      total,
+      running && (t.topicRunning || '{n} running').replace('{n}', running),
+      item._agyBlocked && (t.topicBlocked || '{n} blocked').replace('{n}', item._agyBlocked),
+      unread && (t.topicUnread || '{n} unread').replace('{n}', unread),
+      heldNote,
+      !item._agyRunning && !unread && t.topicGroupIdle,
+      formatRelativeTime(item._agyLatestMs),
+      t.topicMenuMore || 'Topic actions',
+    ].filter(Boolean).join(' · ');
+    return h('button', {
+      type: 'button',
+      className: 'agy-topic-stats',
+      'data-testid': TOPIC_HEADER_MENU_BTN_TESTID,
+      'data-agy-topic-key': key,
+      'aria-haspopup': 'menu',
+      'aria-label': [item.label, details].join(' · '),
+      title: details,
+      onClick: ev => {
+        ev.stopPropagation();
+        toggleTopicHeaderMenu(ev.currentTarget, item);
+      },
+    },
+    unread > 0 ? h('span', { className: 'agy-native-unread' }) : null,
+    unread > 0 ? String(unread) : null,
+    item._agyRunning > 0 ? h('span', { className: 'agy-native-spinner' },
+      h('span', null), h('span', null), h('span', null), h('span', null)) : null,
+    item._agyRunning > 0 ? String(item._agyRunning) : null,
+    item._agyRunning || unread ? '/' : null,
+    h('span', null, total));
+  }
+
   function renderCustomHeaderElement(item, surface) {
     const isBg = surface === 'background';
     const bgCls = isBg ? 'bg-background' : 'bg-sidebar';
@@ -5646,60 +5737,16 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       const heldNote = item._agyHeldDone > 0 && t.topicGroupHeld
         ? String(t.topicGroupHeld).replace('{n}', String(item._agyHeldDone))
         : '';
-      let rightEl = null;
-      if (item.isCollapsed) {
-        if (item._agyRunning > 0) {
-          const countText = item._agyRunning < item._agyTotal
-            ? `${item._agyRunning}/${item._agyTotal}`
-            : String(item._agyTotal);
-          rightEl = h(
-            'span',
-            {
-              className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums',
-              title: heldNote || 'Working',
-            },
-            h(
-              'span',
-              { className: 'agy-native-spinner', title: 'Working' },
-              h('span', null),
-              h('span', null),
-              h('span', null),
-              h('span', null),
-            ),
-            h('span', null, countText),
-          );
-        } else if (item._agyUnread > 0) {
-          rightEl = h(
-            'span',
-            { className: 'agy-header-right-meta ml-2 shrink-0 inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums' },
-            h('span', { className: 'agy-native-unread', title: 'Unread' }),
-            h('span', null, String(item._agyTotal)),
-          );
-        } else {
-          const ageText = formatRelativeTime(item._agyLatestMs);
-          const idleTip = [ageText, item._agyTotal > 1 ? t.topicGroupIdle : ''].filter(Boolean).join(' · ');
-          rightEl = h(
-            'span',
-            {
-              className: 'agy-header-right-meta ml-2 shrink-0 text-xs text-muted-foreground opacity-65 tabular-nums',
-              title: idleTip,
-            },
-            String(item._agyTotal),
-          );
-        }
-      }
-
       return h(
         'div',
         {
-          className: 'relative w-full group/header agy-group-header',
+          className: 'relative w-full group/header agy-group-header agy-topic-header',
           onContextMenu: ev => {
             const key = item._agyTopicKey;
-            if (!key || isPendingTopicKey(key)) return;
+            if (!key || isPendingTopicKey(key) || ev.target.closest('input')) return;
             ev.preventDefault();
             ev.stopPropagation();
-            const anchor = ev.currentTarget?.querySelector?.(`[data-testid="${TOPIC_HEADER_MENU_BTN_TESTID}"]`) || ev.target;
-            openTopicHeaderMenu(anchor, key, item.label);
+            openTopicHeaderMenu(ev.currentTarget, key, item.label, item._agyToggleKey, ev);
           },
         },
         h(
@@ -5726,7 +5773,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
                   'data-testid': 'agy-topic-pinned-badge',
                 }, t.topicPinnedBadge || 'Pinned')
               : null,
-            state.topicRenaming?.phase === 'naming' && item._agyTopicKey === state.topicRenaming.topicKey
+            state.topicRenaming?.phase === 'naming' && item._agyToggleKey === state.topicRenaming.toggleKey
               ? h('input', {
                   type: 'text',
                   className: 'agy-topic-inline-input agy-topic-rename-input',
@@ -5805,7 +5852,6 @@ button:has(.agy-fold-label):hover .agy-fold-label {
                   })
                 : h('span', { className: 'truncate text-[12.5px] font-medium' }, item.label),
           ),
-          rightEl,
         ),
         markReadBtn,
         item._agyFoldKey
@@ -5820,6 +5866,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
               },
             }, item._agyFoldLabel)
           : null,
+        makeTopicStats(item, t, heldNote),
       );
     }
 
@@ -5944,6 +5991,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       const outTopicGroups = [];
       const useInbox = !archivedOnly && !isHistory && state.prefs.inboxEnabled !== false;
       const virtualItems = buildVirtualItemsForDims(liveConvs, dims, {
+        renamingToggleKey: state.topicRenaming?.toggleKey,
         collapsedSet,
         expandedReadIdleGroups: state.expandedReadIdleGroups,
         expandedLimits: state.expandedLimits,

@@ -431,7 +431,45 @@ test('a one-entry inbox gets no toggle when compact is off and still gets one wh
   assert.equal(compactToggleOf(soloOn)['data-agy-active'], '1', 'with compact on this button is the only way back out of the mode, so it has to stay');
 });
 
-test('the toggle coexists with the topic menu button and never leaks onto a foreign header', () => {
+test('removing a topic from inbox preserves unread state, other topics and memberships, and restores bookmarks on undo', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-topic-inbox-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new PreferencesStore(join(dir, 'prefs.json'));
+  const widget = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+  const topic = THREE_OVERRIDES.n1;
+  const convs = [idleConv('a', 1, { markedAsUnread: true }), idleConv('b', 3), idleConv('old', 48), idleConv('other', 1)];
+  const before = await store.set({
+    topicOverrides: { a: topic, b: topic, old: topic, other: THREE_OVERRIDES.n2 },
+    inboxFollowUp: { b: NOW, other: NOW },
+    inboxSettled: { a: { atMs: T0, updatedMs: T0 } },
+  });
+  const { state } = widget;
+  state.prefs = before;
+  state.convById = new Map(convs.map(c => [c.id, c]));
+  const opts = {
+    inbox: { ...INBOX_PREFS, followUp: before.inboxFollowUp, settled: before.inboxSettled },
+    nowMs: NOW, explicitTopicsOnly: true, topicOverrides: before.topicOverrides,
+    outScopedById: state.scopedById, outMetaById: state.inboxMetaById,
+  };
+  const items = widget.buildVirtualItemsForDims(convs, ['status', 'topic'], opts);
+  const key = items.find(it => it.label === topic.label)._agyTopicKey;
+  const members = widget.collectTopicMembers(key);
+  const action = widget.buildTopicHeaderMenuActions({ members }).find(a => a.id === 'remove-inbox');
+  assert.deepEqual(action.ids, ['a', 'b']);
+  const plan = widget.buildInboxSettlePlan(action.ids, { clearFollowUp: true });
+  const after = await store.patchInboxState(plan.delta);
+  assert.deepEqual(after.inboxFollowUp, { other: NOW });
+  assert.deepEqual(after.topicOverrides, before.topicOverrides);
+  assert.equal(after.inboxSettled.a.settledMarkedUnread, true);
+  const inbox = { ...opts.inbox, settled: after.inboxSettled, followUp: after.inboxFollowUp };
+  const result = widget.buildVirtualItemsForDims(convs, ['status', 'topic'], { ...opts, inbox });
+  assert.equal(result.find(it => it.id === 'header-inbox').count, 1);
+  assert.equal(state.inboxMetaById.get('other').bucket, 'inbox');
+  assert.deepEqual(result.find(it => it._agyTopicKey === key)._agyUnreadIds, ['a']);
+  assert.deepEqual(await store.patchInboxState(plan.undoDelta), before);
+});
+
+test('the compact toggle stays on the inbox and topic shortcuts have no ellipsis', () => {
   const grouped = buildSection(inboxEntriesOf(THREE, THREE_OVERRIDES), {
     inboxCompactLatest: true,
     groupInboxByTopic: true,
@@ -439,9 +477,8 @@ test('the toggle coexists with the topic menu button and never leaks onto a fore
   const topicHeader = grouped.find(it => it._agyKind === 'req-header');
   assert.ok(topicHeader, 'the grouped inbox must still emit a topic header');
   const topicProps = actionsFor(topicHeader, true);
-  const menu = topicProps.filter(p => p['data-testid'] === 'agy-topic-header-menu-btn');
-  assert.equal(menu.length, 1, 'adding a compact toggle must not push the ··· topic menu out of the header');
-  assert.equal(menu[0]['data-agy-topic-key'], topicHeader._agyTopicKey);
+  assert.equal(topicProps.some(p => p['data-testid'] === 'agy-topic-header-menu-btn'), false);
+  assert.equal(topicProps.find(p => p['data-testid'] === 'agy-topic-pin-btn')['data-agy-topic-key'], topicHeader._agyTopicKey);
   assert.ok(!topicProps.some(p => p['data-testid'] === 'agy-inbox-compact-toggle'), 'a grouped topic header must not grow its own toggle: the fold is owned by the inbox header, one button per inbox');
   assert.ok(topicProps.some(p => p['data-testid'] === 'agy-group-mark-read'), 'the topic header keeps its own mark-read button');
 
@@ -946,6 +983,10 @@ test('compact topics link to the latest chat, keep hidden signals and open the e
   assert.deepEqual(items.filter(it => it.type === 'row').map(it => it.cascadeId), ['new', 'other', 'solo']);
   const preview = items.find(it => it.cascadeId === 'new')._agyPreview;
   assert.equal(preview.label, 'PC');
+  assert.equal(preview.topicKey, topic.key);
+  const renaming = api.buildVirtualItemsForDims(convs, dims, { ...opts, renamingToggleKey: preview.toggleKey });
+  assert.ok(renaming.some(it => it._agyTopicKey === topic.key && !it.isCollapsed));
+  assert.equal(renaming.filter(it => it._agyPreview).length, 1);
   assert.equal(preview.unread, true);
   assert.equal(preview.followUp, true);
   const plan = api.resolveRevealPlan(convs, dims, 'old', opts);
