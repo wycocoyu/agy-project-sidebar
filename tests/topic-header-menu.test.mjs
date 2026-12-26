@@ -960,14 +960,19 @@ test('visual declutter keeps pinned pill out of pinned-topics, held copy in tool
   assert.ok(req.includes('toggleReadIdleFold(item._agyFoldKey)'), 'clicking the inline header fold chip toggles read-idle fold');
   const chipCss = ruleWith('.agy-header-fold-btn', r => flat(r.selector) === '.agy-header-fold-btn');
   assert.equal(chipCss.length, 1, 'inline header fold chip must declare its own compact style');
+});
 
-  const inboxBlueCss = ruleWith('data-agy-top-header="col:inbox"', r => r.selector.includes('.truncate'));
-  assert.equal(inboxBlueCss.length, 1, 'Inbox top-header title must declare its blue accent rule');
-  assert.ok(declsOf(inboxBlueCss[0].body).includes('color:var(--primary,#2563eb)'), 'Inbox title must use semantic blue accent');
-
-  const inProgPurpleCss = ruleWith('status:in_progress', r => r.selector.includes('.truncate'));
-  assert.equal(inProgPurpleCss.length, 1, 'In Progress top-header title must declare its purple accent rule');
-  assert.ok(declsOf(inProgPurpleCss[0].body).includes('color:#7c3aed'), 'In Progress title must use violet-purple accent');
+test('section accents distinguish pinned chats, topics, history and ungrouped without tinting the counts', () => {
+  const accent = key => ruleWith(key, r => r.body.includes('--agy-section-color:')).map(r => flat(r.body));
+  assert.deepEqual(accent('data-agy-top-header="col:inbox"'), ['--agy-section-color:var(--primary,#2563eb);']);
+  assert.deepEqual(accent('status:in_progress'), ['--agy-section-color:light-dark(#7c3aed,#bb9afa);']);
+  assert.deepEqual(accent('col:pinned-topics'), ['--agy-section-color:light-dark(#08796f,#60cdbb);']);
+  assert.deepEqual(accent('data-agy-top-header$=":status:idle"'), ['--agy-section-color:light-dark(#536781,#a4b6cf);']);
+  assert.deepEqual(accent('data-agy-top-header$="/status:idle"'), accent('data-agy-top-header$=":status:idle"'));
+  assert.match(ruleWith('pinned-section-header', r => r.selector.endsWith('h2'))[0].body, /light-dark\(#956113, #eac071\)/);
+  assert.match(ruleWith('.agy-native-ungrouped-btn', r => r.selector.includes('.agy-req-chev') && r.selector.includes('.truncate'))[0].body, /light-dark\(#696969, #b2b2b2\)/);
+  const targets = ruleWith('.agy-native-hdr-btn', r => r.body.includes('var(--agy-section-color,')).map(r => r.selector);
+  assert.deepEqual(targets, ['.agy-native-hdr-btn .truncate', '.agy-native-hdr-btn :is(.agy-native-glyph, .agy-native-chev)']);
 });
 
 test('Antigravity 2.43.1 Redux store supplies live summaries and blue-dot unread parity so unread rows are never folded', () => {
