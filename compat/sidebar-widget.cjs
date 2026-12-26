@@ -2436,7 +2436,7 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
       stickyClusters = clusters;
       for (const cluster of stickyClusters) {
         const allIdle = cluster.highestStatus === 'idle';
-        topicGroups.push({ topicKey: cluster.reqKey, allIdle, total: cluster.items.length });
+        topicGroups.push({ topicKey: cluster.reqKey, allIdle, cluster });
         for (const id of cluster.heldDoneIds) {
           topicHeldById.set(id, cluster.reqKey);
           groupCtxById.set(id, { heldDone: true });
@@ -2891,6 +2891,7 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
     pendingViews: new Set(),
     inboxMetaById: new Map(),
     topicHeldById: new Map(),
+    topicSummaries: new Map(),
     contextConvId: null,
     topicNaming: null,
     topicRenaming: null,
@@ -5187,6 +5188,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const raw = compact && title?.textContent;
     const match = raw && raw.match(SESSION_NAME_RE);
     if (!raw || !link || (!preview && !match)) {
+      if (title?.hasAttribute('data-agy-preview')) title.removeAttribute('title');
       title?.removeAttribute('data-agy-preview');
       if (link?.hasAttribute('data-agy-tooltip')) {
         link.removeAttribute('title');
@@ -5207,11 +5209,13 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       link.setAttribute('data-agy-tooltip', '');
     }
     if (!preview) {
+      if (title.hasAttribute('data-agy-preview')) title.removeAttribute('title');
       title.removeAttribute('data-agy-preview');
       button?.remove();
       return;
     }
     title.setAttribute('data-agy-preview', preview.label);
+    title.title = [raw, topicSummary(preview.topicKey, t)].filter(Boolean).join('\n');
     const hint = [t.expandTopicPreview.replace('{n}', String(preview.count)), preview.label];
     if (preview.unread) hint.push(t.unreadInTopic);
     if (preview.followUp) hint.push(t.actionFollowUp);
@@ -5292,7 +5296,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       if (task.statusGroup === 'idle') done.append(line);
       else {
         const waiting = task.statusGroup === 'blocked';
-        line.append(el('span', waiting ? 'agy-waiting' : '', waiting ? t.statusBlocked : t.statusInProgress));
+        line.append(el('span', waiting ? 'agy-waiting' : '', waiting ? waitLabel(task.wait, t) : t.statusInProgress));
+        if (waiting) line.title = waitTooltip(task.wait, t);
         pop.append(line);
       }
       line.append(task.title || t.subtasks);
@@ -5396,9 +5401,11 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         const unseen = conv?.isUnread && state.pendingViews.has(id)
           && !row.querySelector('[aria-label="Unread"], [aria-label="未读"], [data-testid*="unread"]');
         status.toggleAttribute('data-agy-unseen', Boolean(unseen));
+        if (status.hasAttribute('data-agy-waiting') && conv?.statusGroup !== 'blocked') status.removeAttribute('title');
         if (conv && !conv.isArchived && isActiveConv(conv)) {
           const waiting = getStatusGroup(conv) === 'blocked';
-          status.setAttribute('data-agy-state-label', waiting ? t.statusBlocked : t.statusInProgress);
+          status.setAttribute('data-agy-state-label', waiting ? waitLabel(conv.wait, t) : t.statusInProgress);
+          if (waiting) status.title = waitTooltip(conv.wait, t);
           status.toggleAttribute('data-agy-waiting', waiting);
         } else if (meta?.bucket === 'later' || meta?.reminderDue) {
           status.removeAttribute('data-agy-waiting');
@@ -6017,6 +6024,35 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     return baseGroup;
   }
 
+  function waitingDetails(sum) {
+    const step = sum.waitingSteps?.[0]?.step;
+    if (!step) return null;
+    const interaction = step.requestedInteraction?.interaction ?? step.step;
+    const kind = interaction?.case;
+    const question = kind === 'askQuestion' ? interaction.value?.questions?.[0]?.question
+      : kind === 'elicitation' ? interaction.value?.message : '';
+    const approval = ['permission', 'filePermission', 'approvalInteraction'].includes(kind);
+    const answer = kind === 'askQuestion' || kind === 'elicitation';
+    return {
+      reason: approval ? 'approval' : answer ? 'answer' : null,
+      question: question?.trim().slice(0, 160),
+      since: protoTsMs(step.metadata?.viewableAt) || protoTsMs(step.metadata?.createdAt),
+    };
+  }
+
+  function waitLabel(wait, t) {
+    if (wait?.reason === 'approval') return t.waitApproval;
+    if (wait?.reason === 'answer') return t.waitAnswer;
+    return t.statusBlocked;
+  }
+
+  function waitTooltip(wait, t) {
+    const minutes = wait?.since ? Math.max(0, Math.floor((Date.now() - wait.since) / 60000)) : 0;
+    const duration = minutes >= 60 ? t.waitHours.replace('{n}', Math.floor(minutes / 60))
+      : minutes ? t.waitMinutes.replace('{n}', minutes) : '';
+    return [waitLabel(wait, t), wait?.source, wait?.question, duration].filter(Boolean).join(' · ');
+  }
+
   function summaryStatus(sum, pending) {
     if (sum.waitingSteps?.length) return 'blocked';
     return sum.notFullyIdle || sum.backgroundTaskCount > 0 || sum.hasRunningSubagents
@@ -6033,6 +6069,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       }
       tasks.sort((a, b) => rank[a.statusGroup] - rank[b.statusGroup]);
       root.subtasks = tasks;
+      if (root.statusGroup !== 'blocked' && tasks[0].statusGroup === 'blocked') {
+        root.wait = { ...tasks[0].wait, source: tasks[0].title };
+      }
       if (rank[tasks[0].statusGroup] < rank[root.statusGroup]) {
         root.statusGroup = tasks[0].statusGroup;
         root.status = 'running';
@@ -6116,6 +6155,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
           children.get(parent).push({
             id, title: String(ann.title || sum.summary || meta.subagentSpec.role || '').trim(),
             statusGroup: summaryStatus(sum, pendingWorking?.[id]),
+            wait: waitingDetails(sum),
           });
         }
         continue;
@@ -6156,6 +6196,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         status: statusGroup === 'idle' ? 'idle' : 'running',
         stepCount: sum.stepCount,
         statusGroup,
+        wait: waitingDetails(sum),
         isUnread,
         markedAsUnread,
         isArchived,
@@ -6398,6 +6439,17 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     return null;
   }
 
+  function topicSummary(key, t) {
+    const cluster = state.topicSummaries.get(key);
+    if (!cluster) return '';
+    const latest = latestConversation(cluster.items);
+    return [
+      t.topicBlocked.replace('{n}', cluster.blockedCount),
+      t.topicRunning.replace('{n}', cluster.runningCount),
+      t.topicUnread.replace('{n}', cluster.unreadIds.length),
+    ].join(' · ') + '\n' + [t.topicLatest, formatRelativeTime(latest.updatedAtMs, t), latest.title].filter(Boolean).join(' · ');
+  }
+
   function makeTopicStats(item, t, heldNote) {
     const key = item._agyTopicKey;
     if (!key || isPendingTopicKey(key)) return null;
@@ -6465,7 +6517,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
             type: 'button',
             'data-agy-req-header': item._agyToggleKey,
             'aria-expanded': !item.isCollapsed,
-            title: !item.isCollapsed && heldNote ? heldNote : undefined,
+            title: !isBg && !isPendingTopicKey(item._agyTopicKey)
+              ? topicSummary(item._agyTopicKey, t) || heldNote : heldNote,
             style: { paddingLeft: `${padLeft}px` },
             onClick: ev => {
               ev.stopPropagation();
@@ -6816,6 +6869,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         state.inboxMetaById = outMetaById;
         state.scopedById = outScopedById;
         state.topicHeldById = outTopicHeldById;
+        state.topicSummaries = new Map(outTopicGroups.map(({ topicKey, cluster }) => [topicKey, cluster]));
         if (outTopicGroups.length > 0) {
           requestAnimationFrame(() => {
             const nextAnchors = reconcileGroupIdleAtMs(outTopicGroups, state.prefs.groupIdleAtMs, Date.now());
@@ -7362,10 +7416,12 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       button.hidden = !count;
       if (!count) continue;
       const label = (kind === 'waiting' ? t.attentionWaiting : t.attentionUnread).replace('{n}', count);
+      button.title = kind === 'waiting'
+        ? label + ' · ' + waitTooltip(state.convById.get(attention.waiting[0])?.wait, t)
+        : label;
       if (button.textContent === label) continue;
       button.setAttribute('data-count', count);
       button.setAttribute('aria-label', label);
-      button.title = label;
       button.textContent = label;
     }
     group.setAttribute('data-dual', String(Boolean(attention.waiting.length && attention.unread.length)));
@@ -7599,6 +7655,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     document.getElementById('agy-task-list')?.remove();
     document.getElementById('agy-reminder-picker')?.remove();
     for (const status of document.querySelectorAll('[data-agy-state-label], [data-agy-unseen]')) {
+      if (status.hasAttribute('data-agy-waiting')) status.removeAttribute('title');
       status.removeAttribute('data-agy-unseen');
       status.removeAttribute('data-agy-state-label');
       status.removeAttribute('data-agy-waiting');

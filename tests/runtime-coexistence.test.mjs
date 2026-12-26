@@ -988,6 +988,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     const attentionHost = makeFakeNode('div');
     const viewport = { clientHeight: 400, scrollHeight: 1000, scrollTop: 600 };
     const windowEvents = new Map();
+    const topicOverrides = {};
     let focused = false;
     listDomEl.getBoundingClientRect = () => ({ width: 360 });
     listDomEl.scrollHeight = listDomEl.clientHeight = 400;
@@ -1034,7 +1035,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
         getTree: async () => ({
           projects: [{ id: 'p1', name: 'Alpha' }],
           conversations: convs,
-          preferences: { groupByDimensions: ['status', 'requirement'], inboxEnabled: false, collapsedGroupKeys: [] },
+          preferences: { groupByDimensions: ['status', 'requirement'], inboxEnabled: false, collapsedGroupKeys: [], topicOverrides },
         }),
         setPreferences: async p => p,
       },
@@ -1113,6 +1114,13 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(waiting.textContent, '1 条等你');
     assert.equal(busy.items.find(x => x.id === 'header-status-blocked').label, '待处理');
     assert.equal(busy.items.find(x => x.id === 'header-status-in-progress').label, '处理中');
+    for (const c of convs.slice(0, 3)) topicOverrides[c.id] = { key: 'TOPIC:examples', label: 'Examples' };
+    const grouped = listFiber.type(listFiber.memoizedProps).props;
+    const topic = grouped.items.find(x => x._agyKind === 'req-header');
+    const tip = grouped.customHeaderRenderer(topic).props.children[0].props.title;
+    assert.match(tip, /1 条待处理 · 1 条处理中 · 2 条未读/);
+    assert.match(tip, /最近更新 .*COC-4 one/);
+    for (const c of convs) delete topicOverrides[c.id];
     convs[0].statusGroup = convs[1].statusGroup = 'idle';
     listFiber.type(listFiber.memoizedProps);
     sync();
@@ -1221,6 +1229,12 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(waiting.hidden, false);
     assert.equal(waiting.textContent, '1 条等你');
     assert.equal(unread.textContent, '1 条未读');
+    assert.match(waiting.title, /待处理/);
+    const question = { case: 'askQuestion', value: { questions: [{ question: '选蓝色还是绿色？' }] } };
+    const step = { requestedInteraction: { interaction: question }, metadata: { createdAt: { seconds: Date.now() / 1000 - 120 } } };
+    summary.waitingSteps = [{ step }];
+    refresh();
+    assert.match(waiting.title, /等你回答 · 选蓝色还是绿色？ · 已等 2 分钟/);
     summary.waitingSteps = [];
     summary.status = 2;
     refresh();
@@ -1236,7 +1250,8 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.deepEqual(order(), running, 'streaming updates must not reorder running rows');
     const child = parentConversationId => ({ status: 1, trajectoryMetadata: { parentConversationId, subagentSpec: { role: 'review' } } });
     summaries.child = child('r-1');
-    summaries.nested = { ...child('child'), waitingSteps: [{}] };
+    const permission = { requestedInteraction: { interaction: { case: 'permission', value: {} } } };
+    summaries.nested = { ...child('child'), waitingSteps: [{ step: permission }] };
     summaries.dead = { ...child('other'), waitingSteps: [{}], killed: true };
     summaries.orphan = { ...child('absent'), waitingSteps: [{}] };
     summaries.hidden = { ...child('other'), waitingSteps: [{}], annotations: { archived: true } };
@@ -1260,6 +1275,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     sync();
     assert.equal(waiting.textContent, '1 条等你');
     assert.equal(elevated.find(x => x.id === 'header-status-blocked').count, 1);
+    assert.match(waiting.title, /等你审批 · review/);
     assert.ok(order().indexOf('r-1') < order().indexOf('other'));
     assert.deepEqual(order().slice().sort(), running.slice().sort());
     summaries.nested.waitingSteps = [];
