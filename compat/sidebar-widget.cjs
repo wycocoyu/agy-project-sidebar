@@ -3324,7 +3324,7 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
 }
 @container agy-due (max-width: 326px) {
   .agy-native-hdr-btn .agy-header-right-meta {
-    gap: 3px;
+    gap: 2px;
     margin-left: 2px;
   }
   .agy-header-right-meta .agy-activity {
@@ -3333,17 +3333,21 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
 }
 @container agy-due (max-width: 240px) {
   .agy-native-hdr-btn[data-agy-top-header] {
-    padding-right: 4px;
+    padding-right: 2px;
     letter-spacing: normal;
   }
   .agy-native-hdr-btn .truncate {
     font-size: 11px;
   }
+  .agy-header-right-meta .agy-native-unread {
+    width: 6px;
+    height: 6px;
+  }
   .agy-native-hdr-btn > span > :has(.agy-native-glyph) {
     width: 16px;
   }
   .agy-due-btn {
-    margin-inline: 4px 1px;
+    margin-inline: 3px 1px;
     padding-inline: 3px;
     font-size: 11px;
   }
