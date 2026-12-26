@@ -1212,7 +1212,7 @@ test('topic-inner pin ranks above unread/idle below running, stays unfolded in s
     ],
     ['status', 'topic'],
     {
-      inbox: { ...INBOX_PREFS, compactSingleLine: true },
+      inbox: { ...INBOX_PREFS, compactSingleLine: true, followUp: { 'in-new': NOW } },
       nowMs: NOW,
       topicOverrides: {
         'in-pin': { key: 'TOPIC:alpha', label: 'Alpha' },
@@ -1225,6 +1225,7 @@ test('topic-inner pin ranks above unread/idle below running, stays unfolded in s
   );
   const previewRow = inboxPreview.find(it => it.type === 'row' && it._agyPreview);
   assert.ok(previewRow && previewRow._agyPreview.pinned === true, 'compact inbox preview exposes pinned indicator');
+  assert.equal(previewRow._agyPreview.followUp, true, 'a bookmark on the latest chat can coexist with a pin on another member');
 
   // Menu spec and native injection flip between Pin in topic / Unpin from topic and hide on standalone
   const zh = createI18n('zh-CN');
