@@ -3134,72 +3134,54 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
   background: var(--secondary, rgba(10,10,12,0.07));
   color: var(--foreground, #000000) !important;
 }
-[data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d1:"],
-[data-testid="conversation-list-history"] [data-sidebar-section-id^="agy-nested-d1:"] {
-  padding-left: 38px;
-  box-sizing: border-box;
-}
-[data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d1:"]:has(.agy-topic-row-pin) {
-  padding-left: 20px;
-}
-[data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d2:"],
-[data-testid="conversation-list-history"] [data-sidebar-section-id^="agy-nested-d2:"] {
-  padding-left: 52px;
-  box-sizing: border-box;
-}
-[data-testid="conversation-list-sidebar"] [data-sidebar-section-id^="agy-nested-d3:"],
-[data-testid="conversation-list-history"] [data-sidebar-section-id^="agy-nested-d3:"] {
-  padding-left: 66px;
-  box-sizing: border-box;
-}
-[data-sidebar-section-id^="agy-nested-d2:"],
-[data-sidebar-section-id^="agy-nested-d3:"] {
+[data-sidebar-section-id^="agy-nested-d1:"] { --agy-tree-x: 25px; }
+[data-sidebar-section-id^="agy-nested-d2:"] { --agy-tree-x: 39px; }
+[data-sidebar-section-id^="agy-nested-d3:"] { --agy-tree-x: 53px; }
+:is([data-testid="conversation-list-sidebar"], [data-testid="conversation-list-history"]) [data-sidebar-section-id^="agy-nested-d"] {
   position: relative;
-}
-[data-sidebar-section-id^="agy-nested-d2:"]::before { left: 39px; }
-[data-sidebar-section-id^="agy-nested-d3:"]::before { left: 53px; }
-[data-sidebar-section-id^="agy-nested-d2:"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])::before,
-[data-sidebar-section-id^="agy-nested-d3:"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  pointer-events: none;
-  background-color: var(--border, rgba(127,127,127,0.2));
-  background-color: color-mix(in srgb, currentColor 20%, transparent);
-}
-[data-sidebar-section-id^="agy-nested-d2:"]::after { left: 39px; }
-[data-sidebar-section-id^="agy-nested-d3:"]::after { left: 53px; }
-[data-sidebar-section-id^="agy-nested-d2:"]::after,
-[data-sidebar-section-id^="agy-nested-d3:"]::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  height: 50%;
-  width: 11px;
   box-sizing: border-box;
-  background: transparent;
-  pointer-events: none;
-  border-left: 1px solid var(--border, rgba(127,127,127,0.2));
-  border-left-color: color-mix(in srgb, currentColor 20%, transparent);
-  border-bottom: 1px solid var(--border, rgba(127,127,127,0.2));
-  border-bottom-color: color-mix(in srgb, currentColor 20%, transparent);
-  border-bottom-left-radius: 7px;
+  padding-left: calc(var(--agy-tree-x) + 13px);
 }
-[data-sidebar-section-id^="agy-nested-d2:"][data-sidebar-section-id$="::pos=only"]::after,
-[data-sidebar-section-id^="agy-nested-d3:"][data-sidebar-section-id$="::pos=only"]::after {
-  top: 2px;
-  height: calc(50% - 2px);
-}
-[data-sidebar-section-id^="agy-nested-d2:"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])[data-sidebar-section-id$="::pos=first"]::before,
-[data-sidebar-section-id^="agy-nested-d3:"]:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])[data-sidebar-section-id$="::pos=first"]::before {
-  top: 2px;
-}
-[data-sidebar-section-id^="agy-nested-d2:"][data-sidebar-section-id$="::pos=first"]::after,
-[data-sidebar-section-id^="agy-nested-d3:"][data-sidebar-section-id$="::pos=first"]::after {
-  top: 2px;
-  height: calc(50% - 2px);
+[data-sidebar-section-id^="agy-nested-d"]:is([data-sidebar-section-id*="/req:"], [data-sidebar-section-id*=":req:"]):not([data-sidebar-section-id$="req:INBOX"], [data-sidebar-section-id*="req:INBOX::pos="]) {
+  --agy-tree-color: color-mix(in srgb, currentColor var(--agy-tree-strength, 19%), var(--sidebar, transparent));
+  padding-left: calc(var(--agy-tree-x) + 25px);
+  &:has(.agy-topic-row-pin) {
+    padding-left: calc(var(--agy-tree-x) + 13px);
+    --agy-tree-arm: 11px;
+  }
+  &[data-agy-tree-hover] {
+    --agy-tree-strength: 32%;
+  }
+  &::after,
+  &:not([data-sidebar-section-id$="::pos=last"]):not([data-sidebar-section-id$="::pos=only"])::before {
+    content: "";
+    position: absolute;
+    left: var(--agy-tree-x);
+    top: 0;
+    pointer-events: none;
+    border-left: 1px solid var(--border, rgba(127,127,127,0.2));
+    border-left-color: var(--agy-tree-color);
+  }
+  &::before {
+    bottom: 0;
+  }
+  &::after {
+    width: var(--agy-tree-arm, 21px);
+    height: 50%;
+    box-sizing: border-box;
+    border-bottom: 1px solid var(--border, rgba(127,127,127,0.2));
+    border-bottom-color: var(--agy-tree-color);
+    border-bottom-left-radius: 6px;
+  }
+  &[data-sidebar-section-id$="::pos=first"]::before,
+  &[data-sidebar-section-id$="::pos=first"]::after,
+  &[data-sidebar-section-id$="::pos=only"]::after {
+    top: 2px;
+  }
+  &[data-sidebar-section-id$="::pos=first"]::after,
+  &[data-sidebar-section-id$="::pos=only"]::after {
+    height: calc(50% - 2px);
+  }
 }
 .agy-group-header:has(.agy-native-hdr-btn[data-agy-top-header="col:inbox"]) {
   margin-top: 6px;
@@ -3210,13 +3192,19 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 .agy-ungrouped-header {
   margin-top: 6px;
 }
+[data-testid="conversation-list-sidebar"] [data-testid="pinned-section-header"] h2 {
+  color: light-dark(#956113, #eac071);
+  font-weight: 600;
+}
 .agy-native-ungrouped-btn {
   transition: background-color 120ms ease;
+}
+.agy-native-ungrouped-btn :is(.truncate, .agy-req-chev) {
+  color: light-dark(#696969, #b2b2b2);
 }
 .agy-native-ungrouped-btn .truncate {
   font-size: 12px;
   font-weight: 500;
-  opacity: 0.72;
 }
 .agy-native-ungrouped-btn .agy-req-chev {
   display: inline-flex;
@@ -3232,34 +3220,25 @@ module.exports = function mountProjectSidebarWidget(testEnv) {
 }
 .agy-native-hdr-btn .truncate {
   font-size: 12px;
-  font-weight: 500;
-  opacity: 0.72;
-}
-.agy-native-hdr-btn .agy-native-glyph {
-  opacity: 0.65;
-}
-.agy-native-hdr-btn[data-agy-top-header="col:inbox"] .truncate {
-  color: var(--primary, #2563eb);
   font-weight: 600;
-  opacity: 0.92;
+  color: var(--agy-section-color, color-mix(in srgb, currentColor 72%, transparent));
 }
-.agy-native-hdr-btn[data-agy-top-header="col:inbox"] .agy-native-glyph,
-.agy-native-hdr-btn[data-agy-top-header="col:inbox"] .agy-native-chev {
-  color: var(--primary, #2563eb);
-  opacity: 0.88;
+.agy-native-hdr-btn :is(.agy-native-glyph, .agy-native-chev) {
+  color: var(--agy-section-color, color-mix(in srgb, currentColor 65%, transparent));
 }
-.agy-native-hdr-btn[data-agy-top-header="col:status:in_progress"] .truncate,
-.agy-native-hdr-btn[data-agy-top-header$="/status:in_progress"] .truncate {
-  color: #7c3aed;
-  font-weight: 600;
-  opacity: 0.92;
+.agy-native-hdr-btn[data-agy-top-header="col:pinned-topics"] {
+  --agy-section-color: light-dark(#08796f, #60cdbb);
 }
-.agy-native-hdr-btn[data-agy-top-header="col:status:in_progress"] .agy-native-glyph,
-.agy-native-hdr-btn[data-agy-top-header="col:status:in_progress"] .agy-native-chev,
-.agy-native-hdr-btn[data-agy-top-header$="/status:in_progress"] .agy-native-glyph,
-.agy-native-hdr-btn[data-agy-top-header$="/status:in_progress"] .agy-native-chev {
-  color: #7c3aed;
-  opacity: 0.88;
+.agy-native-hdr-btn[data-agy-top-header$=":status:idle"],
+.agy-native-hdr-btn[data-agy-top-header$="/status:idle"] {
+  --agy-section-color: light-dark(#536781, #a4b6cf);
+}
+.agy-native-hdr-btn[data-agy-top-header="col:inbox"] {
+  --agy-section-color: var(--primary, #2563eb);
+}
+.agy-native-hdr-btn[data-agy-top-header$=":status:in_progress"],
+.agy-native-hdr-btn[data-agy-top-header$="/status:in_progress"] {
+  --agy-section-color: light-dark(#7c3aed, #bb9afa);
 }
 .agy-native-req-btn {
   transition: background-color 120ms ease;
@@ -3613,6 +3592,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   justify-content: center;
   width: 14px;
   height: 14px;
+  margin-left: -6px;
   margin-right: 4px;
   flex-shrink: 0;
   color: var(--muted-foreground, #71717a);
@@ -4949,6 +4929,22 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     row.prepend(expand);
   }
 
+  const nestedRowSelector = '[data-sidebar-section-id^="agy-nested-d"]';
+  const rowGroupPath = row => row.dataset.sidebarSectionId.replace(/^agy-nested-d[123]:/, '').replace(/::pos=(first|only|last)$/, '');
+
+  function onTopicHover(event) {
+    const target = event.target.closest(`.agy-topic-header, ${nestedRowSelector}`);
+    if (!target || target.contains(event.relatedTarget)) return;
+    const list = target.closest('[data-testid="conversation-list-sidebar"], [data-testid="conversation-list-history"]');
+    if (!list) return;
+    const path = target.dataset.sidebarSectionId
+      ? rowGroupPath(target)
+      : target.querySelector('[data-agy-req-header]').dataset.agyReqHeader.replace(/^(exp|col):/, '').replace(/^inbox\/preview:/, 'inbox/req:');
+    for (const row of list.querySelectorAll(nestedRowSelector)) {
+      if (rowGroupPath(row) === path) row.toggleAttribute('data-agy-tree-hover', event.type === 'pointerover');
+    }
+  }
+
   function syncTopicPinnedRowBadges(listEl, t) {
     if (!listEl) return;
     const pinnedSet = new Set(Array.isArray(state.prefs.topicPinnedIds) ? state.prefs.topicPinnedIds : []);
@@ -4956,7 +4952,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     for (const row of rows) {
       const id = row.getAttribute('data-cascade-id');
       const meta = id ? state.inboxMetaById.get(id) : null;
-      const inTopicDom = Boolean(row.closest('[data-sidebar-section-id^="agy-nested-d"]'));
+      const inTopicDom = Boolean(row.closest(nestedRowSelector));
       const showPin = Boolean(id && pinnedSet.has(id) && inTopicDom && !meta?.preview);
       const existing = row.querySelector('.agy-topic-row-pin');
       if (!showPin) {
@@ -6982,6 +6978,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   const mo = new MutationObserver(scheduleSync);
   mo.observe(document.body, { childList: true, subtree: true });
 
+  window.addEventListener('pointerover', onTopicHover, true);
+  window.addEventListener('pointerout', onTopicHover, true);
   window.addEventListener('popstate', onRouteChange);
   window.addEventListener('focus', syncReading);
   window.addEventListener('blur', cancelReading);
@@ -7021,6 +7019,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     state.topicRenaming = null;
     disarmTopicNamingFocusGuard();
     state.pendingTopic = null;
+    window.removeEventListener('pointerover', onTopicHover, true);
+    window.removeEventListener('pointerout', onTopicHover, true);
+    for (const row of document.querySelectorAll('[data-agy-tree-hover]')) row.removeAttribute('data-agy-tree-hover');
     window.removeEventListener('popstate', onRouteChange);
     window.removeEventListener('focus', syncReading);
     window.removeEventListener('blur', cancelReading);
