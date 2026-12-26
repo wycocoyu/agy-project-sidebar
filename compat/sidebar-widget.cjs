@@ -4626,7 +4626,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   }
 
   function syncInboxDisplayMenu(t) {
-    const archivedItem = document.querySelector('[data-testid="view-option-archived"]');
+    const archivedItem = document.querySelector('[data-testid="customize-archived-only"], [data-testid="view-option-archived"]');
     const archivedRow = archivedItem?.closest('[role="menuitemcheckbox"], [role="menuitem"]');
     const menuBox = archivedRow?.parentElement;
     if (!menuBox) return;

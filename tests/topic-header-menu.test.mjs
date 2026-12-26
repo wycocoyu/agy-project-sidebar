@@ -1120,6 +1120,7 @@ test('Codex fusion declutter gates expanded topic right-meta, adds collapsible u
   assert.ok(req.includes('if (item.isCollapsed)'), 'expanded topic headers suppress redundant right-side 3/20 and total counters');
   assert.ok(fnBody('renderCustomHeaderElement').includes("item._agyKind === 'ungrouped-header'"), 'ungrouped subheader renders through its own dedicated branch');
   assert.ok(widgetSrc.includes('MENU_COMPACT_SINGLE_LINE_ID'), 'Display Options exposes the native single-line compact toggle');
+  assert.ok(fnBody('syncInboxDisplayMenu').includes('[data-testid="customize-archived-only"], [data-testid="view-option-archived"]'), 'Display Options injection matches both Antigravity 2.43.1 customize-archived-only and legacy view-option-archived anchors');
   assert.ok(fnBody('uMcWrapper').includes("setting: 'off'"), 'compactSingleLine delegates cleanly to native subtitleContext off mode');
 
   // Mixed topics + standalone in both In Progress and Inbox emit collapsible ungrouped headers
