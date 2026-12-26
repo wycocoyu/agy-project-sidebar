@@ -1,0 +1,148 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Conversation assets integration</title>
+<style>
+  :root { --card:white; --background:white; --muted:#eee; --border:#ddd; --link:#046; --foreground:#222 }
+  [data-testid=overview-panel-host] { position:relative;display:flex;width:970px;height:750px }
+  [data-testid=conversation-view] { flex:1 }
+  [data-testid=autoscroll-viewport] { height:400px; overflow:auto; overflow-anchor:none }
+</style>
+<button id="anchor">Menu</button>
+<div data-testid="overview-panel-host">
+  <div data-testid="conversation-view" data-cascade-id="b"><div data-testid="autoscroll-viewport"></div></div>
+</div>
+<output>Running</output>
+<script>const module = {};</script>
+<script src="/compat/i18n.cjs"></script>
+<script type="module">
+  import { createSessionGallery } from '../compat/session-gallery.mjs';
+  import { createSessionAssets } from '../compat/session-assets.mjs';
+  import { indexSessionAssets } from '../compat/asset-index.mjs';
+  const find = s => document.querySelector(s);
+  const all = s => document.querySelectorAll(s);
+  const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls || '', textContent: text || '' });
+  const view = find('[data-testid=conversation-view]');
+  const viewport = view.firstElementChild;
+  const currentChatId = () => view.dataset.cascadeId;
+  const plugin = createSessionGallery({ currentChatId, el, svgDomIcon: () => el('span') }, createSessionAssets, indexSessionAssets);
+  const sync = () => plugin.sync(find('#anchor'), module.exports().gallery);
+  const home = { scheme: 'file', toString: () => 'file:///local' };
+  const dir = home + '/.gemini/antigravity/brain/b';
+  const file = dir + '/result.html';
+  const check = (pass, name) => { if (!pass) throw Error(name); };
+  const wait = async (test, label) => {
+    for (let i = 0; i < 80; i++) {
+      if (test()) return;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw Error(label);
+  };
+  let jumped = -1, finishRead, finishHistory, loads = 0;
+  const steps = [
+    { step: { case: 'userInput', value: { userResponse: 'first', media: [{ mimeType: 'image/png', uri: dir + '/reply.png' }] } } },
+    { step: { case: 'plannerResponse', value: { response: '[Plan](' + dir + '/scratch/plan.md)' } } },
+    { step: { case: 'userInput', value: { userResponse: 'next' } } },
+    { step: { case: 'plannerResponse', value: { response: '<agent-embed src="' + file + '">' } } },
+  ];
+  const api = {
+    homeDirUri: home, appDataDirPathSegments: ['.gemini', 'antigravity'],
+    getCascadeTrajectory: async ({ cascadeId }) => {
+      loads++;
+      return { trajectory: { cascadeId, steps: cascadeId === 'b' ? steps : [] } };
+    },
+    resolveArtifactUrl: uri => ({ getState: () => '/static/artifacts/b/' + uri.split('/').pop() }),
+    readDir: async ({ uri }) => {
+      if (uri === dir) return { entries: [{ uri: file, fileType: 1 }, { uri: dir + '/scratch', fileType: 2 }] };
+      if (uri === dir + '/scratch') return { entries: [{ uri: uri + '/plan.md', fileType: 1 }] };
+      return { entries: [] };
+    },
+    readFile: async ({ uri }) => ({ content: new TextEncoder().encode(uri === file ?
+      '<script>parent.bad = true<\/script><meta http-equiv="refresh" content="0;url=/"><div>result</div>' : '# Plan') }),
+  };
+  const space = el('div'), message = el('div'), tail = el('div');
+  space.style.height = tail.style.height = '850px';
+  message.dataset.testid = 'user-input-step';
+  message.textContent = 'next';
+  viewport.append(space, tail);
+  const sections = new Map();
+  let nativeIndex;
+  const turns = [{ startStepIndex: 0 }, { startStepIndex: 2 }];
+  const nav = {
+    turns, getViewport: () => viewport,
+    jumpTo(index) {
+      nativeIndex = index;
+      setTimeout(() => {
+        tail.before(message);
+        sections.set(message, { element: message, startStepIndex: turns[index].startStepIndex });
+        viewport.scrollTop = 834;
+        setTimeout(() => { space.style.height = '1250px'; }, 60);
+      }, 40);
+      return true;
+    },
+  };
+  viewport.__reactFiber$test = { dependencies: { firstContext: { memoizedValue: api } },
+    memoizedProps: { value: nav }, return: { memoizedProps: {
+      conversationId: 'b', sections: { sections, pendingDetach: new Set() },
+      navigateTo: step => { jumped = step; },
+    } } };
+  try {
+    sync();
+    sync();
+    check(!find('#agy-gallery-toggle') && all('#agy-assets-toggle').length === 1 && loads === 0, 'closed by default');
+    find('#agy-assets-toggle').click();
+    await wait(() => find('.thumb iframe'), 'HTML thumbnail');
+    check(all('#agy-assets section').length === 4 && find('#agy-assets .count').textContent === '5', 'all asset types');
+    find('[data-kind=html]').click();
+    await wait(() => find('.media iframe'), 'HTML preview');
+    const frame = find('.media iframe');
+    check(frame.getAttribute('sandbox') === '' && frame.srcdoc.includes("default-src 'none'") &&
+      frame.srcdoc.includes('result') && !frame.srcdoc.includes('<script') && !window.bad, 'HTML isolation');
+    find('#agy-asset-preview footer button').click();
+    check(jumped === 3 && !find('#agy-asset-preview'), 'HTML source jump');
+    find('[data-tab=turns]').click();
+    check(all('.round').length === 2 && find('.round [data-kind=html]'), 'latest turn');
+    find('.round [data-kind=inputs]').click();
+    check(nativeIndex === 1 && jumped === 3, 'input jump must use the native turn index, not the raw history loader');
+    await wait(() => space.offsetHeight === 1250 && Math.abs(message.getBoundingClientRect().top -
+      viewport.getBoundingClientRect().top - 16) < 2, 'target visible after late message layout');
+    check(find('.round [data-kind=inputs]').getAttribute('aria-current') === 'true', 'selected turn');
+    viewport.dispatchEvent(new WheelEvent('wheel'));
+    viewport.scrollTop = 75;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    check(Math.abs(viewport.scrollTop - 75) < 2, 'manual scrolling cancels alignment');
+    find('[data-tab=recent]').click();
+    check(find('.shelf .row').dataset.kind === 'html', 'recent sort');
+    find('[data-kind=images]').click();
+    await find('.media img').decode();
+    check(find('.media img').naturalWidth > 0, 'image decode');
+    find('#agy-assets header button').click();
+    const search = find('#agy-assets input');
+    search.value = 'plan';
+    search.dispatchEvent(new Event('input'));
+    check(all('.shelf .row').length === 1, 'filter');
+    find('[data-kind=brain]').click();
+    await wait(() => find('.media > pre')?.textContent === '# Plan', 'plain text fallback outside the AGY renderer');
+    check(find('[data-kind=brain]').title === 'scratch/plan.md', 'nested Brain reference');
+    api.readFile = () => new Promise(resolve => { finishRead = resolve; });
+    find('[data-kind=brain]').click();
+    await wait(() => Boolean(finishRead), 'file read in progress');
+    const load = api.getCascadeTrajectory;
+    api.getCascadeTrajectory = () => new Promise(resolve => { finishHistory = resolve; });
+    find('#agy-assets header button:nth-of-type(2)').click();
+    api.getCascadeTrajectory = load;
+    view.dataset.cascadeId = 'other';
+    sync();
+    finishRead({ content: new TextEncoder().encode('private') });
+    finishHistory({ trajectory: { cascadeId: 'b', steps } });
+    await wait(() => find('#agy-assets .count')?.textContent === '0', 'empty next session');
+    check(!find('#agy-asset-preview') && !find('.shelf .row') && !search.value, 'no stale file, result or query');
+    plugin.dispose();
+    check(!find('#agy-assets') && !find('#agy-assets-toggle'), 'cleanup');
+    find('output').textContent = 'PASS';
+  } catch (error) {
+    find('output').textContent = error.stack;
+    throw error;
+  } finally {
+    plugin.dispose();
+  }
+</script>

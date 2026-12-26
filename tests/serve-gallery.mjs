@@ -4,7 +4,11 @@ import { readFileSync } from 'node:fs';
 const image = '../docs/assets/architecture-zh.png';
 const routes = new Map([
   ['/tests/session-gallery.html', ['text/html', 'session-gallery.html']],
+  ['/tests/session-assets.html', ['text/html', 'session-assets.html']],
   ['/compat/session-gallery.mjs', ['text/javascript', '../compat/session-gallery.mjs']],
+  ['/compat/session-assets.mjs', ['text/javascript', '../compat/session-assets.mjs']],
+  ['/compat/asset-index.mjs', ['text/javascript', '../compat/asset-index.mjs']],
+  ['/compat/i18n.cjs', ['text/javascript', '../compat/i18n.cjs']],
   ['/static/artifacts/b/.user_uploaded/photo.png', ['image/png', image]],
   ['/static/artifacts/b/reply.png', ['image/png', image]],
 ]);
