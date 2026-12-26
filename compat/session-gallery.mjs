@@ -22,7 +22,14 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }) {
     #agy-gallery section p { grid-column:1/-1; text-align:center; padding:32px 0; color:var(--muted-foreground) }
     #agy-gallery figure { margin:0; padding:3px; border:1px solid var(--border); border-radius:12px }
     #agy-gallery figure > button { display:grid; place-items:center; width:100%; aspect-ratio:4/3; background:var(--muted); padding:0; overflow:hidden }
-    #agy-gallery canvas { width:100%; height:100%; object-fit:contain }
+    #agy-gallery.viewing { width:min(960px,calc(100vw - 24px)) }
+    #agy-gallery.viewing :is(nav,section,footer), #agy-gallery:not(.viewing) .agy-gallery-viewer { display:none }
+    #agy-gallery .agy-gallery-viewer { overflow:auto; overscroll-behavior:contain }
+    #agy-gallery .agy-gallery-viewer button { color:var(--link); display:block; position:sticky; top:0; left:0; background:var(--card) }
+    #agy-gallery .agy-gallery-viewer img { display:block; margin:auto; max-width:100%; max-height:calc(100vh - 180px); cursor:zoom-in }
+    #agy-gallery .agy-gallery-viewer img.zoomed { max-width:none; max-height:none; cursor:zoom-out }
+    #agy-gallery figure img { min-height:0; max-height:118px }
+    #agy-gallery figure img, #agy-gallery canvas { width:100%; height:100%; object-fit:contain }
     #agy-gallery footer { font-size:11px; color:var(--muted-foreground); padding-left:5px }
     #agy-gallery footer button { color:var(--link) }
     #agy-gallery > footer[hidden] { display:none }
@@ -48,6 +55,101 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }) {
   let entries = [];
   let filter = 'all';
 
+  let historical = [];
+  let request = 0;
+  let loading = false;
+  let complete = false;
+  const viewer = el('div');
+  viewer.className = 'agy-gallery-viewer';
+  panel.append(viewer);
+
+  function fiber(node) {
+    return node?.[Object.keys(node).find(key => key.startsWith('__reactFiber$'))];
+  }
+
+  function conversationApi() {
+    for (let f = fiber(viewport); f; f = f.return) {
+      for (let dep = f.dependencies?.firstContext; dep; dep = dep.next) {
+        const api = dep.memoizedValue;
+        if (api?.getCascadeTrajectory && api.resolveArtifactUrl) return api;
+      }
+    }
+  }
+
+  function findStepNavigator() {
+    const turn = viewport.closest('[data-testid="conversation-view"]').querySelector('[data-testid="conversation-navigator-turn"]');
+    for (let f = fiber(turn); f; f = f.return) {
+      const p = f.memoizedProps;
+      if (p?.conversationId === session && p.navigateTo) return p.navigateTo;
+    }
+  }
+
+  function readImages(api, steps) {
+    const results = new Map();
+    function add(uri, role, step) {
+      if (!uri?.includes('/brain/' + session + '/')) return;
+      const src = api.resolveArtifactUrl(uri)?.getState();
+      if (!src) return;
+      const url = new URL(src, location.origin);
+      if (url.origin !== location.origin || !url.pathname.startsWith('/static/artifacts/' + session + '/')) return;
+      const key = role + url.pathname;
+      if (!results.has(key)) results.set(key, { role, src, step, key });
+    }
+    steps.forEach(({ step }, index) => {
+      if (step.case !== 'userInput' && step.case !== 'plannerResponse') return;
+      const role = step.case === 'userInput' ? 'user' : 'agent';
+      for (const item of step.value.media || []) {
+        if (item.mimeType.startsWith('image/')) add(item.uri, role, index);
+      }
+      if (role === 'agent') {
+        const text = step.value.modifiedResponse || step.value.response;
+        for (const match of text.matchAll(/!\[[^\]\n]*\]\(<?([^>\n]+?\.(?:png|jpe?g|webp|gif|avif))>?(?:\s+"[^"]*")?\)/gi)) {
+          add(match[1], role, index);
+        }
+      }
+    });
+    return [...results.values()];
+  }
+
+  async function loadHistory() {
+    if (loading) return;
+    const api = conversationApi();
+    if (!api) return;
+    const seq = ++request;
+    loading = true;
+    try {
+      const { trajectory } = await api.getCascadeTrajectory({ cascadeId: session });
+      if (seq !== request || !active() || trajectory?.cascadeId !== session) return;
+      historical = readImages(api, trajectory.steps);
+      complete = true;
+    } catch {
+      if (seq === request) complete = false;
+    } finally {
+      if (seq === request && active()) {
+        loading = false;
+        collect();
+      }
+    }
+  }
+
+  function showLarge(entry) {
+    if (!active()) return;
+    const img = el('img');
+    img.dataset.testid = 'gallery-preview';
+    img.alt = t.unavailable;
+    img.src = entry.src;
+    const back = button(t.back, closeLarge);
+    img.onclick = () => img.classList.toggle('zoomed');
+    viewer.replaceChildren(back, img);
+    panel.classList.add('viewing');
+    back.focus();
+  }
+
+  function closeLarge() {
+    viewer.replaceChildren();
+    panel.classList.remove('viewing');
+  }
+
   function button(label, action) {
     const node = el('button', '', label);
     node.type = 'button';
@@ -68,11 +170,17 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }) {
     img.animate([{ outline: '3px solid var(--link)' }, { outline: '3px solid transparent' }], 1600);
   }
 
-  function card({ img, role }, index) {
+  function card(entry, index, navigateTo) {
+    const { img, role, src } = entry;
     const tile = el('figure');
-    const preview = button('', () => visit(img, false));
+    const preview = button('', () => src ? showLarge(entry) : visit(img, false));
     preview.setAttribute('aria-label', t.preview + ' · ' + t[role] + ' ' + (index + 1));
-    if (img.naturalWidth) {
+    if (src) {
+      const thumb = el('img');
+      thumb.alt = t.unavailable;
+      thumb.src = src;
+      preview.append(thumb);
+    } else if (img.naturalWidth) {
       const canvas = el('canvas');
       const scale = Math.min(1, 360 / Math.max(img.naturalWidth, img.naturalHeight));
       canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
@@ -84,7 +192,12 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }) {
       preview.disabled = true;
     }
     const actions = el('footer', '', t[role]);
-    actions.append(button(t.jump, () => visit(img, true)));
+    if (img) actions.append(button(t.jump, () => visit(img, true)));
+    else if (navigateTo) actions.append(button(t.jump, () => {
+      if (!active()) return;
+      panel.hidePopover();
+      navigateTo(entry.step);
+    }));
     tile.append(preview, actions);
     return tile;
   }
@@ -98,8 +211,10 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }) {
       tab.textContent = t[key] + ' ' + totals[key];
       tab.setAttribute('aria-pressed', String(key === filter));
     }
-    grid.replaceChildren(...(visible.length ? visible.map(card) : [el('p', '', t.empty)]));
-    const older = viewport.querySelector(history);
+    const navigateTo = findStepNavigator();
+    const cards = visible.map((entry, index) => card(entry, index, navigateTo));
+    grid.replaceChildren(...(cards.length ? cards : [el('p', '', loading ? t.loading : t.empty)]));
+    const older = !complete && !loading && viewport.querySelector(history);
     more.hidden = !older;
     more.replaceChildren();
     if (older) {
@@ -113,11 +228,16 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }) {
 
   function collect() {
     if (!active()) return;
-    entries = Array.from(viewport.querySelectorAll(images), img => ({
-      img, role: img.closest(uploads) ? 'user' : 'agent',
-    }));
-    count.textContent = String(entries.length);
-    trigger.setAttribute('aria-label', t.title + ' ' + count.textContent);
+    const byKey = new Map(historical.map(item => [item.key, { ...item }]));
+    entries = [...byKey.values()];
+    for (const img of viewport.querySelectorAll(images)) {
+      const role = img.closest(uploads) ? 'user' : 'agent';
+      const match = byKey.get(role + new URL(img.src, location.href).pathname);
+      if (match) match.img = img;
+      else entries.push({ img, role });
+    }
+    count.textContent = !complete && viewport.querySelector(history) ? t.label : String(entries.length);
+    trigger.setAttribute('aria-label', count.textContent === t.label ? t.title : t.title + ' ' + count.textContent);
     if (panel.matches(':popover-open')) render();
   }
 
@@ -140,8 +260,13 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }) {
     const open = e.newState === 'open';
     trigger.setAttribute('aria-expanded', String(open));
     if (open && !active()) return e.preventDefault();
-    if (open) render();
-    else grid.replaceChildren();
+    if (open) {
+      void loadHistory();
+      render();
+    } else {
+      closeLarge();
+      grid.replaceChildren();
+    }
   };
 
   function dispose() {
@@ -149,6 +274,10 @@ export function createSessionGallery({ currentChatId, el, svgDomIcon }) {
     viewport?.removeEventListener('load', onLoad, true);
     cancelAnimationFrame(frame);
     frame = 0;
+    request++;
+    historical = [];
+    complete = false;
+    loading = false;
     viewport = null;
     entries = [];
     if (panel.matches(':popover-open')) panel.hidePopover();

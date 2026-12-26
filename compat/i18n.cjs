@@ -95,7 +95,8 @@ module.exports = function createI18n(lang = 'zh-CN') {
       ungroupedTitle: '未分组',
       gallery: {
         title: '会话相册', all: '全部', user: '我上传的', agent: 'Agent', close: '关闭',
-        jump: '回到消息', older: '加载更早的消息', empty: '已加载的消息中没有这类图片',
+        jump: '回到消息', older: '加载更早的消息', empty: '没有这类图片',
+        label: '相册', loading: '正在读取会话图片…', back: '返回相册',
         preview: '预览', unavailable: '图片未加载', loaded: '仅显示已加载消息中的图片',
       },
       revealLabel: '定位',
@@ -200,7 +201,8 @@ module.exports = function createI18n(lang = 'zh-CN') {
       ungroupedTitle: 'Ungrouped',
       gallery: {
         title: 'Conversation gallery', all: 'All', user: 'My uploads', agent: 'Agent', close: 'Close',
-        jump: 'Go to message', older: 'Load earlier messages', empty: 'No matching images in loaded messages',
+        jump: 'Go to message', older: 'Load earlier messages', empty: 'No matching images',
+        label: 'Gallery', loading: 'Loading conversation images…', back: 'Back to gallery',
         preview: 'Preview', unavailable: 'Image not loaded', loaded: 'Showing images from loaded messages only',
       },
       revealLabel: 'Locate',

@@ -30,7 +30,7 @@
   const el = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
   const tick = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const check = (ok, name) => { if (!ok) throw new Error(name); };
-  const text = { title:'Gallery', all:'All', user:'User', agent:'Agent', empty:'Empty', preview:'Open', jump:'Jump', older:'Load earlier' };
+  const text = { title:'Gallery', all:'All', user:'User', agent:'Agent', empty:'Empty', preview:'Open', jump:'Jump', older:'Load earlier', loading:'Loading', back:'Back', unavailable:'Unavailable' };
   let id = 'a';
   const gallery = createSessionGallery({ currentChatId: () => id, el, svgDomIcon: () => el('span', '', '▧') });
   const sync = () => gallery.sync(find('#anchor'), text);
@@ -65,6 +65,48 @@
     check(!panel.matches(':popover-open') && !tiles(), 'close previous session');
     toggle.click();
     check(panel.querySelector('section').textContent === 'Empty', 'empty split pane');
+    panel.hidePopover();
+    const blank = find('[data-cascade-id=b] > div');
+    const upload = '/brain/b/.user_uploaded/photo.png';
+    const response = '/brain/b/reply.png';
+    let resolveHistory;
+    const api = {
+      getCascadeTrajectory: () => new Promise(resolve => { resolveHistory = resolve; }),
+      resolveArtifactUrl: path => ({ getState: () => '/static/artifacts/' + path.slice(7) }),
+    };
+    blank.__reactFiber$test = { dependencies: { firstContext: { memoizedValue: api } } };
+    const result = { trajectory: { cascadeId: 'b', steps: [
+      { step: { case: 'userInput', value: { media: [{ mimeType:'image/png', uri:upload }] } } },
+      { step: { case: 'plannerResponse', value: { response: '![result](' + response + ') ![same](' + response + ') ![foreign](/brain/a/private.png)' } } },
+    ] } };
+    toggle.click();
+    check(typeof resolveHistory === 'function', 'read full session when viewport has no images');
+    resolveHistory(result);
+    await tick();
+    check(tiles() === 2, 'history only, exclude other sessions and duplicate links');
+    const reply = panel.querySelectorAll('figure img')[1];
+    await reply.decode();
+    check(reply.naturalWidth > 0, 'historical reply thumbnail');
+    panel.querySelector('[data-filter=user]').click();
+    const thumb = panel.querySelector('figure img');
+    await thumb.decode();
+    check(tiles() === 1 && thumb.naturalWidth > 0, 'historical upload thumbnail');
+    panel.querySelector('figure button').click();
+    const large = panel.querySelector('[data-testid=gallery-preview]');
+    await large.decode();
+    check(large.naturalWidth === thumb.naturalWidth && large.clientWidth > 0, 'full-size historical image');
+    large.click();
+    check(large.classList.contains('zoomed'), 'zoom historical upload');
+    panel.querySelector('.agy-gallery-viewer button').click();
+    check(!panel.querySelector('[data-testid=gallery-preview]') && tiles() === 1, 'back to filtered grid');
+    panel.hidePopover();
+    toggle.click();
+    id = 'a';
+    sync();
+    resolveHistory(result);
+    await tick();
+    toggle.click();
+    check(!panel.querySelector('figure img') && tiles() === 3, 'ignore late history after changing sessions');
     id = 'unknown';
     sync();
     check(!find('#agy-gallery-toggle') && !find('#agy-gallery'), 'missing session');
