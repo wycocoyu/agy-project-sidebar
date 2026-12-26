@@ -67,34 +67,34 @@ const layout = (dims, overrides, collapsedKeys = []) => buildVirtualItemsForDims
 
 const project = items => items.map(it => JSON.stringify(Object.fromEntries(Object.keys(it).sort().map(k => [k, it[k]]))));
 
-// An unread Inbox precedes running work without changing the flat row payloads.
+// Keep the flat row payloads stable even when the Inbox has unread results.
 const INBOX_FLAT_GOLDEN = {
   statusNoOv: [
+    '{"_agyDepth":0,"_agyIconName":"schedule","_agyKind":"top-header","_agyToggleKey":"col:status:in_progress","_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-status-in-progress","isCollapsed":false,"label":"In Progress","type":"header"}',
+    '{"cascadeId":"c-run","groupId":"status-in-progress","id":"c-run","isIndented":true,"type":"row"}',
     '{"_agyDepth":0,"_agyIconName":"inbox","_agyInboxKind":"inbox","_agyKind":"top-header","_agySettleableIds":["i-unread","i-read"],"_agyToggleKey":"col:inbox","_agyUnread":1,"_agyUnreadIds":["i-unread"],"count":3,"id":"header-inbox","isCollapsed":false,"label":"Inbox","type":"header"}',
     '{"cascadeId":"i-unread","groupId":"inbox","id":"i-unread","isIndented":true,"type":"row"}',
     '{"cascadeId":"i-follow","groupId":"inbox","id":"i-follow","isIndented":true,"type":"row"}',
     '{"cascadeId":"i-read","groupId":"inbox","id":"i-read","isIndented":true,"type":"row"}',
-    '{"_agyDepth":0,"_agyIconName":"schedule","_agyKind":"top-header","_agyToggleKey":"col:status:in_progress","_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-status-in-progress","isCollapsed":false,"label":"In Progress","type":"header"}',
-    '{"cascadeId":"c-run","groupId":"status-in-progress","id":"c-run","isIndented":true,"type":"row"}',
     '{"_agyDepth":0,"_agyIconName":"check_circle","_agyKind":"top-header","_agyToggleKey":"col:status:idle","_agyUnread":0,"_agyUnreadIds":[],"count":2,"id":"header-status-idle","isCollapsed":false,"label":"Idle","type":"header"}',
     '{"cascadeId":"h-old","groupId":"status-idle","id":"h-old","isIndented":true,"type":"row"}',
     '{"cascadeId":"h-old2","groupId":"status-idle","id":"h-old2","isIndented":true,"type":"row"}',
   ],
   statusWithOv: [
+    '{"_agyDepth":0,"_agyIconName":"schedule","_agyKind":"top-header","_agyToggleKey":"col:status:in_progress","_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-status-in-progress","isCollapsed":false,"label":"In Progress","type":"header"}',
+    '{"cascadeId":"c-run","groupId":"status-in-progress","id":"c-run","isIndented":true,"type":"row"}',
     '{"_agyDepth":0,"_agyIconName":"inbox","_agyInboxKind":"inbox","_agyKind":"top-header","_agySettleableIds":["i-unread","i-read"],"_agyToggleKey":"col:inbox","_agyUnread":1,"_agyUnreadIds":["i-unread"],"count":3,"id":"header-inbox","isCollapsed":false,"label":"Inbox","type":"header"}',
     '{"cascadeId":"i-unread","groupId":"inbox","id":"i-unread","isIndented":true,"type":"row"}',
     '{"cascadeId":"i-follow","groupId":"inbox","id":"i-follow","isIndented":true,"type":"row"}',
     '{"cascadeId":"i-read","groupId":"inbox","id":"i-read","isIndented":true,"type":"row"}',
-    '{"_agyDepth":0,"_agyIconName":"schedule","_agyKind":"top-header","_agyToggleKey":"col:status:in_progress","_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-status-in-progress","isCollapsed":false,"label":"In Progress","type":"header"}',
-    '{"cascadeId":"c-run","groupId":"status-in-progress","id":"c-run","isIndented":true,"type":"row"}',
     '{"_agyDepth":0,"_agyIconName":"check_circle","_agyKind":"top-header","_agyToggleKey":"col:status:idle","_agyUnread":0,"_agyUnreadIds":[],"count":2,"id":"header-status-idle","isCollapsed":false,"label":"Idle","type":"header"}',
     '{"cascadeId":"h-old","groupId":"status-idle","id":"h-old","isIndented":true,"type":"row"}',
     '{"cascadeId":"h-old2","groupId":"status-idle","id":"h-old2","isIndented":true,"type":"row"}',
   ],
   statusCollapsed: [
-    '{"_agyDepth":0,"_agyIconName":"inbox","_agyInboxKind":"inbox","_agyKind":"top-header","_agySettleableIds":["i-unread","i-read"],"_agyToggleKey":"col:inbox","_agyUnread":1,"_agyUnreadIds":["i-unread"],"count":3,"id":"header-inbox","isCollapsed":true,"label":"Inbox","type":"header"}',
     '{"_agyDepth":0,"_agyIconName":"schedule","_agyKind":"top-header","_agyToggleKey":"col:status:in_progress","_agyUnread":0,"_agyUnreadIds":[],"count":1,"id":"header-status-in-progress","isCollapsed":false,"label":"In Progress","type":"header"}',
     '{"cascadeId":"c-run","groupId":"status-in-progress","id":"c-run","isIndented":true,"type":"row"}',
+    '{"_agyDepth":0,"_agyIconName":"inbox","_agyInboxKind":"inbox","_agyKind":"top-header","_agySettleableIds":["i-unread","i-read"],"_agyToggleKey":"col:inbox","_agyUnread":1,"_agyUnreadIds":["i-unread"],"count":3,"id":"header-inbox","isCollapsed":true,"label":"Inbox","type":"header"}',
     '{"_agyDepth":0,"_agyIconName":"check_circle","_agyKind":"top-header","_agyToggleKey":"col:status:idle","_agyUnread":0,"_agyUnreadIds":[],"count":2,"id":"header-status-idle","isCollapsed":false,"label":"Idle","type":"header"}',
     '{"cascadeId":"h-old","groupId":"status-idle","id":"h-old","isIndented":true,"type":"row"}',
     '{"cascadeId":"h-old2","groupId":"status-idle","id":"h-old2","isIndented":true,"type":"row"}',
@@ -109,7 +109,7 @@ const INBOX_FLAT_GOLDEN = {
   ],
 };
 
-test('Unread Inbox leads running work in flat status views, preserving row data and the Topics view', () => {
+test('Unread Inbox follows running work in flat status views, preserving row data and the Topics view', () => {
   const cases = {
     statusNoOv: layout(['status'], {}),
     statusWithOv: layout(['status'], TOPIC_OVERRIDES),

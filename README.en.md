@@ -200,13 +200,15 @@ plugin does not rebuild an Inbox. It adds these actions to the native list:
 
 ## Session priority and reminders
 
-- In Status + Topics, pinned sections stay in place. Pending approvals come first in the regular list. Unread results and due reminders move Inbox ahead of running work. Streaming updates preserve the order of running rows. The list defers moves while pressed and skips animation during scrolling or with reduced motion enabled.
+- In Status and Status + Topics, the sections below pinned items follow a fixed order. Blocked comes first, then In Progress, Inbox, Remind later and Idle. Reading a result or receiving a reminder keeps Inbox in place. Click the unread count at the top to open an unread conversation.
+
+- Streaming updates preserve the order of running rows. The list defers moves while pressed. Expanding or collapsing a section does not animate row positions.
 
 - The tree button shows active and total subtasks. Open it to inspect waiting, running and finished work. Nested requests count once per root conversation. Handle approval in the original conversation.
 
 - With Inbox enabled, right-click an idle, unpinned conversation and choose **Remind later**. Choose 30 minutes, two hours, tomorrow at 09:00 local time or a custom time. Right-click the conversation in Remind later to reschedule or cancel.
 
-- Reminders stay on this device. Due conversations return to Inbox, subject to pinned and active topic grouping. Approval requests cancel deferral. A read reminder does not add an unread dot.
+- Reminders stay on this device. Due conversations return to Inbox unless they belong to a pinned or active topic. Click the **due count** beside the section name to open each reminder in turn, even in compact mode or when the section is collapsed. Read reminders keep their read status. Approval requests cancel deferral.
 
 ## Compatibility
 
