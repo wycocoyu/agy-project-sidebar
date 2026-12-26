@@ -68,6 +68,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       inboxAutoRetireHours: 24,
       inboxSettled: {},
       inboxFollowUp: {},
+      inboxReminders: {},
       explicitTopicsOnly: true,
       topicOverrides: {},
       pinnedTopics: [],
@@ -118,6 +119,72 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('session reminders survive reload, suppress attention until due and yield to pending approvals', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ps-reminder-'));
+  const file = join(dir, 'preferences.json');
+  const { buildVirtualItemsForDims, resolveRevealPlan } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+  const nowMs = 1_800_000_000_000;
+  const due = nowMs + 1800000;
+  try {
+    const store = new PreferencesStore(file);
+    await Promise.all([
+      store.patchInboxState({ remind: { a: due, bad: -1, invalid: 'tomorrow' } }),
+      store.patchInboxState({ remind: { b: due + 60000 } }),
+    ]);
+    const reminders = (await new PreferencesStore(file).get()).inboxReminders;
+    assert.deepEqual(reminders, { a: due, b: due + 60000 });
+    const convs = [
+      { id: 'running', statusGroup: 'in_progress', updatedAtMs: nowMs },
+      { id: 'a', statusGroup: 'idle', updatedAtMs: nowMs - 999999999 },
+      { id: 'b', statusGroup: 'idle', updatedAtMs: nowMs, isUnread: true },
+    ];
+    const dims = ['status', 'topic'];
+    const opts = { nowMs, inbox: { enabled: true, reminders }, outMetaById: new Map() };
+    const items = () => buildVirtualItemsForDims(convs, dims, opts);
+    const scheduled = items();
+    assert.equal(scheduled.find(x => x.id === 'header-agy:reminders').count, 2);
+    assert.equal(scheduled.find(x => x.id === 'header-inbox').count, 0);
+    assert.deepEqual(scheduled.filter(x => x.type === 'row').map(x => x.id), ['running']);
+    assert.equal(opts.outMetaById.get('b').bucket, 'later');
+    const reveal = resolveRevealPlan(convs, dims, 'a', opts);
+    assert.equal(reveal.found, true);
+    assert.deepEqual(reveal.toggleOps, [{ toggleKey: 'exp:reminders', action: 'add' }]);
+    opts.nowMs = due;
+    const delivered = items();
+    assert.equal(delivered[0].id, 'header-inbox');
+    assert.equal(delivered[0]._agyUnread, 0);
+    assert.equal(delivered[1].id, 'a');
+    assert.equal(opts.outMetaById.get('a').reminderDue, true);
+    convs[2].statusGroup = 'blocked';
+    const urgent = items();
+    assert.equal(urgent[0].id, 'header-status-blocked');
+    assert.equal(urgent[1].id, 'b');
+    assert.equal(urgent.some(x => x.id === 'header-agy:reminders'), false);
+    assert.equal(urgent.filter(x => x.cascadeId === 'b').length, 1);
+    assert.deepEqual((await store.patchInboxState({ remind: { b: 0 } })).inboxReminders, { a: due });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('unread results lift Inbox above running work until read, without moving pinned topics', () => {
+  const { buildVirtualItemsForDims } = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
+  const nowMs = 1_800_000_000_000;
+  const convs = ['pin', 'blocked', 'running', 'result'].map(id => ({ id, updatedAtMs: nowMs, statusGroup: 'idle' }));
+  convs[1].statusGroup = 'blocked';
+  convs[2].statusGroup = 'in_progress';
+  convs[3].isUnread = true;
+  const headers = () => buildVirtualItemsForDims(convs, ['status', 'topic'], {
+    inbox: { enabled: true, enabledAtMs: nowMs - 60000 }, nowMs, pinnedTopics: ['TOPIC:pin'],
+    topicOverrides: { pin: { key: 'TOPIC:pin', label: 'Pinned' } },
+  }).filter(x => x._agyKind === 'top-header').map(x => x.id);
+  const before = headers();
+  assert.deepEqual(before.slice(1), ['header-status-blocked', 'header-inbox', 'header-status-in-progress']);
+  assert.match(before[0], /pinned/);
+  convs[3].isUnread = false;
+  assert.deepEqual(headers(), [before[0], 'header-status-blocked', 'header-status-in-progress', 'header-inbox']);
 });
 
 test('RuntimeUi handles attach, tree RPC, and detach without errors', async () => {
@@ -841,6 +908,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     listDomEl.getBoundingClientRect = () => ({ width: 360 });
     listDomEl.scrollHeight = listDomEl.clientHeight = 400;
     listDomEl.closest = sel => sel === '.bg-sidebar' ? { firstElementChild: attentionHost, querySelectorAll: () => [] } : null;
+    const cues = [];
     const fakeDoc = {
       head: makeFakeNode('head'),
       body: { ...makeFakeNode('body'), children: fakeBodyChildren },
@@ -851,6 +919,13 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
       hasFocus: () => focused,
       querySelector: sel => {
         if (sel.includes('autoscroll-viewport')) return viewport;
+        const id = sel.match(/conversation-row-sidebar"\]\[data-cascade-id="([^"]+)"/)?.[1];
+        if (id) return {
+          animate(frames, options) {
+            cues.push({ id, frames, duration: options.duration });
+            return { cancel() {} };
+          },
+        };
         if (sel === '[data-testid="conversation-list-sidebar"]') return listDomEl;
         if (sel === '.agy-layout-vars') return topbarHostEl;
         return null;
@@ -862,7 +937,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     };
     const fakeWin = {
       location: { pathname: '/c/r-1' },
-      CSS: { highlights: new Map() },
+      CSS: { highlights: new Map(), escape: String },
       Highlight: Set,
       StaticRange: class { constructor(range) { Object.assign(this, range); } },
       getComputedStyle: () => ({ overflowY: 'auto' }),
@@ -932,7 +1007,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     assert.equal(waiting.attrs['data-count'], '1');
     assert.equal(unread.textContent, '1 条未读');
     assert.equal(group.attrs['data-dual'], 'true');
-    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now });
     const opened = [];
     const wrap = { ...makeFakeNode('div'), scrollIntoView() {} };
     const oldQuery = listDomEl.querySelectorAll;
@@ -1066,6 +1141,50 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     summary.status = 2;
     refresh();
     assert.equal(waiting.hidden, true);
+
+    const order = () => listFiber.type(listFiber.memoizedProps).props.items
+      .filter(x => x.type === 'row').map(x => x.cascadeId);
+    t.mock.timers.tick(500);
+    summaries.other.status = 2;
+    const running = order();
+    assert.ok(running.indexOf('other') < running.indexOf('r-1'));
+    summary.lastModifiedTime = { seconds: Math.ceil(Date.now() / 1000) + 30 };
+    assert.deepEqual(order(), running, 'streaming updates must not reorder running rows');
+    const child = parentConversationId => ({ status: 1, trajectoryMetadata: { parentConversationId, subagentSpec: { role: 'review' } } });
+    summaries.child = child('r-1');
+    summaries.nested = { ...child('child'), waitingSteps: [{}] };
+    summaries.dead = { ...child('other'), waitingSteps: [{}], killed: true };
+    summaries.orphan = { ...child('absent'), waitingSteps: [{}] };
+    summaries.hidden = { ...child('other'), waitingSteps: [{}], annotations: { archived: true } };
+    const immediateFrame = globalThis.requestAnimationFrame;
+    const frames = [];
+    globalThis.requestAnimationFrame = cb => frames.push(cb);
+    fakeWin.matchMedia = query => ({ matches: query.includes('no-preference') });
+    const elevatedView = listFiber.type(listFiber.memoizedProps).props;
+    const elevated = elevatedView.items;
+    while (frames.length) frames.shift()();
+    globalThis.requestAnimationFrame = immediateFrame;
+    assert.deepEqual(cues, [{ id: 'r-1', frames: [{ opacity: 0.86 }, { opacity: 1 }], duration: 140 }]);
+    const runningHeader = elevated.find(x => x.id === 'header-status-in-progress');
+    const toggle = elevatedView.customHeaderRenderer(runningHeader).props.children[0].props.onClick;
+    toggle({ stopPropagation() {} });
+    assert.equal(order().includes('other'), false);
+    toggle({ stopPropagation() {} });
+    assert.equal(order().includes('other'), true);
+    assert.equal(cues.length, 1, 'folding and unfolding never animate sibling rows');
+    fakeWin.matchMedia = query => ({ matches: query.includes('reduce)') });
+    sync();
+    assert.equal(waiting.textContent, '1 条等你');
+    assert.equal(elevated.find(x => x.id === 'header-status-blocked').count, 1);
+    assert.ok(order().indexOf('r-1') < order().indexOf('other'));
+    assert.deepEqual(order().slice().sort(), running.slice().sort());
+    summaries.nested.waitingSteps = [];
+    summaries['u-3'].annotations.markedAsUnread = true;
+    refresh();
+    assert.equal(cues.length, 1, 'reduced motion skips status cues');
+    assert.equal(waiting.hidden, true);
+    assert.equal(unread.textContent, '1 条未读');
+    assert.equal(listFiber.type(listFiber.memoizedProps).props.items.some(x => x.id === 'header-status-blocked'), false);
     context.next = null;
     t.mock.timers.reset();
 

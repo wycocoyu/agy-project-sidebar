@@ -19,6 +19,7 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   inboxAutoRetireHours: 24,
   inboxSettled: Object.freeze({}),
   inboxFollowUp: Object.freeze({}),
+  inboxReminders: Object.freeze({}),
   explicitTopicsOnly: true,
   topicOverrides: Object.freeze({}),
   pinnedTopics: [],
@@ -168,6 +169,10 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     return ts > 0 ? ts : null;
   }, v => v, 500);
 
+  const rawReminders = 'inboxReminders' in raw ? raw.inboxReminders : base.inboxReminders;
+  const inboxReminders = sanitizeIdMap(rawReminders, value =>
+    Number.isSafeInteger(value) && value > 0 && value <= 8640000000000000 ? value : null, v => v, 1000);
+
   const explicitTopicsOnly = typeof raw.explicitTopicsOnly === 'boolean'
     ? raw.explicitTopicsOnly
     : (typeof base.explicitTopicsOnly === 'boolean' ? base.explicitTopicsOnly : DEFAULT_PREFERENCES.explicitTopicsOnly);
@@ -201,6 +206,7 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     inboxAutoRetireHours,
     inboxSettled,
     inboxFollowUp,
+    inboxReminders,
     explicitTopicsOnly,
     topicOverrides,
     pinnedTopics,
@@ -291,6 +297,7 @@ export class PreferencesStore {
     unsettle = [],
     followUp = {},
     unfollowUp = [],
+    remind = {},
   } = {}) {
     const run = this.queue.then(async () => {
       const current = await this.get();
@@ -323,6 +330,7 @@ export class PreferencesStore {
         ...current,
         inboxSettled: nextSettled,
         inboxFollowUp: nextFollow,
+        inboxReminders: { ...current.inboxReminders, ...remind },
       }, current);
       await atomicWriteJson(this.file, merged);
       return merged;
