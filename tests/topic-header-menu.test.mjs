@@ -8,20 +8,21 @@ const widgetSrc = readFileSync(new URL('../compat/sidebar-widget.cjs', import.me
 const createI18n = require('../compat/i18n.cjs');
 const api = require('../compat/sidebar-widget.cjs')({ __unitTestOnly: true });
 
-// board seq=43 copy contract, quoted verbatim from the approved brief section 3
 const TOPIC_MENU_COPY = [
-  ['topicMenuMore', '分组操作', 'Topic actions'],
-  ['topicMenuPin', '置顶分组', 'Pin topic'],
+  ['topicMenuRemoveInbox', '移出收件箱', 'Remove from inbox'],
+  ['topicToastRemovedInbox', '已将 {n} 条会话移出收件箱', 'Removed from inbox · {n}'],
+  ['topicMenuMore', '话题操作', 'Topic actions'],
+  ['topicMenuPin', '置顶话题', 'Pin topic'],
   ['topicMenuUnpin', '取消置顶', 'Unpin topic'],
   ['topicPinnedBadge', '置顶', 'Pinned'],
-  ['topicMenuComplete', '完成分组', 'Complete topic'],
-  ['topicMenuEdit', '编辑分组', 'Rename topic'],
-  ['topicMenuUngroup', '取消分组', 'Ungroup topic'],
-  ['topicToastPinned', '已置顶该话题分组', 'Topic pinned'],
+  ['topicMenuComplete', '完成话题', 'Complete topic'],
+  ['topicMenuEdit', '重命名话题', 'Rename topic'],
+  ['topicMenuUngroup', '解散话题', 'Ungroup topic'],
+  ['topicToastPinned', '已置顶话题', 'Topic pinned'],
   ['topicToastUnpinned', '已取消置顶', 'Topic unpinned'],
-  ['topicToastCompleted', '已完成该话题分组', 'Topic completed'],
+  ['topicToastCompleted', '已完成话题', 'Topic completed'],
   ['topicToastRenamed', '已重命名话题', 'Topic renamed'],
-  ['topicToastUngrouped', '已取消分组（会话已保留）', 'Topic ungrouped (chats kept)'],
+  ['topicToastUngrouped', '已解散话题（会话已保留）', 'Topic ungrouped (chats kept)'],
 ];
 
 const HR = 3600_000;
@@ -226,43 +227,16 @@ const inboxGrouped = (pinnedTopics, convs = INBOX_CONVS, overrides = INBOX_OVERR
   });
 };
 
-test('the topic header menu is exactly the four approved actions with a separator in slot three', () => {
-  const buildTopicHeaderMenuActions = need('buildTopicHeaderMenuActions');
-  const en = createI18n('en');
-  const zh = createI18n('zh-CN');
-  const actions = buildTopicHeaderMenuActions({ t: en, pinned: false });
-
-  assert.deepEqual(actions.map(a => a.id), ['pin', 'complete', 'separator', 'edit', 'ungroup']);
-  assert.deepEqual(actions.map(a => Boolean(a.separator)), [false, false, true, false, false]);
-  assert.deepEqual(
-    actions.filter(a => !a.separator).map(a => a.testid),
-    ['agy-topic-act-pin', 'agy-topic-act-complete', 'agy-topic-act-edit', 'agy-topic-act-ungroup'],
-  );
-  assert.deepEqual(actions.filter(a => a.danger).map(a => a.id), ['ungroup'], 'only the destructive action may read as danger');
-  assert.equal(actions[2].testid, undefined, 'a separator must never be rendered as a button');
-  assert.deepEqual(actions.filter(a => !a.separator).map(a => a.label), ['Pin topic', 'Complete topic', 'Rename topic', 'Ungroup topic']);
-
-  const pinnedActions = buildTopicHeaderMenuActions({ t: en, pinned: true });
-  assert.equal(pinnedActions[0].id, 'pin', 'the pin slot keeps its id when it flips to unpin');
-  assert.equal(pinnedActions[0].label, 'Unpin topic');
-  assert.deepEqual(pinnedActions.slice(1).map(a => a.id), ['complete', 'separator', 'edit', 'ungroup']);
-
-  assert.deepEqual(
-    buildTopicHeaderMenuActions({ t: zh, pinned: false }).filter(a => !a.separator).map(a => a.label),
-    ['置顶分组', '完成分组', '编辑分组', '取消分组'],
-  );
-  assert.equal(buildTopicHeaderMenuActions({ t: zh, pinned: true })[0].label, '取消置顶');
-  assert.deepEqual(
-    buildTopicHeaderMenuActions().filter(a => !a.separator).map(a => a.label),
-    ['Pin topic', 'Complete topic', 'Rename topic', 'Ungroup topic'],
-  );
-
-  for (const action of actions.concat(pinnedActions)) {
-    const haystack = `${action.id} ${action.testid || ''} ${action.label || ''}`;
-    for (const banned of ['稍后提醒', '提醒', '新建会话', '新建草稿', 'Remind', 'Snooze', 'New conversation', 'New draft']) {
-      assert.equal(haystack.includes(banned), false, `the approved menu must never offer ${banned}`);
-    }
-  }
+test('the topic menu separates removing inbox items from completing or ungrouping a topic', () => {
+  const members = [{ id: 'i', inInbox: true }, { id: 'old', inInbox: false }];
+  const menu = api.buildTopicHeaderMenuActions({ t: createI18n('zh-CN'), members });
+  assert.deepEqual(menu.map(a => a.label || a.id), ['置顶话题', '重命名话题', '移出收件箱', '完成话题', 'separator', '解散话题']);
+  assert.deepEqual(menu.filter(a => a.danger).map(a => a.id), ['ungroup']);
+  assert.deepEqual(menu.find(a => a.id === 'remove-inbox').ids, ['i']);
+  assert.equal(menu.some(a => a.disabled), false);
+  const idle = api.buildTopicHeaderMenuActions({ pinned: true, members: [{ id: 'old', isUnread: true }] });
+  assert.equal(idle[0].label, 'Unpin topic');
+  assert.deepEqual(idle.filter(a => a.disabled).map(a => a.id), ['remove-inbox']);
 });
 
 test('the pending group is offered neither pin, rename nor ungroup and both triggers are wired', () => {
@@ -282,7 +256,7 @@ test('the pending group is offered neither pin, rename nor ungroup and both trig
     topicKey: PENDING_TOPIC_KEY, members: [{ id: 'c1', override: { key: 'TOPIC:x', label: 'x' } }],
   }), null);
 
-  assert.ok(countOf('TOPIC_HEADER_MENU_BTN_TESTID') >= 2, 'agy-topic-header-menu-btn is declared but never rendered, so the ··· button does not exist');
+  assert.ok(countOf('TOPIC_HEADER_MENU_BTN_TESTID') >= 2, 'topic stats should expose the menu');
   assert.ok(countOf('toggleTopicHeaderMenu(') >= 2, 'toggleTopicHeaderMenu has no caller, so nothing can open the popover');
   assert.ok(widgetSrc.includes('onContextMenu'), 'a right click on a topic header must open the same menu');
   assert.ok(fnBody('openTopicHeaderMenu').includes('isPendingTopicKey'), 'the popover may never open for the pending bucket');
@@ -334,7 +308,7 @@ test('pinning a topic is an idempotent front insert and unpinning leaves the sur
   const pinCalls = [];
   const unpinned = pinButtonOf('TOPIC:GAMMA', [], key => pinCalls.push(key));
   assert.equal(unpinned['data-pinned'], 'false');
-  assert.equal(unpinned.title, zh.topicMenuPin, 'the resting state has to offer 置顶分组, from the live copy table');
+  assert.equal(unpinned.title, zh.topicMenuPin, 'the resting state has to offer 置顶话题, from the live copy table');
   unpinned.onClick({ preventDefault() {}, stopPropagation() {} });
   assert.deepEqual(pinCalls, ['TOPIC:GAMMA'], 'the pin button must call the pin action with its own topic key');
 
@@ -524,7 +498,7 @@ test('completing a topic group runs both effects behind one undo and spares the 
   const body = fnBody('completeTopicGroup');
   assert.ok(/if\s*\(\s*!members\.length\s*\)\s*return/.test(body), 'an empty group must not toast');
   assert.ok(/members\.filter\(\s*m => m\.isUnread\s*\)/.test(body), 'the unread half has to be taken from the members');
-  assert.ok(/members\.filter\(\s*m => m\.inInbox && !m\.followUp\s*\)/.test(body), 'a follow-up member may never be settled by 完成分组');
+  assert.ok(/members\.filter\(\s*m => m\.inInbox && !m\.followUp\s*\)/.test(body), 'a follow-up member may never be settled by 完成话题');
   assert.equal((body.match(/undoSteps\.push\(/g) || []).length, 2, 'both effects have to land in the same undo list');
   assert.ok(/if\s*\(res\.ok\)\s*undoSteps\.push\(res\.undo\)/.test(body), 'a failed mark-read must not contribute an undo step');
   assert.ok(/for\s*\(let i = undoSteps\.length - 1; i >= 0; i -= 1\)/.test(body), 'one click has to reverse the steps in the order they were applied');
@@ -683,7 +657,7 @@ test('ungrouping dissolves the bucket without deleting a conversation and restor
   for (const [id, entry] of Object.entries(applied.updates)) nextTable[id] = entry;
 
   const survivors = api.assignRequirements(INBOX_CONVS, { topicOverrides: nextTable, explicitTopicsOnly: true });
-  assert.deepEqual(survivors.map(c => c.id), INBOX_CONVS.map(c => c.id), '取消分组 may never remove a conversation');
+  assert.deepEqual(survivors.map(c => c.id), INBOX_CONVS.map(c => c.id), '解散话题 may never remove a conversation');
   assert.deepEqual(survivors.filter(c => c.reqKey === 'TOPIC:alpha').map(c => c.id), [], 'the bucket has to be gone from the next read');
 
   const restored = api.assignRequirements(INBOX_CONVS, {
@@ -706,13 +680,18 @@ test('topic child rows keep the d1/d2/d3 prefixes and gain a 38/52/66 indent lad
   for (const depth of ['d1', 'd2', 'd3']) {
     const token = `"agy-nested-${depth}:"`;
     assert.equal(widgetSrc.includes(token), true, `${token} is the groupId prefix existing tests and rows depend on`);
-    const paddings = ruleWith(token, r => /padding-left\s*:\s*\d+px/.test(r.body))
+    const paddings = ruleWith(token, r => !r.selector.includes(':has(.agy-topic-row-pin)') && /padding-left\s*:\s*\d+px/.test(r.body))
       .map(r => Number(r.body.match(/padding-left\s*:\s*(\d+)px/)[1]));
     const unique = [...new Set(paddings)];
     assert.equal(unique.length, 1, `${depth} declares competing paddings: ${unique.join('/')}`);
     ladder[depth] = unique[0];
   }
   assert.deepEqual(ladder, { d1: 38, d2: 52, d3: 66 }, 'the indent has to grow 14px per depth from 38px for a clear step past standalone rows');
+  const [pinned] = ruleWith('"agy-nested-d1:"', r => r.selector.includes(':has(.agy-topic-row-pin)'));
+  const [pin] = ruleWith('.agy-topic-row-pin', r => r.selector === '.agy-topic-row-pin');
+  const px = (rule, name) => parseFloat(declsOf(rule.body).find(d => d.startsWith(name + ':')).split(':')[1]);
+  assert.equal(px(pinned, 'padding-left') + px(pin, 'width') + px(pin, 'margin-right'), ladder.d1);
+  assert.ok(cssRules('.agy-topic-row-pin').every(r => !declsOf(r.body).includes('position:absolute')), 'keep the pin in the row flex layout and inside its hit area');
 });
 
 // the two rules that paint a spine must both exclude the rows that terminate their own branch, or the
@@ -892,54 +871,42 @@ test('a frameless topic header keeps no permanent fill, no inset frame and no ta
   assert.equal(countOf('ICON_PATHS[item._agyIconName]'), 1, 'top-header must keep resolving its icon dynamically');
 });
 
-test('an idle topic header shows a plain count and keeps the relative age in the tooltip only', () => {
-  const req = reqHeaderRender();
-  assert.equal(req.includes('${ageText}'), false, 'the right slot may never render an age · count label such as "now · 4"');
-  const idle = flat(req.slice(req.indexOf('const ageText')));
-  assert.ok(/title:idleTip,\},String\(item\._agyTotal\),\)/.test(idle), `the idle slot must render the bare total, seen ${idle.slice(0, 240)}`);
-  assert.ok(idle.includes('constidleTip=[ageText,'), 'the tooltip has to keep the age the label lost');
-
-  assert.ok(req.includes('`${item._agyRunning}/${item._agyTotal}`'), 'a partly running group still has to read running/total');
-  assert.ok(flat(req).includes("h('span',{className:'agy-native-unread',title:'Unread'}),h('span',null,String(item._agyTotal))"), 'the unread dot may not leave with the age text');
-  assert.equal((req.match(/agy-header-right-meta/g) || []).length, 3, 'running, unread and idle each own exactly one meta slot');
-});
-
-test('the menu button fades into the count slot instead of stacking beside it', () => {
-  const actions = ruleWith('.agy-group-header-actions', r => flat(r.selector) === '.agy-group-header-actions');
-  assert.equal(actions.length, 1, 'the action cluster is declared more than once');
-  const idleDecls = declsOf(actions[0].body);
-  for (const needle of ['opacity:0', 'pointer-events:none', 'transition:opacity120msease']) {
-    assert.equal(idleDecls.includes(needle), true, `an unhovered header must hide the button without reserving its clicks: ${idleDecls.join(' ')}`);
-  }
-  const shown = ruleWith('.agy-group-header-actions', r => /:hover/.test(r.selector) && /opacity:\s*1/.test(r.body));
-  assert.notEqual(shown.length, 0, 'nothing ever reveals the ··· button');
-  assert.equal(declsOf(shown[0].body).includes('pointer-events:auto'), true, 'a revealed button that cannot be clicked is decoration');
-
-  const meta = ruleWith('.agy-header-right-meta', r => flat(r.selector) === '.agy-header-right-meta');
-  assert.equal(meta.length, 1, 'the meta transition is declared more than once');
-  assert.equal(declsOf(meta[0].body).includes('transition:opacity120msease'), true, 'the count has to fade out, not vanish between frames');
-
-  const dimmed = ruleWith('.agy-header-right-meta', r => /:hover/.test(r.selector) && /opacity:\s*0/.test(r.body));
-  assert.notEqual(dimmed.length, 0, 'a hovered header never clears the count, so it overlaps the ··· button');
-  for (const rule of dimmed) {
-    assert.ok(rule.selector.includes(':has(.agy-group-header-actions)'), 'a header with no action button must keep its count visible on hover');
-  }
+test('topic statistics remain visible with shortcuts and distinguish active, blocked and unread chats', () => {
+  const t = createI18n('zh-CN');
+  const item = {
+    _agyTopicKey: 'TOPIC:alpha', label: 'Alpha', _agyTotal: 20, _agyUnreadIds: [],
+    _agyRunning: 0, _agyBlocked: 0, _agyLatestMs: Date.now() - HR,
+  };
+  const stats = api.makeTopicStats(item, t).props;
+  assert.equal(stats.children.at(-1).props.children, '20 条');
+  assert.equal(stats['aria-haspopup'], 'menu');
+  assert.match(stats.title, /整组空闲 · 1h/);
+  const busy = api.makeTopicStats({
+    ...item, isCollapsed: true, _agyRunning: 3, _agyBlocked: 1, _agyUnreadIds: ['a', 'b'],
+  }, t, 'held').props;
+  assert.match(busy.title, /20 条 · 2 条运行中 · 1 条待处理 · 2 条未读 · held/);
+  assert.ok(busy.children.some(node => node?.props?.className === 'agy-native-unread'));
+  assert.equal(busy.children.at(-1).props.children, '20 条');
+  assert.equal(api.makeTopicStats({ ...item, _agyTopicKey: api.PENDING_TOPIC_KEY }, t), null);
+  assert.equal(cssRules('.agy-topic-stats').some(r => /opacity:\s*0/.test(r.body)), false);
 });
 
 test('every topic header menu key is consumed at a render site with a matching fallback', () => {
   const en = createI18n('en');
-  for (const [key, , enText] of TOPIC_MENU_COPY) {
+  for (const [key, zhText, enText] of TOPIC_MENU_COPY) {
+    assert.equal(createI18n('zh-CN')[key], zhText);
+    assert.equal(en[key], enText);
     assert.equal(widgetSrc.includes(`t.${key}`), true, `${key} is published but never read as t.${key}`);
     assert.equal(widgetSrc.includes(`t.${key} || '${enText}'`), true, `the fallback for ${key} must equal the en dictionary`);
   }
 
   for (const banned of ['topicMenuSnooze', 'topicMenuRemind', 'topicMenuNewConversation', 'topicMenuNewDraft']) {
-    assert.equal(Object.prototype.hasOwnProperty.call(en, banned), false, `${banned} is not part of the approved four actions`);
+    assert.equal(Object.prototype.hasOwnProperty.call(en, banned), false, `${banned} is not part of the topic actions`);
   }
   assert.equal(flat(widgetSrc).includes('稍后提醒'), false, 'the retired snooze copy may not come back through this feature');
 
   assert.ok(countOf('TOPIC_HEADER_MENU_ID') >= 2, 'the popover id constant must be used at its render site');
-  assert.ok(countOf('TOPIC_HEADER_MENU_BTN_TESTID') >= 2, 'the ··· button has to be rendered from the declared constant');
+  assert.ok(countOf('TOPIC_HEADER_MENU_BTN_TESTID') >= 2, 'the stats button exposes the menu');
   assert.ok(countOf('agy-topic-pinned-badge') >= 2, 'the pinned badge needs both a CSS rule and a render site');
   assert.ok(countOf('agy-topic-rename-input') >= 1, 'the rename input has to be distinguishable from the pending input');
 });
@@ -949,7 +916,7 @@ test('visual declutter keeps pinned pill out of pinned-topics, held copy in tool
   assert.ok(req.includes("includes('pinned-topics/')"), 'pinned-topics headers must suppress the duplicate Pinned pill');
   assert.ok(req.includes('!inPinnedSection'), 'agy-topic-pinned-badge must stay gated by !inPinnedSection');
   assert.equal(req.includes('agy-header-held'), false, 'running topic headers must keep heldNote in tooltip instead of inline green text');
-  assert.ok(req.includes("title: heldNote || 'Working'"), 'running topic headers must expose heldNote via hover title tooltip');
+  assert.ok(req.includes('makeTopicStats(item, t, heldNote)'), 'held details belong in the statistics tooltip');
 
   const heldBody = fnBody('syncTopicHeldBadges');
   assert.equal(heldBody.includes("el('span', 'agy-topic-held'"), false, 'finished child rows must not render inline green held badges');
@@ -1083,9 +1050,9 @@ test('pinned and active topics retain the latest, unread and active chats until 
   assert.ok(syncBody.includes('meta?.isTopicHeld ? meta.heldBucket : meta?.bucket'), 'topic_held rows must render settle/followUp hover buttons via heldBucket');
 });
 
-test('Codex fusion declutter gates expanded topic right-meta, adds collapsible ungrouped header on mix, and wires compactSingleLine', () => {
+test('expanded topics keep counts beside shortcuts and support collapsible standalone rows and compactSingleLine', () => {
   const req = reqHeaderRender();
-  assert.ok(req.includes('if (item.isCollapsed)'), 'expanded topic headers suppress redundant right-side 3/20 and total counters');
+  assert.equal(req.includes('if (item.isCollapsed)'), false, 'expanded topics keep the same stats');
   assert.ok(fnBody('renderCustomHeaderElement').includes("item._agyKind === 'ungrouped-header'"), 'ungrouped subheader renders through its own dedicated branch');
   assert.ok(widgetSrc.includes('MENU_COMPACT_SINGLE_LINE_ID'), 'Display Options exposes the native single-line compact toggle');
   assert.ok(fnBody('syncInboxDisplayMenu').includes('[data-testid="customize-archived-only"], [data-testid="view-option-archived"]'), 'Display Options injection matches both Antigravity 2.43.1 customize-archived-only and legacy view-option-archived anchors');
