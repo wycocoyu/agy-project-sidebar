@@ -908,6 +908,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     listDomEl.getBoundingClientRect = () => ({ width: 360 });
     listDomEl.scrollHeight = listDomEl.clientHeight = 400;
     listDomEl.closest = sel => sel === '.bg-sidebar' ? { firstElementChild: attentionHost, querySelectorAll: () => [] } : null;
+    const cues = [];
     const fakeDoc = {
       head: makeFakeNode('head'),
       body: { ...makeFakeNode('body'), children: fakeBodyChildren },
@@ -918,6 +919,13 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
       hasFocus: () => focused,
       querySelector: sel => {
         if (sel.includes('autoscroll-viewport')) return viewport;
+        const id = sel.match(/conversation-row-sidebar"\]\[data-cascade-id="([^"]+)"/)?.[1];
+        if (id) return {
+          animate(frames, options) {
+            cues.push({ id, frames, duration: options.duration });
+            return { cancel() {} };
+          },
+        };
         if (sel === '[data-testid="conversation-list-sidebar"]') return listDomEl;
         if (sel === '.agy-layout-vars') return topbarHostEl;
         return null;
@@ -929,7 +937,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     };
     const fakeWin = {
       location: { pathname: '/c/r-1' },
-      CSS: { highlights: new Map() },
+      CSS: { highlights: new Map(), escape: String },
       Highlight: Set,
       StaticRange: class { constructor(range) { Object.assign(this, range); } },
       getComputedStyle: () => ({ overflowY: 'auto' }),
@@ -1148,7 +1156,23 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     summaries.dead = { ...child('other'), waitingSteps: [{}], killed: true };
     summaries.orphan = { ...child('absent'), waitingSteps: [{}] };
     summaries.hidden = { ...child('other'), waitingSteps: [{}], annotations: { archived: true } };
-    const elevated = listFiber.type(listFiber.memoizedProps).props.items;
+    const immediateFrame = globalThis.requestAnimationFrame;
+    const frames = [];
+    globalThis.requestAnimationFrame = cb => frames.push(cb);
+    fakeWin.matchMedia = query => ({ matches: query.includes('no-preference') });
+    const elevatedView = listFiber.type(listFiber.memoizedProps).props;
+    const elevated = elevatedView.items;
+    while (frames.length) frames.shift()();
+    globalThis.requestAnimationFrame = immediateFrame;
+    assert.deepEqual(cues, [{ id: 'r-1', frames: [{ opacity: 0.86 }, { opacity: 1 }], duration: 140 }]);
+    const runningHeader = elevated.find(x => x.id === 'header-status-in-progress');
+    const toggle = elevatedView.customHeaderRenderer(runningHeader).props.children[0].props.onClick;
+    toggle({ stopPropagation() {} });
+    assert.equal(order().includes('other'), false);
+    toggle({ stopPropagation() {} });
+    assert.equal(order().includes('other'), true);
+    assert.equal(cues.length, 1, 'folding and unfolding never animate sibling rows');
+    fakeWin.matchMedia = query => ({ matches: query.includes('reduce)') });
     sync();
     assert.equal(waiting.textContent, '1 条等你');
     assert.equal(elevated.find(x => x.id === 'header-status-blocked').count, 1);
@@ -1157,6 +1181,7 @@ test('per-group Mark all as read collects _agyUnreadIds, invokes native batch up
     summaries.nested.waitingSteps = [];
     summaries['u-3'].annotations.markedAsUnread = true;
     refresh();
+    assert.equal(cues.length, 1, 'reduced motion skips status cues');
     assert.equal(waiting.hidden, true);
     assert.equal(unread.textContent, '1 条未读');
     assert.equal(listFiber.type(listFiber.memoizedProps).props.items.some(x => x.id === 'header-status-blocked'), false);

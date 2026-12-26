@@ -3893,23 +3893,21 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   background: var(--secondary, rgba(10,10,12,0.06));
   color: var(--foreground, #18181b);
 }
-@keyframes agyRevealPulse {
-  0% {
-    box-shadow: inset 0 0 0 2px rgba(59, 130, 246, 0.95);
-    background-color: rgba(59, 130, 246, 0.20);
-  }
-  70% {
-    box-shadow: inset 0 0 0 1.5px rgba(59, 130, 246, 0.55);
-    background-color: rgba(59, 130, 246, 0.10);
-  }
-  100% {
-    box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0);
-    background-color: transparent;
-  }
+@keyframes agyRevealFade {
+  from { background-color: rgba(59, 130, 246, 0.14); }
 }
 .${REVEAL_FLASH_CLASS} {
   border-radius: 8px;
-  animation: agyRevealPulse 1.8s ease-out forwards;
+  animation: agyRevealFade 650ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agy-native-hdr-btn .agy-native-chev,
+  .agy-native-req-btn .agy-req-chev,
+  .agy-native-ungrouped-btn .agy-req-chev { transition: none; }
+  .${REVEAL_FLASH_CLASS} {
+    animation: none;
+    background-color: rgba(59, 130, 246, 0.10);
+  }
 }
 `;
 
@@ -6523,19 +6521,19 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   let orderDeferred = false;
   let motionFrame = 0;
   let lastListScroll = 0;
-  const rowMotions = new Set();
+  let lastSidebarConvs = new Map();
+  let rowMotion = null;
 
   function stopRowMotion() {
     if (motionFrame) cancelAnimationFrame(motionFrame);
     motionFrame = 0;
-    for (const motion of rowMotions) motion.cancel();
-    rowMotions.clear();
+    rowMotion?.cancel();
+    rowMotion = null;
   }
 
   function releaseList() {
     if (!holdingList) return;
     holdingList = false;
-    for (const motion of rowMotions) motion.play();
     if (orderDeferred) {
       orderDeferred = false;
       requestAnimationFrame(requestReactRefresh);
@@ -6548,29 +6546,28 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     stopRowMotion();
   }
 
-  function animateListChange() {
+  function cueStatusChange(next) {
     stopRowMotion();
     if (document.visibilityState !== 'visible' || Date.now() - lastListScroll < 180
       || !window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) return;
-    const list = document.querySelector('[data-testid="conversation-list-sidebar"]');
-    if (!list) return;
-    const rows = () => list.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
-    const before = new Map();
-    for (const row of rows()) before.set(row.dataset.cascadeId, row.getBoundingClientRect().top);
-    const scrollTop = list.scrollTop;
+    let changedId;
+    for (const item of next) {
+      if (item.type !== 'row') continue;
+      const prev = lastSidebarConvs.get(item.cascadeId);
+      const current = state.convById.get(item.cascadeId);
+      if (!prev || !current || getStatusGroup(prev) === getStatusGroup(current)) continue;
+      if (changedId) return;
+      changedId = item.cascadeId;
+    }
+    if (!changedId) return;
+
     motionFrame = requestAnimationFrame(() => {
       motionFrame = 0;
-      if (!list.isConnected || list.scrollTop !== scrollTop || holdingList) return;
-      for (const row of rows()) {
-        const prev = before.get(row.dataset.cascadeId);
-        if (prev == null) continue;
-        const dy = prev - row.getBoundingClientRect().top;
-        if (!dy || Math.abs(dy) > list.clientHeight) continue;
-        const motion = row.animate([{ translate: '0 ' + dy + 'px' }, { translate: '0 0' }],
-          { duration: 250, easing: 'ease-out' });
-        rowMotions.add(motion);
-        motion.onfinish = motion.oncancel = () => rowMotions.delete(motion);
-      }
+      if (holdingList) return;
+      const row = document.querySelector(`[data-testid="conversation-list-sidebar"] [data-testid="conversation-row-sidebar"][data-cascade-id="${window.CSS.escape(changedId)}"]`);
+      if (!row) return;
+      rowMotion = row.animate([{ opacity: 0.86 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' });
+      rowMotion.onfinish = () => { rowMotion = null; };
     });
   }
 
@@ -6581,8 +6578,9 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         orderDeferred = true;
         return lastSidebarItems;
       }
-      animateListChange();
+      cueStatusChange(next);
     }
+    lastSidebarConvs = state.convById;
     lastSidebarItems = next;
     return next;
   }
@@ -6837,7 +6835,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     const targetEl = e.target;
     if (e.type === 'pointerdown' && e.button === 0 && targetEl?.closest?.('[data-testid="conversation-list-sidebar"]')) {
       holdingList = true;
-      for (const motion of rowMotions) motion.pause();
+      stopRowMotion();
     }
     if (e.type === 'pointerup' || e.type === 'pointercancel') releaseList();
     if (e.type === 'pointerdown' && state.moveTopicsExpanded) {
@@ -7077,14 +7075,15 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     } else {
       targetLink?.click();
     }
-    targetWrap.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    targetWrap.scrollIntoView({ block: 'center', behavior: reduced ? 'instant' : 'smooth' });
     clearRevealFlash();
     const flashEl = targetWrap.firstElementChild || targetWrap;
     flashEl.classList.add(REVEAL_FLASH_CLASS);
     state.flashTimer = setTimeout(() => {
       flashEl.classList.remove(REVEAL_FLASH_CLASS);
       state.flashTimer = null;
-    }, 1850);
+    }, 700);
     return true;
   }
 
