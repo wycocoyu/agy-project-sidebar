@@ -76,6 +76,7 @@ test('PreferencesStore validates multi-select groupByDimensions and persists ato
       groupIdleAtMs: {},
       inboxCompactLatest: false,
       compactSingleLine: true,
+      mermaidRenderEnabled: true,
     });
 
     const updated = await store.set({

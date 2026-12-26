@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createSessionGallery } from './session-gallery.mjs';
+import { createMermaidRenderer } from './mermaid-renderer.mjs';
 import { platformPaths } from './platform.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
@@ -259,6 +260,7 @@ function rendererBridge(binding) {
     setPreferences: input => call('preferences', input),
     patchInbox: input => call('inboxPatch', input),
     patchTopics: input => call('topicPatch', input),
+    renderMermaid: input => call('renderMermaid', input),
   };
 }
 
@@ -270,7 +272,7 @@ function extractExport(source) {
 }
 
 export function makeRendererSource(i18nSource, widgetSource, owner = null, generation = 0) {
-  const version = createHash('sha256').update(i18nSource + widgetSource + createSessionGallery.toString() + rendererBridge.toString() + JSON.stringify(owner)).digest('hex');
+  const version = createHash('sha256').update(i18nSource + widgetSource + createSessionGallery.toString() + createMermaidRenderer.toString() + rendererBridge.toString() + JSON.stringify(owner)).digest('hex');
   const upgrade = `if(window.__agyProjectSidebarVersion!==${JSON.stringify(version)}){window.__agyProjectSidebarDispose?.();window.__agyProjectSidebarBridge?.dispose();delete window.__agyProjectSidebarHost;window.__agyProjectSidebarVersion=${JSON.stringify(version)};}`;
   const binding = owner ? `${BINDING}_${owner.replace(/[^a-zA-Z0-9_]/g, '')}` : BINDING;
   const rank = JSON.stringify([generation, owner || '']);
@@ -280,7 +282,7 @@ export function makeRendererSource(i18nSource, widgetSource, owner = null, gener
     `window.__agyProjectSidebarRank=${rank};` +
     `(${rendererBridge.toString()})(${JSON.stringify(binding)});` +
     `window.__agyProjectSidebarI18nFactory=(${extractExport(i18nSource)});` +
-    `(${extractExport(widgetSource)})(undefined, ${createSessionGallery});`;
+    `(${extractExport(widgetSource)})(undefined, ${createSessionGallery}, ${createMermaidRenderer});`;
   if (!owner) return code;
   return `if(!window.__agyProjectSidebarRank||window.__agyProjectSidebarRank[0]<${generation}||(window.__agyProjectSidebarRank[0]===${generation}&&window.__agyProjectSidebarRank[1]<=${JSON.stringify(owner)})){${code}}`;
 }
@@ -307,10 +309,12 @@ export class RuntimeUi {
     discover = discoverTargets,
     connect = (url, options) => new CdpConnection(url, options),
     interval = 3000,
+    renderMermaid = null,
   }) {
     this.snapshot = snapshot;
     this.preferences = preferences;
     this.source = source;
+    this.renderMermaid = renderMermaid;
     this.profile = profile;
     this.dataDir = dataDir;
     this.owner = owner;
@@ -491,6 +495,11 @@ export class RuntimeUi {
         const updates = input.updates && typeof input.updates === 'object' && !Array.isArray(input.updates) ? input.updates : {};
         const remove = Array.isArray(input.remove) ? input.remove.filter(id => typeof id === 'string' && id) : [];
         result = await this.preferences.patchTopicOverrides(updates, input.pin ? { remove, pin: input.pin } : { remove });
+      } else if (req.type === 'renderMermaid') {
+        const source = typeof req.input?.source === 'string' ? req.input.source : '';
+        result = typeof this.renderMermaid === 'function'
+          ? await this.renderMermaid({ source })
+          : { ok: false, error: 'Mermaid engine unavailable' };
       } else {
         return;
       }

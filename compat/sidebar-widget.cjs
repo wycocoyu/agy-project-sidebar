@@ -1,4 +1,4 @@
-module.exports = function mountProjectSidebarWidget(testEnv, createSessionGallery) {
+module.exports = function mountProjectSidebarWidget(testEnv, createSessionGallery, createMermaidRenderer) {
   const TECH_ID_RE = /^(?:GPT|UTF|SHA|ISO|HTTP|HTTPS|CVE|NODE|PR|V\d+)-\d+$/i;
   const SESSION_NAME_RE = /^(\d{4})\s*\|\s*([^|]+?)\s*\|\s*(.+)$/;
   const PREFIX_ISSUE_RE = /^(#[1-9]\d*|Issue\s*#?\s*[1-9]\d*|PR\s*#?\s*[1-9]\d*|[Qq]\d+|[A-Za-z][A-Za-z0-9]{1,9}-\d+)\b[\s|:：\-]*(.*)$/i;
@@ -2878,6 +2878,7 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
       groupIdleAtMs: {},
       inboxCompactLatest: false,
       compactSingleLine: true,
+      mermaidRenderEnabled: true,
     },
     detectedNativeDim: 'status',
     tree: { projects: [], conversations: [], stats: { totalProjects: 0, totalConversations: 0, runningCount: 0 } },
@@ -3028,6 +3029,7 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
   const MENU_INBOX_TOGGLE_ID = 'agy-menu-inbox-toggle';
   const MENU_INBOX_RETIRE_ID = 'agy-menu-inbox-retire';
   const MENU_COMPACT_SINGLE_LINE_ID = 'agy-menu-compact-single-line';
+  const MENU_MERMAID_RENDER_ID = 'agy-menu-mermaid-render';
   const INBOX_TOAST_ID = 'agy-inbox-toast';
   const REVEAL_BTN_ID = 'agy-reveal-sidebar-btn';
   const ATTENTION_BTN_ID = 'agy-sidebar-attention';
@@ -3089,6 +3091,21 @@ module.exports = function mountProjectSidebarWidget(testEnv, createSessionGaller
       menuInboxTriage: raw.menuInboxTriage || '收件箱工作流',
       menuAutoRetire: raw.menuAutoRetire || '自动退场时限',
       menuCompactSingleLine: raw.menuCompactSingleLine || '单行紧凑模式',
+      menuMermaidRender: raw.menuMermaidRender || 'Mermaid 图表渲染',
+      mermaid: raw.mermaid || {
+        options: '图表选项',
+        showSource: '查看源码',
+        showDiagram: '显示图表',
+        copyCode: '复制代码',
+        copyImage: '复制图片',
+        downloadPng: '下载 PNG',
+        expand: '放大查看',
+        copied: '已复制',
+        close: '关闭',
+        zoomIn: '放大',
+        zoomOut: '缩小',
+        zoomReset: '重置缩放',
+      },
       expandTopicPreview: raw.expandTopicPreview || 'Expand topic · {n} chats',
       unreadInTopic: raw.unreadInTopic || 'Includes unread chats',
       retire168h: raw.retire168h || '7 天',
@@ -3927,7 +3944,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   filter: brightness(0.95);
 }
 #${MENU_INBOX_TOGGLE_ID}[data-checked="true"]::after,
-#${MENU_COMPACT_SINGLE_LINE_ID}[data-checked="true"]::after {
+#${MENU_COMPACT_SINGLE_LINE_ID}[data-checked="true"]::after,
+#${MENU_MERMAID_RENDER_ID}[data-checked="true"]::after {
   content: "";
   margin-left: auto;
   width: 14px;
@@ -3939,7 +3957,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
 }
 #${MENU_INBOX_TOGGLE_ID}:hover,
 #${MENU_INBOX_RETIRE_ID}:hover,
-#${MENU_COMPACT_SINGLE_LINE_ID}:hover {
+#${MENU_COMPACT_SINGLE_LINE_ID}:hover,
+#${MENU_MERMAID_RENDER_ID}:hover {
   background: var(--secondary, rgba(10,10,12,0.07));
   color: var(--foreground, #000000);
 }
@@ -5653,6 +5672,23 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     compactSingleItem.setAttribute('aria-checked', compactSingle ? 'true' : 'false');
     if (compactSingle) compactSingleItem.setAttribute('data-checked', 'true');
     else compactSingleItem.removeAttribute('data-checked');
+
+    const mermaidEnabled = state.prefs.mermaidRenderEnabled !== false;
+    let mermaidItem = menuBox.querySelector(`#${MENU_MERMAID_RENDER_ID}`);
+    if (!mermaidItem) {
+      mermaidItem = el('div', baseItemCls);
+      mermaidItem.id = MENU_MERMAID_RENDER_ID;
+      mermaidItem.setAttribute('role', 'menuitemcheckbox');
+      mermaidItem.setAttribute('tabindex', '-1');
+      mermaidItem.appendChild(el('span', 'truncate', t.menuMermaidRender));
+      attachMenuHoverHighlight(mermaidItem, menuBox);
+      if (compactSingleItem.nextSibling) menuBox.insertBefore(mermaidItem, compactSingleItem.nextSibling);
+      else menuBox.appendChild(mermaidItem);
+    }
+    if (mermaidItem.firstChild.textContent !== t.menuMermaidRender) mermaidItem.firstChild.textContent = t.menuMermaidRender;
+    mermaidItem.setAttribute('aria-checked', mermaidEnabled ? 'true' : 'false');
+    if (mermaidEnabled) mermaidItem.setAttribute('data-checked', 'true');
+    else mermaidItem.removeAttribute('data-checked');
   }
 
   async function updatePrefs(patch) {
@@ -5661,14 +5697,14 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     state.prefs = { ...state.prefs, ...patch };
     syncOfficialMenus();
     requestReactRefresh();
-    requestAnimationFrame(() => syncRowInboxControls());
+    requestAnimationFrame(() => { syncRowInboxControls(); syncMermaid(); });
     try {
       const saved = await window.__agyProjectSidebarHost?.setPreferences?.(patch);
       if (state.prefsSeq === seq && saved && typeof saved === 'object' && !saved.offline) {
         state.prefs = { ...state.prefs, ...saved };
         syncOfficialMenus();
         requestReactRefresh();
-        requestAnimationFrame(() => syncRowInboxControls());
+        requestAnimationFrame(() => { syncRowInboxControls(); syncMermaid(); });
       }
     } catch { /* ignore optimistic fallback */ }
   }
@@ -6944,7 +6980,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       }
     }
 
-    const inboxMenuEl = targetEl?.closest?.(`#${MENU_INBOX_TOGGLE_ID}, #${MENU_INBOX_RETIRE_ID}, #${MENU_COMPACT_SINGLE_LINE_ID}`);
+    const inboxMenuEl = targetEl?.closest?.(`#${MENU_INBOX_TOGGLE_ID}, #${MENU_INBOX_RETIRE_ID}, #${MENU_COMPACT_SINGLE_LINE_ID}, #${MENU_MERMAID_RENDER_ID}`);
     if (inboxMenuEl) {
       e.preventDefault();
       e.stopPropagation();
@@ -6959,6 +6995,8 @@ button:has(.agy-fold-label):hover .agy-fold-label {
         void updatePrefs(patch);
       } else if (inboxMenuEl.id === MENU_COMPACT_SINGLE_LINE_ID) {
         void updatePrefs({ compactSingleLine: !(state.prefs.compactSingleLine === true) });
+      } else if (inboxMenuEl.id === MENU_MERMAID_RENDER_ID) {
+        void updatePrefs({ mermaidRenderEnabled: state.prefs.mermaidRenderEnabled === false });
       } else {
         const cur = Number(state.prefs.inboxAutoRetireHours || 24);
         const idx = RETIRE_CYCLE.indexOf(cur);
@@ -7454,6 +7492,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   };
 
   let gallery;
+  let mermaidRenderer;
   let disposed = false;
   function syncGallery() {
     if (disposed) return;
@@ -7468,6 +7507,18 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     gallery.sync(anchor, t.gallery);
   }
 
+  function syncMermaid() {
+    if (disposed || typeof createMermaidRenderer !== 'function') return;
+    mermaidRenderer ??= createMermaidRenderer({
+      currentChatId,
+      el,
+      svgDomIcon,
+      renderMermaid: source => window.__agyProjectSidebarHost?.renderMermaid?.({ source }),
+    });
+    const t = getI18n(state.prefs.language);
+    mermaidRenderer.sync(t.mermaid, state.prefs.mermaidRenderEnabled !== false);
+  }
+
   const scheduleSync = () => {
     if (syncScheduled) return;
     syncScheduled = true;
@@ -7480,6 +7531,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       runSyncStep('syncViewToggleButton', syncViewToggleButton);
       runSyncStep('syncRevealButton', syncRevealButton);
       runSyncStep('sessionGallery', syncGallery);
+      runSyncStep('mermaidRenderer', syncMermaid);
     });
   };
 
@@ -7492,6 +7544,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
       syncViewToggleButton();
       syncRevealButton();
       syncGallery();
+      syncMermaid();
     });
   };
 
@@ -7516,6 +7569,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
   syncViewToggleButton();
   syncRevealButton();
   runSyncStep('sessionGallery', syncGallery);
+  runSyncStep('mermaidRenderer', syncMermaid);
   void pollTree(true);
 
   window.__agyProjectSidebarDispose = () => {
@@ -7528,6 +7582,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     closeTopicHeaderMenu();
     mo.disconnect();
     gallery?.dispose();
+    mermaidRenderer?.dispose();
     disposed = true;
     window.CSS?.highlights?.delete(PREFIX_HIGHLIGHT);
     syncSidebarLanguage(null);
@@ -7570,6 +7625,7 @@ button:has(.agy-fold-label):hover .agy-fold-label {
     document.getElementById(MENU_INBOX_TOGGLE_ID)?.remove();
     document.getElementById(MENU_INBOX_RETIRE_ID)?.remove();
     document.getElementById(MENU_COMPACT_SINGLE_LINE_ID)?.remove();
+    document.getElementById(MENU_MERMAID_RENDER_ID)?.remove();
     for (const row of document.querySelectorAll('[data-testid="conversation-row-sidebar"]')) syncRowCaption(row, false);
     for (const n of document.querySelectorAll('.agy-inbox-controls, .agy-inbox-badge, .agy-topic-pill, .agy-topic-held, .agy-topic-row-pin, .agy-task-button')) n.remove();
     for (const n of document.querySelectorAll('[data-agy-req-groupby]')) n.removeAttribute('data-agy-req-groupby');

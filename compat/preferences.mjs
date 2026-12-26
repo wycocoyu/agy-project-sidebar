@@ -27,6 +27,7 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   groupIdleAtMs: Object.freeze({}),
   inboxCompactLatest: false,
   compactSingleLine: true,
+  mermaidRenderEnabled: true,
 });
 
 function toNonNegInt(value, fallback = 0) {
@@ -185,6 +186,10 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     ? raw.compactSingleLine
     : (typeof base.compactSingleLine === 'boolean' ? base.compactSingleLine : DEFAULT_PREFERENCES.compactSingleLine);
 
+  const mermaidRenderEnabled = typeof raw.mermaidRenderEnabled === 'boolean'
+    ? raw.mermaidRenderEnabled
+    : (typeof base.mermaidRenderEnabled === 'boolean' ? base.mermaidRenderEnabled : DEFAULT_PREFERENCES.mermaidRenderEnabled);
+
   let rawOverrides = base.topicOverrides;
   if ('topicOverrides' in raw) {
     rawOverrides = raw.topicOverrides;
@@ -214,6 +219,7 @@ export function normalizePreferences(raw = {}, fallback = DEFAULT_PREFERENCES) {
     groupIdleAtMs,
     inboxCompactLatest,
     compactSingleLine,
+    mermaidRenderEnabled,
   };
 }
 
